@@ -1138,17 +1138,37 @@
       opacity: 1;
       transform: translateY(0);
     }
+
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 12px;
+      z-index: 1200;
+      padding: 10px 16px;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #0b1120;
+      font-weight: 700;
+      font-size: 0.875rem;
+      text-decoration: none;
+    }
+
+    .skip-link:focus,
+    .skip-link:focus-visible {
+      left: 16px;
+    }
   </style>
 </head>
 <body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
 
   <!-- Navigation -->
   <nav class="navbar" aria-label="Primary Navigation">
     <div class="container nav-inner">
       <a href="#" class="brand">
-        <div class="brand-logo">G</div>
+        <div class="brand-logo" aria-hidden="true">G</div>
         <span>go-app-kit</span>
-        <span class="brand-badge">v0.8.0</span>
+        <span class="brand-badge">v0.8.1</span>
       </a>
       <ul class="nav-links">
         <li><a href="#features">Features</a></li>
@@ -1160,7 +1180,7 @@
       </ul>
       <div class="nav-actions">
         <a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer" class="nav-btn">
-          <svg width="16" height="16" fill="currentColor" viewBox="0 0 16 16">
+          <svg width="16" height="16" fill="currentColor" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.012 8.012 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
           </svg>
           GitHub
@@ -1184,13 +1204,13 @@
       <!-- Terminal Install Block -->
       <div class="install-box">
         <span class="install-prompt">$</span>
-        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.8.0</code>
-        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.8.0', this)">Copy</button>
+        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.8.1</code>
+        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.8.1', this)">Copy</button>
       </div>
 
       <!-- Badges Row -->
       <div class="badges-row">
-        <img src="https://img.shields.io/badge/release-v0.8.0-38bdf8.svg?logo=go" alt="Release v0.8.0">
+        <img src="https://img.shields.io/badge/release-v0.8.1-38bdf8.svg?logo=go" alt="Release v0.8.1">
         <img src="https://img.shields.io/badge/CI-passing-10b981.svg?logo=github-actions" alt="CI: Passing">
         <img src="https://img.shields.io/badge/Go-1.26.0-00ADD8.svg?logo=go" alt="Go 1.26.0">
         <img src="https://img.shields.io/badge/govulncheck-0%20vulns-10b981.svg" alt="0 Vulns">
@@ -2235,7 +2255,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <div class="brand">
             <div class="brand-logo">G</div>
             <span>go-app-kit</span>
-            <span class="brand-badge">v0.8.0</span>
+            <span class="brand-badge">v0.8.1</span>
           </div>
           <p>
             Production-grade enterprise application and business domain accelerator kit for Go. Hardened statutory validations, transactional outbox, multi-channel alerts, zero-disk document compilation, presigned object storage, and lease-fenced job scheduling.
@@ -2257,16 +2277,18 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
         </div>
 
         <div class="footer-col">
-          <h4>Ecosystem</h4>
+          <h4>Ecosystem &amp; Grounding</h4>
           <ul>
-            <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (36 Packages · v0.5.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (127 Symbols · v0.4.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (7 Packages · v0.8.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.4.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (41 Packages · v0.6.1)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (182 Symbols · v0.6.1)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (7 Packages · v0.8.1)</a></li>
+            <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.4.1)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/FLOWS.md" target="_blank" rel="noopener noreferrer">Execution Flows</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/CODEGRAPH.md" target="_blank" rel="noopener noreferrer">AST CodeGraph Index</a></li>
             <li><a href="llms.txt">llms.txt</a></li>
             <li><a href="https://pkg.go.dev/github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">pkg.go.dev Documentation</a></li>
-            <li><a href="#reference-app">examples/invoice_service</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/RELEASE_BASELINE.md" target="_blank" rel="noopener noreferrer">Release Baseline</a></li>
           </ul>
         </div>
 

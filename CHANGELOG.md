@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-11-29
+
+### Documentation
+- governance: Added the mandatory 6-step AI agent grounding order in `AGENTS.md`, plus `docs/ARCHITECTURE.md` (7-package zero-cross-sibling dependency isolation blueprint), `docs/FLOWS.md` (outbox lease fencing, Chromium/pure-Go PDF, atomic `LocalStore`, OS `flock` `FileLeaseStore`, notifications, audit, and export flows), and `docs/CODEGRAPH.md` (deterministic AST dependency DAG and 302 exported `file:line` symbol coordinates).
+- portal: Completed `/impeccable` accessibility and coverage polish on `docs/index.html` (added WCAG 2.4.1 keyboard `skip-link`, `aria-hidden="true"` on decorative navigation graphics, direct grounding links, and Abeta Go Ecosystem version sync) and synchronized `README.md`, `llms.txt`, `docs/llms.txt`, and `docs/VERSIONING.md` to `v0.8.1`.
+
 ## [0.8.0] - 2026-04-15
 
 ### Added

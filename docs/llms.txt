@@ -1,4 +1,4 @@
-# go-app-kit (github.com/abeta-dev/go-app-kit@v0.8.0)
+# go-app-kit (github.com/abeta-dev/go-app-kit@v0.8.1)
 
 > Production-grade enterprise application and domain accelerator kit for Go (Go 1.26.0, 100.0% statement coverage): PostgreSQL transactional outbox with relay worker, SHA-256 hash-chained compliance audit logging, HTML-to-PDF GST tax invoice generation (headless Chromium + zero-dep pure-Go PDF 1.4), multi-channel notifications (SMTP, WhatsApp Cloud API, Indian DLT SMS, Slack, HMAC Webhooks), RFC 4180 streaming CSV/HTTP exports, zero-leak in-memory & local atomic 0600 filesystem object storage with HMAC-SHA256 presigned URLs, and distributed + local OS flock/PID lease-fenced periodic job scheduling.
 
@@ -6,7 +6,7 @@
 
 ```bash
 # Install the Go module
-go get github.com/abeta-dev/go-app-kit@v0.8.0
+go get github.com/abeta-dev/go-app-kit@v0.8.1
 
 # Install vendor-neutral AI Agent Skills (Claude Code, Google Antigravity, Gemini CLI, Codex, Cursor)
 npx skills add abeta-dev/go-app-kit
@@ -49,7 +49,7 @@ npx skills add abeta-dev/go-app-kit
   - `GenerateFromTemplateWithContext(ctx context.Context, tmplStr string, data any, opts ...Option) (*bytes.Buffer, error)`
   - `Renderer`, `ChromiumRenderer`, `NewChromiumRenderer(opts ...ChromiumOption) *ChromiumRenderer`, `FindChromiumBinary() (string, error)`
   - `PureGoRenderer`, `NewPureGoRenderer(opts ...PureGoOption) *PureGoRenderer` (zero external binaries, PDF 1.4)
-  - `WkhtmlRenderer`, `NewWkhtmlRenderer(maxConcurrent ...int) *WkhtmlRenderer` *(Deprecated since `v0.8.0`, remove in `>= v0.10.0`)*
+  - `WkhtmlRenderer`, `NewWkhtmlRenderer(maxConcurrent ...int) *WkhtmlRenderer` *(Deprecated since `v0.8.1`, remove in `>= v0.10.0`)*
   - `Options`, `Option`, `WithPageSize`, `WithOrientation`, `WithMargins`, `WithDPI`, `WithTitle`, `WithRenderer`
   - `GSTInvoiceTemplate`, `ReceiptTemplate`
 - **Summary**: Compiles HTML/Go templates into PDF buffers via modern headless Chromium (ephemeral loopback HTTP SSRF isolation, CSS `@page` rules, bounded concurrency) or zero-dependency pure-Go PDF 1.4, alongside embedded Indian GST B2B tax invoice and payment receipt templates.
@@ -130,7 +130,7 @@ npx skills add abeta-dev/go-app-kit
 - `./scripts/check_secrets.sh`: TruffleHog verified-secret scanning and deterministic credential pattern checks.
 - `./scripts/check_leaf_imports.sh`: Verifies zero cross-package sibling coupling across all 7 core packages (`audit`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies via `go list -deps` and isolated `go.mod` sandboxes that `export`, `pdf`, `notifications`, `storage`, and `scheduler` never pull `pgx`, `gin`, or `go-fintech-india`, and `audit` and `outbox` never pull `gin` or `go-fintech-india`.
 - `./scripts/check_deprecation.sh`: Enforces the strict `N + 2` Minor-Release Deprecation Window Policy (`// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.`, documented in `docs/VERSIONING.md`).
-- `./scripts/check_version.sh`: Verifies version parity (`v0.8.0`), `CHANGELOG.md` symbol accuracy, package inventory, and documentation truth.
+- `./scripts/check_version.sh`: Verifies version parity (`v0.8.1`), `CHANGELOG.md` symbol accuracy, package inventory, and documentation truth.
 - `./scripts/check_coverage.sh`: Enforces `100.0%` statement coverage across all 7 core packages and `examples/invoice_service`.
 - `./scripts/module_agent_review.sh`: Runs the 8 Module Code-Owner Agents and Multi-Skill quality review.
 
@@ -140,7 +140,7 @@ npx skills add abeta-dev/go-app-kit
   - Docs: https://abeta-dev.github.io/go-libs/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-libs
 - **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.4.0`): Zero-dependency Indian FinTech & statutory compliance engine (127 exported symbols across 15 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff D5, IFSC, VPA/UPI, exact `Money` paise math, Razorpay/Cashfree/PhonePe webhooks, Indian FY & AP/AR aging).
   - Docs: https://abeta-dev.github.io/go-fintech-india/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-fintech-india
-- **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.8.0`): Enterprise application infrastructure (7 core packages: `outbox`, `pdf`, `notifications`, `audit`, `export`, `storage`, `scheduler`).
+- **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.8.1`): Enterprise application infrastructure (7 core packages: `outbox`, `pdf`, `notifications`, `audit`, `export`, `storage`, `scheduler`).
   - Docs: https://abeta-dev.github.io/go-app-kit/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-app-kit
 - **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.4.0`): Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices.
   - Docs: https://abeta-dev.github.io/cloud-native-observability/ | Repo: https://github.com/abeta-dev/cloud-native-observability

@@ -1,6 +1,6 @@
 # go-app-kit
 
-> Current main-line published release: `v0.8.0`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
+> Current main-line published release: `v0.8.1`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
 
 [![CI](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/abeta-dev/go-app-kit.svg)](https://pkg.go.dev/github.com/abeta-dev/go-app-kit)
@@ -59,7 +59,7 @@ While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero
 ### Standalone Import
 When consuming `go-app-kit` in your microservice:
 ```bash
-go get github.com/abeta-dev/go-app-kit@v0.8.0
+go get github.com/abeta-dev/go-app-kit@v0.8.1
 ```
 
 ### Multi-Module Local Development (`go.work`)
@@ -114,7 +114,7 @@ go relay.Start(ctx)
 ---
 
 ### 2. `pdf` - HTML-to-PDF Document Generator
-Pluggable HTML-to-PDF compilation supporting **modern headless Chromium (`NewChromiumRenderer`)**, **zero-dependency pure-Go PDF 1.4 (`NewPureGoRenderer`)**, and legacy `wkhtmltopdf` (`NewWkhtmlRenderer`, deprecated since `v0.8.0`, remove in `>= v0.10.0`) with responsive page options and embedded production templates:
+Pluggable HTML-to-PDF compilation supporting **modern headless Chromium (`NewChromiumRenderer`)**, **zero-dependency pure-Go PDF 1.4 (`NewPureGoRenderer`)**, and legacy `wkhtmltopdf` (`NewWkhtmlRenderer`, deprecated since `v0.8.1`, remove in `>= v0.10.0`) with responsive page options and embedded production templates:
 - **Modern Backends**:
   - `NewChromiumRenderer`: Drives headless Chrome/Chromium (`--headless=new --print-to-pdf=...`) with ephemeral loopback HTTP serving when `EnableLocalFileAccess` is `false` (blocking `file://` SSRF), CSS `@page` margin/orientation injection, and bounded concurrency.
   - `NewPureGoRenderer`: Zero external binaries, zero CGO, pure-Go PDF 1.4 compiler for headings, paragraphs, tables, lists, and multi-page pagination in scratch containers or desktop `.dmg` binaries.
@@ -383,7 +383,7 @@ Machine-readable LLM context index: [`llms.txt`](llms.txt) (published at [`https
 | :--- | :--- | :--- | :--- |
 | **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.5.0`) | Low-level microservice systems engineering (36 foundational packages: `workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `ginmw`, `httpclient`, `db`, `rbac`, `jwks`, `telemetry`, `logger`) | [`abeta-dev.github.io/go-libs`](https://abeta-dev.github.io/go-libs/) | [`pkg.go.dev/github.com/abeta-dev/go-libs`](https://pkg.go.dev/github.com/abeta-dev/go-libs) |
 | **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.4.0`) | Zero-dependency Indian FinTech & statutory compliance engine (127 exported symbols across 15 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff $D_5$, IFSC, VPA/UPI, `Money` paise math, FY & AP/AR aging) | [`abeta-dev.github.io/go-fintech-india`](https://abeta-dev.github.io/go-fintech-india/) | [`pkg.go.dev/github.com/abeta-dev/go-fintech-india`](https://pkg.go.dev/github.com/abeta-dev/go-fintech-india) |
-| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.8.0`) | Enterprise application infrastructure (7 core packages: PostgreSQL transactional `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications`, compliance `audit`, streaming CSV `export`, local atomic/presigned `storage`, OS flock/distributed `scheduler`) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
+| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.8.1`) | Enterprise application infrastructure (7 core packages: PostgreSQL transactional `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications`, compliance `audit`, streaming CSV `export`, local atomic/presigned `storage`, OS flock/distributed `scheduler`) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
 | **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.4.0`) | Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices | [`abeta-dev.github.io/cloud-native-observability`](https://abeta-dev.github.io/cloud-native-observability/) | [`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability) |
 
 ---
@@ -425,7 +425,7 @@ make vulncheck
 
 ## Known Limitations
 
-- **PDF Generation**: For full CSS/Flexbox rendering, pass `pdf.NewChromiumRenderer()` (requires Chrome/Chromium binary in `$PATH` or `CHROMIUM_PATH`). For zero-binary environments, pass `pdf.NewPureGoRenderer()`. Legacy `NewWkhtmlRenderer` is deprecated since `v0.8.0` (remove in `>= v0.10.0`).
+- **PDF Generation**: For full CSS/Flexbox rendering, pass `pdf.NewChromiumRenderer()` (requires Chrome/Chromium binary in `$PATH` or `CHROMIUM_PATH`). For zero-binary environments, pass `pdf.NewPureGoRenderer()`. Legacy `NewWkhtmlRenderer` is deprecated since `v0.8.1` (remove in `>= v0.10.0`).
 - **Outbox Storage**: Requires PostgreSQL 12+ for `FOR UPDATE SKIP LOCKED` concurrency support.
 - **Email Sending**: Uses standard Go `net/smtp` without connection pooling.
 
