@@ -1,8 +1,8 @@
-# End-to-End Execution Flows — `go-app-kit` (`v0.9.0`)
+# End-to-End Execution Flows — `go-app-kit` (`v0.9.1`)
 
 > **Step 3 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> **`docs/FLOWS.md`** -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document traces the runtime flows across all 9 packages in `github.com/abeta-dev/go-app-kit` (`v0.9.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
+This document traces the runtime flows across all 9 packages in `github.com/abeta-dev/go-app-kit` (`v0.9.1`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
 
 ---
 
