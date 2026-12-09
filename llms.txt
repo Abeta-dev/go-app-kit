@@ -126,6 +126,15 @@ npx skills add abeta-dev/go-app-kit
   - `Evaluate(items []Item, now time.Time, warnWindow time.Duration) Report`
 - **Summary**: Classifies documents, certificates, and licenses against a warning window, computes `DaysLeft`, sorts `Alerts` soonest-first, and computes `CompliancePct` (`0..100`).
 
+### `consent` — Broadcast Acknowledgement & Digital Consent Ledger
+- **Import Path**: `github.com/abeta-dev/go-app-kit/consent`
+- **Key Types & Functions**:
+  - `Decision` (`DecisionAcknowledged`, `DecisionConsented`, `DecisionDeclined`), `ValidateDecision(raw string) error`
+  - `Receipt`, `Option`, `WithID`, `WithRemarks`, `WithIPHash`, `WithRecordedAt`
+  - `NewReceipt(tenantID, subjectID, actorID, resourceID string, decision Decision, opts ...Option) (Receipt, error)`
+  - `HashIP(ip, salt string) string`, `Summarize(receipts []Receipt, totalAudience int) Summary`
+- **Summary**: Records immutable acknowledgement and consent receipts with salted SHA-256 IP digests and computes audience response rates.
+
 ### 8. `examples/invoice_service` — Reference B2B GST Invoicing Service
 - **Import Path**: `github.com/abeta-dev/go-app-kit/examples/invoice_service`
 - **Key Types & Functions**:
