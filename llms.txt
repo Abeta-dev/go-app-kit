@@ -68,6 +68,7 @@ npx skills add abeta-dev/go-app-kit
   - `SlackSender`, `SlackConfig`, `NewSlackSender(cfg SlackConfig) *SlackSender`
   - `WebhookSender`, `WebhookConfig`, `NewWebhookSender(cfg WebhookConfig) *WebhookSender`
   - `WebhookVerifier`, `NewWebhookVerifier(secret string, maxAge time.Duration) *WebhookVerifier`, `VerifyWebhook(secret, signature, timestamp string, payload []byte) error`
+  - `ServiceWindow`, `CascadePolicy`, `CascadeDecision`, `EvaluateCascade(now time.Time, window *ServiceWindow, urgent bool, policy CascadePolicy) CascadeDecision`, `ChannelWhatsAppSession`, `ChannelWhatsAppTemplate`, `ChannelDLTSMS`
 - **Summary**: Synchronous and bounded asynchronous (`go-libs/workerpool`) fan-out across SMTP Email, Brevo v3 API, Meta WhatsApp Cloud API v20+, Indian DLT SMS, Slack webhooks, and HMAC-SHA256 replay-protected HTTP webhooks.
 
 ### 4. `audit` — Tamper-Evident Compliance Audit Trail & State Diffing
