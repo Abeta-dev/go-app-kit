@@ -1,8 +1,8 @@
-# System Architecture & Design Blueprint — `go-app-kit` (`v0.8.1`)
+# System Architecture & Design Blueprint — `go-app-kit` (`v0.9.0`)
 
 > **Step 2 of the Mandatory Grounding Order** (`AGENTS.md` -> **`docs/ARCHITECTURE.md`** -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.8.1`, Go `1.26.0`, `100.0%` statement coverage).
+This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.9.0`, Go `1.26.0`, `100.0%` statement coverage).
 
 ---
 
@@ -10,7 +10,7 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 
 `go-app-kit` sits in the **Application Infrastructure Layer** above `github.com/abeta-dev/go-libs` and alongside `github.com/abeta-dev/go-fintech-india`:
 
-- **7 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 7 core packages (`audit`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
+- **9 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
 - **Strict Dependency Isolation**: Enforced on every PR by `./scripts/check_leaf_imports.sh` via `go list -deps` and isolated temporary consumer `go.mod` sandboxes.
 - **Ports & Adapters**: Every external boundary (`outbox.Store`, `outbox.Publisher`, `audit.Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`, `scheduler.LeaseStore`) is defined as a minimal Go interface with production and zero-dependency in-memory/local implementations.
 - **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.6.0`, `github.com/abeta-dev/go-fintech-india v0.6.0`); local multi-module work uses a caller-owned `go.work`.
@@ -22,7 +22,7 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 
 ```mermaid
 flowchart TB
-    subgraph "7 Independent Core Packages (Zero Cross-Sibling Imports)"
+    subgraph "9 Independent Core Packages (Zero Cross-Sibling Imports)"
         direction LR
         subgraph "Database-Backed Tier (pgx/v5 allowed; zero gin / zero go-fintech-india)"
             Outbox["outbox\n(PGStore + Relay +\nSKIP LOCKED DDL)"]
@@ -34,6 +34,8 @@ flowchart TB
             Export["export\n(CSVStreamer[T] +\nBrotli/Gzip HTTP)"]
             Storage["storage\n(LocalStore 0600 +\nMemoryStore + HMAC Presign)"]
             Sched["scheduler\n(Scheduler + FileLeaseStore\nflock/PID + MemoryLeaseStore)"]
+            Expiry["expirywatch\n(Evaluate + Alerts +\nCompliancePct)"]
+            Consent["consent\n(NewReceipt + HashIP +\nSummarize)"]
         end
     end
 
@@ -53,6 +55,8 @@ flowchart TB
 | **`notifications`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-notifications/SKILL.md`](../skills/go-app-kit-notifications/SKILL.md) |
 | **`storage`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-storage/SKILL.md`](../skills/go-app-kit-storage/SKILL.md) |
 | **`scheduler`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-scheduler/SKILL.md`](../skills/go-app-kit-scheduler/SKILL.md) |
+| **`expirywatch`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-expirywatch/SKILL.md`](../skills/go-app-kit-expirywatch/SKILL.md) |
+| **`consent`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-consent/SKILL.md`](../skills/go-app-kit-consent/SKILL.md) |
 | **`audit`** | Forbidden | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
 | **`outbox`** | Forbidden | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-outbox/SKILL.md`](../skills/go-app-kit-outbox/SKILL.md) |
 
@@ -70,6 +74,7 @@ flowchart TB
 | **`storage`** | `Store` | `LocalStore`, `MemoryStore` | Strict `ValidateKey` traversal blocking, atomic sibling temp + `0600` + `fsync` + `os.Rename` writes, constant-time HMAC-SHA256 `PresignGet` / `PresignPut` / `VerifyPresignedURL`. |
 | **`scheduler`** | `LeaseStore` | `FileLeaseStore`, `MemoryLeaseStore` | Cross-process OS `flock` + `0600` PID-file lease fencing (`FileLeaseStore`), panic recovery barrier in `RunOnce`, graceful drain in `Start`. |
 | **`expirywatch`** | Stateless (`Evaluate`) | Standard-library pure evaluator | Zero external dependencies; classifies `Item` expirations into `StatusVerified`, `StatusExpiring`, `StatusExpired`, and `StatusPending` with soonest-first `Alerts` and `CompliancePct`. |
+| **`consent`** | Stateless (`NewReceipt`, `Summarize`) | Standard-library consent ledger | Zero external dependencies; validates `Decision`, records salted SHA-256 `HashIP` digests, and computes audience `ResponseRatePct`. |
 
 ---
 

@@ -7,10 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-09
+
 ### Added
 - notifications: Added 24-hour customer-service-window message cascade router (`ChannelWhatsAppSession`, `ChannelWhatsAppTemplate`, `ChannelDLTSMS`, `ServiceWindow`, `CascadePolicy`, `CascadeDecision`, `EvaluateCascade`).
 - consent: Added broadcast acknowledgement and digital consent ledger primitives (`Decision`, `DecisionAcknowledged`, `DecisionConsented`, `DecisionDeclined`, `ValidateDecision`, `Receipt`, `Option`, `WithID`, `WithRemarks`, `WithIPHash`, `WithRecordedAt`, `NewReceipt`, `HashIP`, `Summary`, `Summarize`).
 - expirywatch: Added zero-dependency document, certificate, and license expiry evaluator (`Status`, `StatusVerified`, `StatusExpiring`, `StatusExpired`, `StatusPending`, `Item`, `EvaluatedItem`, `Alert`, `Report`, `Evaluate`).
+
+### Changed
+- dependencies: Updated companion modules to `github.com/abeta-dev/go-libs v0.6.0`, `github.com/abeta-dev/go-fintech-india v0.6.0`, and `github.com/SebastiaanKlippert/go-wkhtmltopdf v1.9.4`, and bumped SHA-pinned GitHub Actions across workflows.
+- governance: Expanded `go-app-kit` from 7 to 9 core packages (`outbox`, `pdf`, `notifications`, `audit`, `export`, `storage`, `scheduler`, `expirywatch`, `consent`) and from 8 to 10 Module Code-Owner Agents (`@go-app-kit-expirywatch-agent`, `@go-app-kit-consent-agent`) with dedicated Agent Skills (`skills/go-app-kit-expirywatch/SKILL.md`, `skills/go-app-kit-consent/SKILL.md`), isolated leaf-import verification (`scripts/check_leaf_imports.sh`), and `scripts/check_version.sh` enforcement.
+
+### Documentation
+- portal: Regenerated `docs/CODEGRAPH.md` across all 9 packages + `examples/invoice_service` (330+ exported `file:line` AST symbol coordinates), updated `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/VERSIONING.md`, `README.md`, `llms.txt`, `docs/llms.txt`, `skills/*/SKILL.md`, and `/impeccable`-audited `docs/index.html` to `v0.9.0`.
 
 ## [0.8.1] - 2026-11-29
 

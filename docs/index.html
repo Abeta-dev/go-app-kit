@@ -1168,7 +1168,7 @@
       <a href="#" class="brand">
         <div class="brand-logo" aria-hidden="true">G</div>
         <span>go-app-kit</span>
-        <span class="brand-badge">v0.8.1</span>
+        <span class="brand-badge">v0.9.0</span>
       </a>
       <ul class="nav-links">
         <li><a href="#features">Features</a></li>
@@ -1204,13 +1204,13 @@
       <!-- Terminal Install Block -->
       <div class="install-box">
         <span class="install-prompt">$</span>
-        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.8.1</code>
-        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.8.1', this)">Copy</button>
+        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.9.0</code>
+        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.9.0', this)">Copy</button>
       </div>
 
       <!-- Badges Row -->
       <div class="badges-row">
-        <img src="https://img.shields.io/badge/release-v0.8.1-38bdf8.svg?logo=go" alt="Release v0.8.1">
+        <img src="https://img.shields.io/badge/release-v0.9.0-38bdf8.svg?logo=go" alt="Release v0.9.0">
         <img src="https://img.shields.io/badge/CI-passing-10b981.svg?logo=github-actions" alt="CI: Passing">
         <img src="https://img.shields.io/badge/Go-1.26.0-00ADD8.svg?logo=go" alt="Go 1.26.0">
         <img src="https://img.shields.io/badge/govulncheck-0%20vulns-10b981.svg" alt="0 Vulns">
@@ -1234,7 +1234,7 @@
           <div class="stat-lbl">Vulnerabilities (govulncheck)</div>
         </div>
         <div class="stat-card">
-          <div class="stat-val">7</div>
+          <div class="stat-val">9</div>
           <div class="stat-lbl">Core Enterprise Modules</div>
         </div>
         <div class="stat-card">
@@ -1333,6 +1333,20 @@
             </div>
             <div class="module-summary">Distributed &amp; local OS flock/PID-file lease-fenced periodic job scheduler with panic recovery and graceful draining.</div>
           </div>
+          <div class="module-item">
+            <div class="module-item-top">
+              <span class="module-name">expirywatch</span>
+              <span class="module-cov">100.0%</span>
+            </div>
+            <div class="module-summary">Zero-dependency document, certificate, and license expiry evaluator with soonest-first alerts and compliance scoring.</div>
+          </div>
+          <div class="module-item">
+            <div class="module-item-top">
+              <span class="module-name">consent</span>
+              <span class="module-cov">100.0%</span>
+            </div>
+            <div class="module-summary">Broadcast acknowledgement and DPDP/GDPR digital consent receipts with salted SHA-256 IP digests and summaries.</div>
+          </div>
         </div>
       </div>
 
@@ -1345,9 +1359,9 @@
         <div class="layer-card" style="border-color: rgba(245, 158, 11, 0.35); background: rgba(30, 41, 59, 0.7);">
           <div class="layer-header">
             <span class="layer-title">
-              <span style="color: #f59e0b;">●</span> Companion: go-fintech-india (v0.4.0)
+              <span style="color: #f59e0b;">●</span> Companion: go-fintech-india (v0.7.0)
             </span>
-            <span class="layer-pill" style="color: #f59e0b; border-color: rgba(245, 158, 11, 0.3);">127 Symbols · 15 Domain Files</span>
+            <span class="layer-pill" style="color: #f59e0b; border-color: rgba(245, 158, 11, 0.3);">21 Domain Files · Zero Deps</span>
           </div>
           <div class="layer-desc">
             Canonical statutory validation (127 exported symbols across 15 domain files): GSTIN mod-36, PAN, IFSC, Aadhaar Verhoeff D5, UPI VPAs, Razorpay/Cashfree/PhonePe webhooks, and zero-allocation integer paise Money arithmetic.
@@ -1357,12 +1371,12 @@
         <div class="layer-card" style="border-color: rgba(16, 185, 129, 0.35); background: rgba(30, 41, 59, 0.7);">
           <div class="layer-header">
             <span class="layer-title">
-              <span style="color: #10b981;">●</span> Layer 1: go-libs (v0.5.0)
+              <span style="color: #10b981;">●</span> Layer 1: go-libs (v0.7.0)
             </span>
-            <span class="layer-pill" style="color: #10b981; border-color: rgba(16, 185, 129, 0.3);">36 Packages · Systems Engineering</span>
+            <span class="layer-pill" style="color: #10b981; border-color: rgba(16, 185, 129, 0.3);">43 Packages · Systems Engineering</span>
           </div>
           <div class="layer-desc">
-            36 foundational packages for hardened concurrency and systems engineering: bounded workerpool, circuit breakers, sliding window rate limiters, Brotli/Gzip compression, and SRE logging.
+            43 foundational packages for hardened concurrency and systems engineering: bounded workerpool, circuit breakers, sliding window rate limiters, Brotli/Gzip compression, and SRE logging.
           </div>
         </div>
       </div>
@@ -1391,7 +1405,7 @@
     </div>
   </section>
 
-  <!-- 7 Interactive Feature Cards + Companion Spotlight -->
+  <!-- 9 Interactive Feature Cards + Companion Spotlight -->
   <section id="features" class="container" style="padding: 40px 0;">
     <div class="section-head">
       <h2>Core Business Accelerators</h2>
@@ -1402,7 +1416,7 @@
     <div class="filter-bar">
       <input type="text" id="featSearch" class="search-input" aria-label="Search capabilities, algorithms, and exported types" placeholder="🔍 Search capabilities, algorithms, exported types (e.g. GSTIN, SKIP LOCKED, Money, BOM, PresignGet, LeaseStore)...">
       <div class="category-pills">
-        <button class="pill-btn active" onclick="filterFeat('all', this)">All (7 Modules + Companion)</button>
+        <button class="pill-btn active" onclick="filterFeat('all', this)">All (9 Modules + Companion)</button>
         <button class="pill-btn" onclick="filterFeat('persistence', this)">Persistence & Outbox (outbox, audit, storage)</button>
         <button class="pill-btn" onclick="filterFeat('messaging', this)">Messaging & Documents (notifications, pdf)</button>
         <button class="pill-btn" onclick="filterFeat('export', this)">Streaming & Scheduling (export, scheduler)</button>
@@ -1630,6 +1644,66 @@
         </div>
       </div>
 
+      <!-- 8. expirywatch -->
+      <div class="feat-card" data-cat="audit" data-keywords="expirywatch compliance expiry document certificate license renewal alerts">
+        <div>
+          <div class="feat-header">
+            <div class="feat-title-group">
+              <div class="feat-icon">📅</div>
+              <div>
+                <div class="feat-name">expirywatch</div>
+              </div>
+            </div>
+            <span class="feat-badge">100.0% Coverage</span>
+          </div>
+          <div class="feat-import">
+            <span>import "github.com/abeta-dev/go-app-kit/expirywatch"</span>
+          </div>
+          <p class="feat-desc">
+            Zero-dependency evaluator classifying certificates, vendor agreements, and licenses against configurable renewal warning windows.
+          </p>
+          <ul class="feat-highlights">
+            <li><strong>Deterministic Statuses:</strong> Classifies items into <code>StatusVerified</code>, <code>StatusExpiring</code>, <code>StatusExpired</code>, and <code>StatusPending</code>.</li>
+            <li><strong>Prioritized Renewal Alerts:</strong> Computes <code>DaysLeft</code> and sorts <code>Report.Alerts</code> soonest-first by expiration timestamp.</li>
+            <li><strong>Compliance Scoring:</strong> Calculates aggregate <code>CompliancePct</code> (0..100) with zero external dependencies.</li>
+          </ul>
+        </div>
+        <div class="feat-action">
+          <span style="font-size: 0.8rem; color: var(--text-muted);">Zero-Dep Expiry Engine</span>
+          <button class="feat-btn" onclick="selectCodeTab(0)">View Code ➔</button>
+        </div>
+      </div>
+
+      <!-- 9. consent -->
+      <div class="feat-card" data-cat="audit" data-keywords="consent dpdp gdpr acknowledgement receipt hash ip ledger">
+        <div>
+          <div class="feat-header">
+            <div class="feat-title-group">
+              <div class="feat-icon">✅</div>
+              <div>
+                <div class="feat-name">consent</div>
+              </div>
+            </div>
+            <span class="feat-badge">100.0% Coverage</span>
+          </div>
+          <div class="feat-import">
+            <span>import "github.com/abeta-dev/go-app-kit/consent"</span>
+          </div>
+          <p class="feat-desc">
+            Privacy-preserving broadcast acknowledgement and DPDP/GDPR digital consent receipt ledger with salted IP digests.
+          </p>
+          <ul class="feat-highlights">
+            <li><strong>Validated Decisions:</strong> Enforces <code>DecisionAcknowledged</code>, <code>DecisionConsented</code>, and <code>DecisionDeclined</code> via <code>ValidateDecision</code>.</li>
+            <li><strong>Privacy-Safe IP Hashing:</strong> Stores salted SHA-256 digests via <code>HashIP</code> instead of raw IP addresses.</li>
+            <li><strong>Audience Analytics:</strong> Aggregates counts and <code>ResponseRatePct</code> through <code>Summarize</code>.</li>
+          </ul>
+        </div>
+        <div class="feat-action">
+          <span style="font-size: 0.8rem; color: var(--text-muted);">DPDP/GDPR Consent Ledger</span>
+          <button class="feat-btn" onclick="selectCodeTab(0)">View Code ➔</button>
+        </div>
+      </div>
+
       <!-- Spotlight Companion: go-fintech-india -->
       <div class="feat-card companion-card" data-cat="fintech" data-keywords="fintech india gstin pan aadhaar verhoeff ifsc upi vpa money paise companion" style="border: 2px solid rgba(245, 158, 11, 0.4); background: linear-gradient(145deg, rgba(30, 41, 59, 0.7), rgba(245, 158, 11, 0.08));">
         <div>
@@ -1646,7 +1720,7 @@
             <span style="color: #fbbf24;">import "github.com/abeta-dev/go-fintech-india"</span>
           </div>
           <p class="feat-desc">
-            Zero-dependency statutory Indian domain primitives (v0.4.0 · 127 exported symbols across 15 domain files): Verhoeff D5, GSTIN Mod-36, UPI VPAs, IFSC banking checks, and exact integer paise currency calculations.
+            Zero-dependency statutory Indian domain primitives (v0.7.0 · 21 domain files including EPF/ESIC, TDS 24Q, Tally Prime XML, and PII redaction): Verhoeff D5, GSTIN Mod-36, UPI VPAs, IFSC banking checks, and exact integer paise currency calculations.
           </p>
           <ul class="feat-highlights">
             <li><strong>Verhoeff D5 Dihedral:</strong> Official UIDAI Aadhaar algorithm with checksum verification and privacy masking.</li>
@@ -2223,6 +2297,18 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
           <tr>
+            <td><strong><code>expirywatch</code></strong></td>
+            <td>Zero-dependency document, certificate, and license expiry evaluator with soonest-first alerts &amp; compliance score</td>
+            <td>Zero external</td>
+            <td><span class="badge-pill badge-green">100.0%</span></td>
+          </tr>
+          <tr>
+            <td><strong><code>consent</code></strong></td>
+            <td>Broadcast acknowledgement &amp; DPDP/GDPR digital consent receipts with salted SHA-256 IP hashing &amp; summaries</td>
+            <td>Zero external</td>
+            <td><span class="badge-pill badge-green">100.0%</span></td>
+          </tr>
+          <tr>
             <td><strong><code>examples/invoice_service</code></strong></td>
             <td>Reference microservice with end-to-end integration test & exact paise math</td>
             <td>Internal integration</td>
@@ -2230,7 +2316,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>go-fintech-india</code></strong> <span class="badge-pill badge-cyan" style="font-size: 0.7rem; padding: 2px 6px;">Companion</span></td>
-            <td>Independent statutory foundation (v0.4.0 · 127 exported symbols across 15 domain files: GSTIN, PAN, Aadhaar Verhoeff D5, IFSC, Money)</td>
+            <td>Independent statutory foundation (v0.7.0 · 21 domain files: GSTIN, PAN, Aadhaar Verhoeff D5, IFSC, Money, GST/TDS, EPF/ESIC, Form 24Q, Tally XML)</td>
             <td>Zero external</td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
@@ -2255,7 +2341,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <div class="brand">
             <div class="brand-logo">G</div>
             <span>go-app-kit</span>
-            <span class="brand-badge">v0.8.1</span>
+            <span class="brand-badge">v0.9.0</span>
           </div>
           <p>
             Production-grade enterprise application and business domain accelerator kit for Go. Hardened statutory validations, transactional outbox, multi-channel alerts, zero-disk document compilation, presigned object storage, and lease-fenced job scheduling.
@@ -2272,6 +2358,8 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
             <li><a href="#quickstart" onclick="selectCodeTab(5)">export (Streaming)</a></li>
             <li><a href="#features">storage (Object & Presign)</a></li>
             <li><a href="#features">scheduler (Lease-Fenced)</a></li>
+            <li><a href="#features">expirywatch (Expiry Alerts)</a></li>
+            <li><a href="#features">consent (Consent Ledger)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (Companion) ↗</a></li>
           </ul>
         </div>
@@ -2279,10 +2367,10 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
         <div class="footer-col">
           <h4>Ecosystem &amp; Grounding</h4>
           <ul>
-            <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (41 Packages · v0.6.1)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (182 Symbols · v0.6.1)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (7 Packages · v0.8.1)</a></li>
-            <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.4.1)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (43 Packages · v0.7.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (21 Domain Files · v0.7.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (9 Packages · v0.9.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.5.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/FLOWS.md" target="_blank" rel="noopener noreferrer">Execution Flows</a></li>

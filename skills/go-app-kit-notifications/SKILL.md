@@ -1,6 +1,6 @@
 ---
 name: go-app-kit-notifications
-description: "Dispatch synchronous and asynchronous multi-channel notifications (SMTP Email, Brevo Email, Meta WhatsApp Cloud API, Indian DLT SMS, Slack, and HMAC-SHA256 Webhooks) using github.com/abeta-dev/go-app-kit/notifications. Use when wiring notification brokers, sending email attachments, or verifying webhook signatures."
+description: "Dispatch synchronous and asynchronous multi-channel notifications (SMTP Email, Brevo Email, Meta WhatsApp Cloud API, Indian DLT SMS, Slack, HMAC-SHA256 Webhooks, and 24h Service-Window Cascade Router) using github.com/abeta-dev/go-app-kit/notifications. Use when wiring notification brokers, cost-aware channel cascades, or verifying webhook signatures."
 ---
 
 # `go-app-kit/notifications` — Multi-Channel Notification Broker Subskill
@@ -76,4 +76,18 @@ verifier := notifications.NewWebhookVerifier(sharedSecret, 5*time.Minute)
 if err := verifier.Verify(timestampHeader, signatureHeader, payloadBytes); err != nil {
 	// Reject with HTTP 401 Unauthorized
 }
+```
+
+---
+
+## 4. 24-Hour Customer-Service-Window Cascade Router (`EvaluateCascade`)
+
+Use `EvaluateCascade(window, policy, now)` to select zero-cost WhatsApp session (`ChannelWhatsAppSession`), in-app, or email delivery before falling back to paid templates (`ChannelWhatsAppTemplate`) or Indian DLT SMS (`ChannelDLTSMS`) only for urgent messages:
+
+```go
+decision := notifications.EvaluateCascade(
+	notifications.ServiceWindow{LastInboundAt: lastReplyTime},
+	notifications.CascadePolicy{Urgent: true, AllowPaidFallback: true},
+	time.Now().UTC(),
+)
 ```

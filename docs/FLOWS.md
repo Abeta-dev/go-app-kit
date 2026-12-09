@@ -1,8 +1,8 @@
-# End-to-End Execution Flows — `go-app-kit` (`v0.8.1`)
+# End-to-End Execution Flows — `go-app-kit` (`v0.9.0`)
 
 > **Step 3 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> **`docs/FLOWS.md`** -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document traces the runtime flows across all 7 packages in `github.com/abeta-dev/go-app-kit` (`v0.8.1`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
+This document traces the runtime flows across all 9 packages in `github.com/abeta-dev/go-app-kit` (`v0.9.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
 
 ---
 
@@ -88,6 +88,7 @@ flowchart LR
 2. `Broker.Send(ctx, msg)` dispatches synchronously to the registered channel sender.
 3. `Broker.SendAsync(ctx, msg)` submits work to a bounded internal workerpool; `Broker.Close()` drains queued notifications cleanly.
 4. Outbound webhooks sign `timestamp.payload` with HMAC-SHA256; receivers verify via `WebhookVerifier.Verify` (constant-time signature + configurable replay window).
+5. `EvaluateCascade(window, policy, now)` checks the 24-hour customer-service window to prioritize free WhatsApp session / in-app / email delivery and only falls back to paid `ChannelWhatsAppTemplate` or `ChannelDLTSMS` when policy allows urgent paid delivery.
 
 ---
 
@@ -105,3 +106,19 @@ flowchart LR
 1. `StreamHTTPCompressed[T]` inspects `Accept-Encoding` via `NegotiateEncoding` (RFC 9110 q-values: `br` -> `gzip` -> identity) and borrows a pooled encoder writer.
 2. Sanitizes `Content-Disposition` filename and optionally emits UTF-8 BOM for Excel compatibility.
 3. `CSVStreamer[T]` reads rows lazily from the caller's iterator/cursor, escapes spreadsheet formula prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`), flushes in constant-memory batches, and returns encoder buffers to pools on close.
+
+---
+
+## 8. Document & License Expiry Evaluation (`expirywatch`)
+
+1. Caller supplies `[]expirywatch.Item`, reference clock `now`, and `warningWindow` to `expirywatch.Evaluate`.
+2. Each item is classified into `StatusPending` (`ExpiresAt == nil`/zero), `StatusExpired`, `StatusExpiring`, or `StatusVerified` with deterministic `DaysLeft`.
+3. Expiring and expired records emit `Alert` entries sorted soonest-first, paired with aggregate `CompliancePct` (`0..100`).
+
+---
+
+## 9. Broadcast Acknowledgement & Digital Consent Receipts (`consent`)
+
+1. Hash caller IP with tenant salt via `consent.HashIP(ip, salt)` (never store raw IP).
+2. Construct immutable receipt via `consent.NewReceipt(orgID, subjectID, actorID, resourceID, decision, opts...)` validating `DecisionAcknowledged`, `DecisionConsented`, or `DecisionDeclined`.
+3. Aggregate audience progress via `consent.Summarize(receipts, totalAudience)` returning counts and `ResponseRatePct`.

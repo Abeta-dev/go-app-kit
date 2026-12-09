@@ -56,7 +56,7 @@
         "./notifications"
       ],
       "rules": [
-        "100.0% statement coverage across notifications package (broker, email, brevo, whatsapp, sms, slack, webhook)",
+        "100.0% statement coverage across notifications package (broker, cascade, email, brevo, whatsapp, sms, slack, webhook)",
         "Constant-time HMAC-SHA256 signature verification and replay-window enforcement in WebhookVerifier",
         "RFC 2047 header encoding, MIME boundary hardening, and Indian DLT SMS / Meta WhatsApp Cloud API payload integrity",
         "Zero data races under go test -race across bounded workerpool SendAsync fan-out and graceful Close"
@@ -139,6 +139,42 @@
       ]
     },
     {
+      "id": "go-app-kit-expirywatch-agent",
+      "name": "Document & License Expiry Evaluator Module Agent",
+      "handle": "@go-app-kit-expirywatch-agent",
+      "skill": "skills/go-app-kit-expirywatch/SKILL.md",
+      "owner": "@umesh0492",
+      "paths": [
+        "expirywatch/"
+      ],
+      "packages": [
+        "./expirywatch"
+      ],
+      "rules": [
+        "100.0% statement coverage across expirywatch package (expirywatch.go)",
+        "Zero external or sibling dependencies verified by scripts/check_leaf_imports.sh",
+        "Deterministic Status classification (Verified, Expiring, Expired, Pending), soonest-first Alert sorting, and CompliancePct bounds (0..100)"
+      ]
+    },
+    {
+      "id": "go-app-kit-consent-agent",
+      "name": "Broadcast Acknowledgement & Digital Consent Ledger Module Agent",
+      "handle": "@go-app-kit-consent-agent",
+      "skill": "skills/go-app-kit-consent/SKILL.md",
+      "owner": "@umesh0492",
+      "paths": [
+        "consent/"
+      ],
+      "packages": [
+        "./consent"
+      ],
+      "rules": [
+        "100.0% statement coverage across consent package (consent.go)",
+        "Zero external or sibling dependencies verified by scripts/check_leaf_imports.sh",
+        "Privacy-preserving salted SHA-256 IP hashing (HashIP), strict ValidateDecision enforcement, and deterministic Summarize metrics"
+      ]
+    },
+    {
       "id": "go-app-kit-platform-governance-agent",
       "name": "Platform Architecture, Truth Gates & Governance Module Agent",
       "handle": "@go-app-kit-platform-governance-agent",
@@ -169,7 +205,7 @@
         "./examples/invoice_service"
       ],
       "rules": [
-        "100.0% statement coverage across examples/invoice_service and all 7 core packages (./scripts/check_coverage.sh)",
+        "100.0% statement coverage across examples/invoice_service and all 9 core packages (./scripts/check_coverage.sh)",
         "Bash 3.2 static compatibility across all scripts/*.sh (./scripts/test_bash_compat.sh)",
         "Version, symbol inventory, and dependency truth gates (go-libs v0.6.0, go-fintech-india v0.6.0, zero replace directives in go.mod)",
         "SHA-pinned GitHub Actions with least-privilege permissions and Node 24 runtime enforcement"
