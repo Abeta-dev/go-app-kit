@@ -9,6 +9,7 @@ Unified, multi-channel notification broker supporting SMTP Email with multipart 
 - **Transactional Customer Messaging**: Sending transactional emails (order confirmations, password resets, onboarding welcomes) with embedded HTML templates and in-memory PDF attachments.
 - **Ops & Security Alerting**: Pushing operational alerts to internal Slack channels with visual priority coloring (Critical, High, Normal, Low) and structured key-value metadata.
 - **External Webhook Dispatching**: Emitting webhook events to partner systems with cryptographic HMAC-SHA256 signatures and timestamps to prevent tampering and replay attacks.
+- **24-Hour Service-Window Cascade Routing**: Evaluating cost-optimal channel selection across `ChannelWhatsAppSession`, `ChannelWhatsAppTemplate`, `ChannelDLTSMS`, `ChannelInApp`, and `ChannelEmail` via `EvaluateCascade`.
 - **Non-Blocking Background Delivery**: Offloading slow external network calls (SMTP handshakes, third-party webhook latency) away from HTTP request handlers using bounded worker pools.
 
 ---

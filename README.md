@@ -151,6 +151,7 @@ Central broker powered by bounded workerpools (adhering to the [`go-libs/workerp
 - **SMS** (`NewSMSSender`): Indian DLT-compliant transactional SMS gateway with Principal Entity ID (`pe_id`), DLT Template ID (`template_id` via `SMSConfig.TemplateID` or `Message.Metadata["template_id"]`), and approved sender headers.
 - **Slack** (`NewSlackSender`): Structured Slack Webhook adapter with priority color bars (Red for Critical, Orange for High, Blue for Normal, Green for Low) and metadata fields.
 - **Webhook** (`NewWebhookSender`, `VerifyWebhook`, `WebhookVerifier`): HTTP POST webhook with `X-Signature-SHA256` HMAC tamper-proofing, replay prevention via timestamp binding, and constant-time signature verification.
+- **24-Hour Service-Window Cascade Router** (`EvaluateCascade`, `ServiceWindow`, `CascadePolicy`, `CascadeDecision`): Selects zero-cost session/in-app/email delivery or urgent paid fallbacks (`ChannelWhatsAppSession`, `ChannelWhatsAppTemplate`, `ChannelDLTSMS`).
 
 ```go
 import "github.com/abeta-dev/go-app-kit/notifications"
