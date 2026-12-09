@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- consent: Added broadcast acknowledgement and digital consent ledger primitives (`Decision`, `DecisionAcknowledged`, `DecisionConsented`, `DecisionDeclined`, `ValidateDecision`, `Receipt`, `Option`, `WithID`, `WithRemarks`, `WithIPHash`, `WithRecordedAt`, `NewReceipt`, `HashIP`, `Summary`, `Summarize`).
 - expirywatch: Added zero-dependency document, certificate, and license expiry evaluator (`Status`, `StatusVerified`, `StatusExpiring`, `StatusExpired`, `StatusPending`, `Item`, `EvaluatedItem`, `Alert`, `Report`, `Evaluate`).
 
 ## [0.8.1] - 2026-11-29

@@ -297,6 +297,21 @@ report := expirywatch.Evaluate(items, time.Now().UTC(), 30*24*time.Hour)
 
 ---
 
+### `consent` - Broadcast Acknowledgement & Digital Consent Ledger
+Privacy-preserving acknowledgement and consent receipt primitives with salted IP hashing and audience response summaries:
+- **Decisions (`Decision`)**: `DecisionAcknowledged`, `DecisionConsented`, `DecisionDeclined`, validated via `ValidateDecision`.
+- **Receipts & Summaries (`NewReceipt`, `HashIP`, `Summarize`)**: Captures `Receipt` records with salted SHA-256 `IPHash` digests and aggregates `AcknowledgedCount`, `ConsentedCount`, `DeclinedCount`, and `ResponseRatePct`.
+
+```go
+import "github.com/abeta-dev/go-app-kit/consent"
+
+receipt, _ := consent.NewReceipt("org-1", "subj-1", "actor-1", "ann-1", consent.DecisionConsented,
+    consent.WithIPHash(consent.HashIP("203.0.113.10", "salt")))
+summary := consent.Summarize([]consent.Receipt{receipt}, 10)
+```
+
+---
+
 ### Companion Architecture: Indian Statutory Compliance (go-fintech-india)
 
 For pure domain statutory checks, zero-allocation paise arithmetic, and Indian banking/tax validation, developers should import [`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india) directly as a companion library:
@@ -369,6 +384,7 @@ Coverage across packages in `go-app-kit` is measured using Go's statement-level 
 | `storage` | Zero-leak object storage with SHA-256 content digests, size limits & HMAC-SHA256 presigned URLs | **100.0%** |
 | `scheduler` | Distributed lease-fenced periodic job scheduler with panic recovery & graceful draining | **100.0%** |
 | `expirywatch` | Document, certificate, and license expiry evaluator with soonest-first alerts & compliance score | **100.0%** |
+| `consent` | Broadcast acknowledgement and digital consent receipts with salted IP hashing & summaries | **100.0%** |
 | `examples/invoice_service` | Reference microservice with end-to-end integration test & exact paise math | **100.0%** |
 | **Total Statement Coverage** | **Cumulative across all packages** | **100.0%** |
 
