@@ -282,6 +282,21 @@ go sched.Start(ctx)
 
 ---
 
+## Utility Packages
+
+### `expirywatch` - Document & License Expiry Evaluator
+Zero-dependency evaluator classifying documents, certificates, and licenses against a configurable warning window:
+- **Statuses (`Status`)**: `StatusVerified`, `StatusExpiring`, `StatusExpired`, and `StatusPending` (when `ExpiresAt` is `nil` or zero).
+- **Prioritized Alerts (`Evaluate`)**: Computes `DaysLeft`, sorts `Alerts` soonest-first by expiration timestamp, and calculates `CompliancePct` (`0..100`).
+
+```go
+import "github.com/abeta-dev/go-app-kit/expirywatch"
+
+report := expirywatch.Evaluate(items, time.Now().UTC(), 30*24*time.Hour)
+```
+
+---
+
 ### Companion Architecture: Indian Statutory Compliance (go-fintech-india)
 
 For pure domain statutory checks, zero-allocation paise arithmetic, and Indian banking/tax validation, developers should import [`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india) directly as a companion library:
@@ -353,6 +368,7 @@ Coverage across packages in `go-app-kit` is measured using Go's statement-level 
 | `pdf` | In-memory HTML-to-PDF compilation & embedded GST invoice templates | **100.0%** |
 | `storage` | Zero-leak object storage with SHA-256 content digests, size limits & HMAC-SHA256 presigned URLs | **100.0%** |
 | `scheduler` | Distributed lease-fenced periodic job scheduler with panic recovery & graceful draining | **100.0%** |
+| `expirywatch` | Document, certificate, and license expiry evaluator with soonest-first alerts & compliance score | **100.0%** |
 | `examples/invoice_service` | Reference microservice with end-to-end integration test & exact paise math | **100.0%** |
 | **Total Statement Coverage** | **Cumulative across all packages** | **100.0%** |
 
