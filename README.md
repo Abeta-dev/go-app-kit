@@ -1,6 +1,6 @@
 # go-app-kit
 
-> Current main-line published release: `v0.8.1`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
+> Current main-line published release: `v0.9.0`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
 
 [![CI](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/abeta-dev/go-app-kit.svg)](https://pkg.go.dev/github.com/abeta-dev/go-app-kit)
@@ -15,7 +15,7 @@
 
 **Production-grade enterprise application and domain accelerator kit for Go.**
 
-While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero-dependency microservice systems engineering (resilience, concurrency pools, rate limiting, SRE golden signals), **`go-app-kit`** delivers 7 core enterprise application infrastructure packages: **transactional outbox with PostgreSQL DDL, PDF document generation with GST invoice templates, multi-channel notifications (SMTP, WhatsApp, SMS, Slack, Webhooks), partitioned compliance audit logging, streaming data exports, zero-leak object storage with HMAC-SHA256 presigned URLs, and distributed lease-fenced periodic job scheduling** (composing seamlessly with statutory companion [`go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)).
+While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero-dependency microservice systems engineering (resilience, concurrency pools, rate limiting, SRE golden signals), **`go-app-kit`** delivers 9 core enterprise application infrastructure packages: **transactional outbox with PostgreSQL DDL, PDF document generation with GST invoice templates, multi-channel notifications (SMTP, WhatsApp, SMS, Slack, Webhooks, 24h cascade router), partitioned compliance audit logging, streaming data exports, zero-leak object storage with HMAC-SHA256 presigned URLs, distributed & local OS flock lease-fenced periodic job scheduling, document/license expiry compliance evaluation, and DPDP/GDPR digital consent receipts** (composing seamlessly with statutory companion [`go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)).
 
 ---
 
@@ -37,7 +37,9 @@ While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero
 │   ├── audit/         Compliance Trails  │  │   ├── Money (exact paise math)    │
 │   ├── export/        Streaming CSV/BOM  │  │   └── FY & AP/AR Aging            │
 │   ├── storage/       Object & Presign   │  │                                   │
-│   └── scheduler/     Lease-Fenced Jobs  │  │                                   │
+│   ├── scheduler/     Lease-Fenced Jobs  │  │                                   │
+│   ├── expirywatch/   Expiry Evaluator   │  │                                   │
+│   └── consent/       Consent Ledger     │  │                                   │
 └────────────────────┬────────────────────┘  └───────────────────────────────────┘
                      │ builds upon
                      ▼
@@ -59,7 +61,7 @@ While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero
 ### Standalone Import
 When consuming `go-app-kit` in your microservice:
 ```bash
-go get github.com/abeta-dev/go-app-kit@v0.8.1
+go get github.com/abeta-dev/go-app-kit@v0.9.0
 ```
 
 ### Multi-Module Local Development (`go.work`)
@@ -73,7 +75,7 @@ go work init ./go-app-kit ./go-libs
 With `go.work` in place, any changes in `go-libs` are immediately reflected in `go-app-kit` during compilation, testing, and debugging.
 
 ### Standard Distribution & Versioning Contract
-`go-app-kit` contains no local `replace` directives. Published builds resolve `github.com/abeta-dev/go-libs` and `github.com/abeta-dev/go-fintech-india` from the Go proxy. The repository's immutable release and isolated-consumer verification are documented in [Release Baseline](docs/RELEASE_BASELINE.md), and the 7-Package Leaf-Import Isolation Matrix and strict **`N + 2` Minor-Release Deprecation Window Policy** are documented in [Versioning Policy](docs/VERSIONING.md).
+`go-app-kit` contains no local `replace` directives. Published builds resolve `github.com/abeta-dev/go-libs` and `github.com/abeta-dev/go-fintech-india` from the Go proxy. The repository's immutable release and isolated-consumer verification are documented in [Release Baseline](docs/RELEASE_BASELINE.md), and the 9-Package Leaf-Import Isolation Matrix and strict **`N + 2` Minor-Release Deprecation Window Policy** are documented in [Versioning Policy](docs/VERSIONING.md).
 
 ### Concurrency Architecture & Dependency on `go-libs/workerpool`
 `go-app-kit`'s asynchronous background execution in `notifications` (async multi-channel fan-out) and `audit` (asynchronous audit log ingestion) imports [`go-libs/workerpool`](https://github.com/abeta-dev/go-libs/tree/main/workerpool) directly. It leverages bounded concurrency, graceful draining, panic resilience, and Prometheus saturation metrics without maintaining any duplicated forks.
@@ -283,9 +285,7 @@ go sched.Start(ctx)
 
 ---
 
-## Utility Packages
-
-### `expirywatch` - Document & License Expiry Evaluator
+### 8. `expirywatch` - Document & License Expiry Evaluator
 Zero-dependency evaluator classifying documents, certificates, and licenses against a configurable warning window:
 - **Statuses (`Status`)**: `StatusVerified`, `StatusExpiring`, `StatusExpired`, and `StatusPending` (when `ExpiresAt` is `nil` or zero).
 - **Prioritized Alerts (`Evaluate`)**: Computes `DaysLeft`, sorts `Alerts` soonest-first by expiration timestamp, and calculates `CompliancePct` (`0..100`).
@@ -298,7 +298,7 @@ report := expirywatch.Evaluate(items, time.Now().UTC(), 30*24*time.Hour)
 
 ---
 
-### `consent` - Broadcast Acknowledgement & Digital Consent Ledger
+### 9. `consent` - Broadcast Acknowledgement & Digital Consent Ledger
 Privacy-preserving acknowledgement and consent receipt primitives with salted IP hashing and audience response summaries:
 - **Decisions (`Decision`)**: `DecisionAcknowledged`, `DecisionConsented`, `DecisionDeclined`, validated via `ValidateDecision`.
 - **Receipts & Summaries (`NewReceipt`, `HashIP`, `Summarize`)**: Captures `Receipt` records with salted SHA-256 `IPHash` digests and aggregates `AcknowledgedCount`, `ConsentedCount`, `DeclinedCount`, and `ResponseRatePct`.
@@ -355,6 +355,8 @@ if fintech.IsValidAadhaar("234567890128") {
 | **Large Report & Data Exports** | `go-app-kit/export` | Low-memory streaming CSV writer with Excel UTF-8 BOM support and Brotli/Gzip HTTP compression. |
 | **Invoice & Report Archiving** | `go-app-kit/storage` | Zero-leak object storage with SHA-256 content digests, key traversal guards, and HMAC-SHA256 presigned URLs. |
 | **Singleton Periodic Cron Jobs** | `go-app-kit/scheduler` | Distributed lease-fenced job runner with panic recovery and graceful in-flight draining. |
+| **Document & License Renewal Alerts** | `go-app-kit/expirywatch` | Zero-dependency expiry classification, soonest-first alerts, and compliance scoring. |
+| **Policy & Digital Consent Receipts** | `go-app-kit/consent` | Salted SHA-256 IP hashing, immutable decision receipts, and audience response summaries. |
 
 ---
 
@@ -405,6 +407,8 @@ Coverage across packages in `go-app-kit` is measured using Go's statement-level 
 | **`go-app-kit-export`** | [`skills/go-app-kit-export/SKILL.md`](skills/go-app-kit-export/SKILL.md) | Constant-memory CSV streaming (`StreamHTTP`, `CSVStreamer`), UTF-8 BOM, and formula-injection escaping |
 | **`go-app-kit-storage`** | [`skills/go-app-kit-storage/SKILL.md`](skills/go-app-kit-storage/SKILL.md) | Zero-leak object storage (`Store`, `NewLocalStore` atomic 0600 filesystem, `NewMemoryStore`, `ValidateKey`), SHA-256 digests, and HMAC-SHA256 presigned URLs |
 | **`go-app-kit-scheduler`** | [`skills/go-app-kit-scheduler/SKILL.md`](skills/go-app-kit-scheduler/SKILL.md) | Lease-fenced periodic job scheduler (`Scheduler`, `NewScheduler`, `LeaseStore`, `NewFileLeaseStore` OS flock/PID, `NewMemoryLeaseStore`) |
+| **`go-app-kit-expirywatch`** | [`skills/go-app-kit-expirywatch/SKILL.md`](skills/go-app-kit-expirywatch/SKILL.md) | Zero-dependency document/license expiry evaluator (`Evaluate`, `Item`, `Report`, `Alert`, `Status`) |
+| **`go-app-kit-consent`** | [`skills/go-app-kit-consent/SKILL.md`](skills/go-app-kit-consent/SKILL.md) | Broadcast acknowledgement & digital consent ledger (`NewReceipt`, `HashIP`, `Summarize`, `Decision`) |
 
 Machine-readable LLM context index: [`llms.txt`](llms.txt) (published at [`https://abeta-dev.github.io/go-app-kit/llms.txt`](https://abeta-dev.github.io/go-app-kit/llms.txt)).
 
@@ -414,10 +418,10 @@ Machine-readable LLM context index: [`llms.txt`](llms.txt) (published at [`https
 
 | Repository | Architectural Role | Documentation Portal | Go Reference (`pkg.go.dev`) |
 | :--- | :--- | :--- | :--- |
-| **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.5.0`) | Low-level microservice systems engineering (36 foundational packages: `workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `ginmw`, `httpclient`, `db`, `rbac`, `jwks`, `telemetry`, `logger`) | [`abeta-dev.github.io/go-libs`](https://abeta-dev.github.io/go-libs/) | [`pkg.go.dev/github.com/abeta-dev/go-libs`](https://pkg.go.dev/github.com/abeta-dev/go-libs) |
-| **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.4.0`) | Zero-dependency Indian FinTech & statutory compliance engine (127 exported symbols across 15 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff $D_5$, IFSC, VPA/UPI, `Money` paise math, FY & AP/AR aging) | [`abeta-dev.github.io/go-fintech-india`](https://abeta-dev.github.io/go-fintech-india/) | [`pkg.go.dev/github.com/abeta-dev/go-fintech-india`](https://pkg.go.dev/github.com/abeta-dev/go-fintech-india) |
-| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.8.1`) | Enterprise application infrastructure (7 core packages: PostgreSQL transactional `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications`, compliance `audit`, streaming CSV `export`, local atomic/presigned `storage`, OS flock/distributed `scheduler`) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
-| **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.4.0`) | Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices | [`abeta-dev.github.io/cloud-native-observability`](https://abeta-dev.github.io/cloud-native-observability/) | [`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability) |
+| **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.7.0`) | Low-level microservice systems engineering (43 foundational packages: `workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `etag`, `sse`, `loopbackguard`, `tenantguard`, `piimask`, `ginmw`, `httpmw`, `httpclient`, `db`, `sqlite`, `rbac`, `jwks`, `telemetry`, `logger`) | [`abeta-dev.github.io/go-libs`](https://abeta-dev.github.io/go-libs/) | [`pkg.go.dev/github.com/abeta-dev/go-libs`](https://pkg.go.dev/github.com/abeta-dev/go-libs) |
+| **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.7.0`) | Zero-dependency Indian FinTech & statutory compliance engine (21 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff $D_5$, IFSC, VPA/UPI, `Money` paise math, GST/TDS, EPF/ESIC, Form 24Q, Tally Prime XML, PII redaction, FY & AP/AR aging) | [`abeta-dev.github.io/go-fintech-india`](https://abeta-dev.github.io/go-fintech-india/) | [`pkg.go.dev/github.com/abeta-dev/go-fintech-india`](https://pkg.go.dev/github.com/abeta-dev/go-fintech-india) |
+| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.9.0`) | Enterprise application infrastructure (9 core packages: PostgreSQL transactional `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with 24h cascade router, compliance `audit`, streaming CSV `export`, local atomic/presigned `storage`, OS flock/distributed `scheduler`, `expirywatch`, and `consent` ledger) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
+| **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.5.0`) | Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices | [`abeta-dev.github.io/cloud-native-observability`](https://abeta-dev.github.io/cloud-native-observability/) | [`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability) |
 
 ---
 
@@ -451,7 +455,7 @@ make lint
 make vulncheck
 ```
 
-- **Leaf-Import & Dependency Isolation Gate ([`scripts/check_leaf_imports.sh`](scripts/check_leaf_imports.sh))**: Guarantees zero cross-package sibling coupling across all 7 core packages (`audit`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies in isolated temporary `go.mod` sandboxes that importing `export`, `pdf`, `notifications`, `storage`, or `scheduler` never pulls `pgx`, `gin`, or `go-fintech-india` into a consumer's dependency graph or `go.sum`, and importing `audit` or `outbox` never pulls `gin` or `go-fintech-india`.
+- **Leaf-Import & Dependency Isolation Gate ([`scripts/check_leaf_imports.sh`](scripts/check_leaf_imports.sh))**: Guarantees zero cross-package sibling coupling across all 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies in isolated temporary `go.mod` sandboxes that importing `consent`, `expirywatch`, `export`, `pdf`, `notifications`, `storage`, or `scheduler` never pulls `pgx`, `gin`, or `go-fintech-india` into a consumer's dependency graph or `go.sum`, and importing `audit` or `outbox` never pulls `gin` or `go-fintech-india`.
 - **Strict `N + 2` Minor-Release Deprecation Window Gate ([`scripts/check_deprecation.sh`](scripts/check_deprecation.sh) & [`docs/VERSIONING.md`](docs/VERSIONING.md))**: Enforces that every `// Deprecated:` annotation in non-test `.go` files follows `// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.` with at least a 2-minor-release deprecation window (`N + 2`), and verifies against the previous Git release tag that no deprecated symbol is removed before `CHANGELOG.md` reaches `>= vA.B.C`.
 
 ---

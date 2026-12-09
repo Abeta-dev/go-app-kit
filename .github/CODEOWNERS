@@ -60,7 +60,21 @@
 /scheduler/             @umesh0492
 
 # ------------------------------------------------------------------------------
-# 8. @go-app-kit-platform-governance-agent (skills/go-app-kit/SKILL.md)
+# 8. @go-app-kit-expirywatch-agent (skills/go-app-kit-expirywatch/SKILL.md)
+#    Zero-dependency document, certificate, and license expiry evaluator with
+#    soonest-first renewal alerts and organization compliance scoring.
+# ------------------------------------------------------------------------------
+/expirywatch/           @umesh0492
+
+# ------------------------------------------------------------------------------
+# 9. @go-app-kit-consent-agent (skills/go-app-kit-consent/SKILL.md)
+#    Privacy-preserving broadcast acknowledgement and DPDP/GDPR digital consent
+#    receipts with salted SHA-256 IP hashing and audience response summaries.
+# ------------------------------------------------------------------------------
+/consent/               @umesh0492
+
+# ------------------------------------------------------------------------------
+# 10. @go-app-kit-platform-governance-agent (skills/go-app-kit/SKILL.md)
 #    Cross-package composition (examples/invoice_service), CI/CD workflows,
 #    truth gates, companion skills, documentation, and dependency governance.
 # ------------------------------------------------------------------------------

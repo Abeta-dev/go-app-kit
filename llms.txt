@@ -1,4 +1,4 @@
-# go-app-kit (github.com/abeta-dev/go-app-kit@v0.8.1)
+# go-app-kit (github.com/abeta-dev/go-app-kit@v0.9.0)
 
 > Production-grade enterprise application and domain accelerator kit for Go (Go 1.26.0, 100.0% statement coverage): PostgreSQL transactional outbox with relay worker, SHA-256 hash-chained compliance audit logging, HTML-to-PDF GST tax invoice generation (headless Chromium + zero-dep pure-Go PDF 1.4), multi-channel notifications (SMTP, WhatsApp Cloud API, Indian DLT SMS, Slack, HMAC Webhooks), RFC 4180 streaming CSV/HTTP exports, zero-leak in-memory & local atomic 0600 filesystem object storage with HMAC-SHA256 presigned URLs, and distributed + local OS flock/PID lease-fenced periodic job scheduling.
 
@@ -6,7 +6,7 @@
 
 ```bash
 # Install the Go module
-go get github.com/abeta-dev/go-app-kit@v0.8.1
+go get github.com/abeta-dev/go-app-kit@v0.9.0
 
 # Install vendor-neutral AI Agent Skills (Claude Code, Google Antigravity, Gemini CLI, Codex, Cursor)
 npx skills add abeta-dev/go-app-kit
@@ -18,10 +18,10 @@ npx skills add abeta-dev/go-app-kit
 - [Go Reference (pkg.go.dev)](https://pkg.go.dev/github.com/abeta-dev/go-app-kit): Official Go package and symbol documentation.
 - [GitHub Repository](https://github.com/abeta-dev/go-app-kit): Source code, verification scripts, and release artifacts.
 - [AGENTS.md](https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md): Mandatory 6-step grounding order, root AI agent routing table, and repository invariants.
-- [System Architecture Blueprint (`docs/ARCHITECTURE.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md): 7-package dependency isolation topology, interface contracts, and PostgreSQL DDL governance.
+- [System Architecture Blueprint (`docs/ARCHITECTURE.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md): 9-package dependency isolation topology, interface contracts, and PostgreSQL DDL governance.
 - [End-to-End Execution Flows (`docs/FLOWS.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/FLOWS.md): Outbox lease fencing, Chromium/pure-Go PDF pipelines, atomic `0600` `LocalStore` + HMAC presigning, OS `flock` `FileLeaseStore` scheduling, notifications, audit hash-chaining, and streaming CSV export.
 - [CodeGraph & Symbol Index (`docs/CODEGRAPH.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/CODEGRAPH.md): Deterministic AST dependency DAG and exported `file:line` symbol coordinates across all 7 packages.
-- [Versioning Policy & Deprecation Contract (`docs/VERSIONING.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/VERSIONING.md): 7-package leaf-import isolation matrix (`./scripts/check_leaf_imports.sh`) and strict `N + 2` minor-release deprecation window policy (`./scripts/check_deprecation.sh`).
+- [Versioning Policy & Deprecation Contract (`docs/VERSIONING.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/VERSIONING.md): 9-package leaf-import isolation matrix (`./scripts/check_leaf_imports.sh`) and strict `N + 2` minor-release deprecation window policy (`./scripts/check_deprecation.sh`).
 - [Umbrella Skill (`skills/go-app-kit/SKILL.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit/SKILL.md): Cross-package transactional composition and truth-gate verification loop.
 - [Reference Microservice (`examples/invoice_service`)](https://github.com/abeta-dev/go-app-kit/tree/main/examples/invoice_service): End-to-end B2B GST invoicing service combining core packages with `go-fintech-india`.
 
@@ -119,16 +119,18 @@ npx skills add abeta-dev/go-app-kit
   - `(*Scheduler).Register(cfg JobConfig) error`, `(*Scheduler).RunOnce(ctx context.Context, jobName string) (bool, error)`, `(*Scheduler).Start(ctx context.Context) error`
 - **Summary**: Coordinates singleton periodic background jobs across service replicas or single-machine OS processes (LaunchAgent + GUI/CLI via OS `flock` + `0600` PID/TTL lock files) using lease acquisition (`TryAcquire`, `Release`), panic recovery barriers, and graceful in-flight draining on context cancellation.
 
-### `expirywatch` — Document & License Expiry Evaluator
+### 8. `expirywatch` — Document & License Expiry Evaluator
 - **Import Path**: `github.com/abeta-dev/go-app-kit/expirywatch`
+- **Skill**: [`skills/go-app-kit-expirywatch/SKILL.md`](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit-expirywatch/SKILL.md)
 - **Key Types & Functions**:
   - `Status` (`StatusVerified`, `StatusExpiring`, `StatusExpired`, `StatusPending`)
   - `Item`, `EvaluatedItem`, `Alert`, `Report`
   - `Evaluate(items []Item, now time.Time, warnWindow time.Duration) Report`
 - **Summary**: Classifies documents, certificates, and licenses against a warning window, computes `DaysLeft`, sorts `Alerts` soonest-first, and computes `CompliancePct` (`0..100`).
 
-### `consent` — Broadcast Acknowledgement & Digital Consent Ledger
+### 9. `consent` — Broadcast Acknowledgement & Digital Consent Ledger
 - **Import Path**: `github.com/abeta-dev/go-app-kit/consent`
+- **Skill**: [`skills/go-app-kit-consent/SKILL.md`](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit-consent/SKILL.md)
 - **Key Types & Functions**:
   - `Decision` (`DecisionAcknowledged`, `DecisionConsented`, `DecisionDeclined`), `ValidateDecision(raw string) error`
   - `Receipt`, `Option`, `WithID`, `WithRemarks`, `WithIPHash`, `WithRecordedAt`
@@ -146,19 +148,19 @@ npx skills add abeta-dev/go-app-kit
 
 - `./scripts/test_bash_compat.sh`: Enforces Bash 3.2 compatibility across all `scripts/*.sh`.
 - `./scripts/check_secrets.sh`: TruffleHog verified-secret scanning and deterministic credential pattern checks.
-- `./scripts/check_leaf_imports.sh`: Verifies zero cross-package sibling coupling across all 7 core packages (`audit`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies via `go list -deps` and isolated `go.mod` sandboxes that `export`, `pdf`, `notifications`, `storage`, and `scheduler` never pull `pgx`, `gin`, or `go-fintech-india`, and `audit` and `outbox` never pull `gin` or `go-fintech-india`.
+- `./scripts/check_leaf_imports.sh`: Verifies zero cross-package sibling coupling across all 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies via `go list -deps` and isolated `go.mod` sandboxes that `export`, `pdf`, `notifications`, `storage`, and `scheduler` never pull `pgx`, `gin`, or `go-fintech-india`, and `audit` and `outbox` never pull `gin` or `go-fintech-india`.
 - `./scripts/check_deprecation.sh`: Enforces the strict `N + 2` Minor-Release Deprecation Window Policy (`// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.`, documented in `docs/VERSIONING.md`).
-- `./scripts/check_version.sh`: Verifies version parity (`v0.8.1`), `CHANGELOG.md` symbol accuracy, package inventory, and documentation truth.
-- `./scripts/check_coverage.sh`: Enforces `100.0%` statement coverage across all 7 core packages and `examples/invoice_service`.
+- `./scripts/check_version.sh`: Verifies version parity (`v0.9.0`), `CHANGELOG.md` symbol accuracy, package inventory, and documentation truth.
+- `./scripts/check_coverage.sh`: Enforces `100.0%` statement coverage across all 9 core packages and `examples/invoice_service`.
 - `./scripts/module_agent_review.sh`: Runs the 8 Module Code-Owner Agents and Multi-Skill quality review.
 
 ## Abeta Go Ecosystem
 
-- **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.5.0`): 36 foundational microservice systems engineering packages (`workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `ginmw`, `httpclient`, `db`, `rbac`, `jwks`, `telemetry`, `logger`).
+- **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.7.0`): 43 foundational microservice systems engineering packages (`workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `ginmw`, `httpclient`, `db`, `rbac`, `jwks`, `telemetry`, `logger`).
   - Docs: https://abeta-dev.github.io/go-libs/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-libs
-- **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.4.0`): Zero-dependency Indian FinTech & statutory compliance engine (127 exported symbols across 15 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff D5, IFSC, VPA/UPI, exact `Money` paise math, Razorpay/Cashfree/PhonePe webhooks, Indian FY & AP/AR aging).
+- **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.7.0`): Zero-dependency Indian FinTech & statutory compliance engine (127 exported symbols across 15 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff D5, IFSC, VPA/UPI, exact `Money` paise math, Razorpay/Cashfree/PhonePe webhooks, Indian FY & AP/AR aging).
   - Docs: https://abeta-dev.github.io/go-fintech-india/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-fintech-india
-- **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.8.1`): Enterprise application infrastructure (7 core packages: `outbox`, `pdf`, `notifications`, `audit`, `export`, `storage`, `scheduler`).
+- **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.9.0`): Enterprise application infrastructure (9 core packages: `outbox`, `pdf`, `notifications`, `audit`, `export`, `storage`, `scheduler`).
   - Docs: https://abeta-dev.github.io/go-app-kit/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-app-kit
-- **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.4.0`): Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices.
+- **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.5.0`): Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices.
   - Docs: https://abeta-dev.github.io/cloud-native-observability/ | Repo: https://github.com/abeta-dev/cloud-native-observability

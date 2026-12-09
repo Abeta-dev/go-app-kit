@@ -1,30 +1,41 @@
-# CodeGraph & Exported Symbol Index — `go-app-kit` (v0.8.1)
+# CodeGraph & Exported Symbol Index — `go-app-kit` (v0.9.0)
 
 > **Step 5 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> **`docs/CODEGRAPH.md`** -> targeted source reads only for verification).
 
-This deterministic AST index maps every production package, internal/external dependency edge, and exported symbol with exact `file:line` coordinates for `github.com/abeta-dev/go-app-kit` (`v0.8.1`, Go `1.26.0`). Use it to jump directly to verified targets instead of scanning entire source trees.
+This deterministic AST index maps every production package, internal/external dependency edge, and exported symbol with exact `file:line` coordinates for `github.com/abeta-dev/go-app-kit` (`v0.9.0`, Go `1.26.0`). Use it to jump directly to verified targets instead of scanning entire source trees.
 
 ## 1. Graph Summary
 
 | Metric | Measured Value |
 | :--- | :--- |
-| **Module** | `github.com/abeta-dev/go-app-kit` (`v0.8.1`) |
-| **Indexed Go Packages** | `7` (`7` Depth-0 internal leaf packages) |
-| **Exported AST Symbols** | `302` (types, interfaces, structs, functions, methods, consts, vars) |
-| **Distinct External Packages Imported** | `6` |
+| **Module** | `github.com/abeta-dev/go-app-kit` (`v0.9.0`) |
+| **Indexed Go Packages** | `10` (`9` Depth-0 internal leaf packages) |
+| **Exported AST Symbols** | `343` (types, interfaces, structs, functions, methods, consts, vars) |
+| **Distinct External Packages Imported** | `7` |
 | **Local Semantic Graph (Optional)** | `graphify-out/GRAPH_REPORT.md` & `graphify-out/graph.json` (gitignored local cache) |
 
 ## 2. Package Dependency Graph (DAG)
 
 | Package | DAG Depth | Fan-In | Internal Imports (`github.com/abeta-dev/go-app-kit/*`) | External Imports | Exported Symbols |
 | :--- | :---: | :---: | :--- | :--- | :---: |
-| `audit` | 0 | 0 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/workerpool`, `github.com/google/uuid`, `github.com/jackc/pgx/v5/pgconn` | 27 |
-| `export` | 0 | 0 | _none (pure leaf)_ | `github.com/andybalholm/brotli` | 24 |
-| `notifications` | 0 | 0 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/workerpool`, `github.com/google/uuid` | 74 |
-| `outbox` | 0 | 0 | _none (pure leaf)_ | `github.com/google/uuid`, `github.com/jackc/pgx/v5`, `github.com/jackc/pgx/v5/pgconn` | 48 |
-| `pdf` | 0 | 0 | _none (pure leaf)_ | `github.com/SebastiaanKlippert/go-wkhtmltopdf` | 49 |
+| `audit` | 0 | 1 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/workerpool`, `github.com/google/uuid`, `github.com/jackc/pgx/v5/pgconn` | 27 |
+| `consent` | 0 | 0 | _none (pure leaf)_ | `github.com/google/uuid` | 17 |
+| `examples/invoice_service` | 1 | 0 | `audit`, `export`, `notifications`, `outbox`, `pdf` | `github.com/abeta-dev/go-fintech-india` | 6 |
+| `expirywatch` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 10 |
+| `export` | 0 | 1 | _none (pure leaf)_ | `github.com/andybalholm/brotli` | 24 |
+| `notifications` | 0 | 1 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/workerpool`, `github.com/google/uuid` | 82 |
+| `outbox` | 0 | 1 | _none (pure leaf)_ | `github.com/google/uuid`, `github.com/jackc/pgx/v5`, `github.com/jackc/pgx/v5/pgconn` | 48 |
+| `pdf` | 0 | 1 | _none (pure leaf)_ | `github.com/SebastiaanKlippert/go-wkhtmltopdf` | 49 |
 | `scheduler` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 35 |
 | `storage` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 45 |
+
+### High Fan-In Internal Hub Packages
+
+- **`audit`** — imported by `1` internal packages
+- **`export`** — imported by `1` internal packages
+- **`notifications`** — imported by `1` internal packages
+- **`outbox`** — imported by `1` internal packages
+- **`pdf`** — imported by `1` internal packages
 
 ## 3. Exported Symbol Coordinates (`file:line`)
 
@@ -36,16 +47,33 @@ Use these exact `file:line` coordinates in **Step 6** to verify signatures and e
 - **Functions / Methods**: `ContextWithActor` (`audit/audit.go:46`), `ActorFromContext` (`audit/audit.go:51`), `WithComment` (`audit/audit.go:58`), `Comment` (`audit/audit.go:63`), `ComputeHash` (`audit/audit.go:98`), `ComputeDiff` (`audit/audit.go:114`), `NewEvent` (`audit/audit.go:140`), `WithTableName` (`audit/audit.go:195`), `WithSyncFallbackTimeout` (`audit/audit.go:207`), `NewPGRecorder` (`audit/audit.go:240`), `*pgRecorder.Record` (`audit/audit.go:304`), `*pgRecorder.RecordAsync` (`audit/audit.go:374`), `*pgRecorder.Close` (`audit/audit.go:423`)
 - **Constants / Vars**: `ErrMissingDB` (`audit/audit.go:22`), `ErrInvalidTableName` (`audit/audit.go:23`), `PolicyFallbackSync` (`audit/audit.go:177`), `PolicyBlock` (`audit/audit.go:180`), `PolicyDrop` (`audit/audit.go:183`), `DefaultSyncFallbackTimeout` (`audit/audit.go:187`)
 
+### `consent` (17 symbols)
+
+- **Types / Interfaces / Structs**: `Decision` (`consent/consent.go:20`), `Receipt` (`consent/consent.go:38`), `Option` (`consent/consent.go:51`), `Summary` (`consent/consent.go:154`)
+- **Functions / Methods**: `WithID` (`consent/consent.go:54`), `WithRemarks` (`consent/consent.go:63`), `WithIPHash` (`consent/consent.go:70`), `WithRecordedAt` (`consent/consent.go:77`), `ValidateDecision` (`consent/consent.go:87`), `NewReceipt` (`consent/consent.go:102`), `HashIP` (`consent/consent.go:144`), `Summarize` (`consent/consent.go:165`)
+- **Constants / Vars**: `DecisionAcknowledged` (`consent/consent.go:24`), `DecisionConsented` (`consent/consent.go:25`), `DecisionDeclined` (`consent/consent.go:26`), `ErrInvalidDecision` (`consent/consent.go:31`), `ErrMissingField` (`consent/consent.go:33`)
+
+### `examples/invoice_service` (6 symbols)
+
+- **Types / Interfaces / Structs**: `InvoiceItem` (`examples/invoice_service/service.go:20`), `InvoiceRequest` (`examples/invoice_service/service.go:35`), `InvoiceService` (`examples/invoice_service/service.go:55`)
+- **Functions / Methods**: `NewInvoiceService` (`examples/invoice_service/service.go:63`), `*InvoiceService.ProcessInvoice` (`examples/invoice_service/service.go:101`), `*InvoiceService.ExportInvoicesCSV` (`examples/invoice_service/service.go:309`)
+
+### `expirywatch` (10 symbols)
+
+- **Types / Interfaces / Structs**: `Status` (`expirywatch/expirywatch.go:14`), `Item` (`expirywatch/expirywatch.go:25`), `EvaluatedItem` (`expirywatch/expirywatch.go:34`), `Alert` (`expirywatch/expirywatch.go:41`), `Report` (`expirywatch/expirywatch.go:53`)
+- **Functions / Methods**: `Evaluate` (`expirywatch/expirywatch.go:70`)
+- **Constants / Vars**: `StatusVerified` (`expirywatch/expirywatch.go:18`), `StatusExpiring` (`expirywatch/expirywatch.go:19`), `StatusExpired` (`expirywatch/expirywatch.go:20`), `StatusPending` (`expirywatch/expirywatch.go:21`)
+
 ### `export` (24 symbols)
 
 - **Types / Interfaces / Structs**: `CSVOptions` (`export/csv.go:12`), `CSVOption` (`export/csv.go:21`), `Option` (`export/csv.go:24`), `CSVStreamer` (`export/csv.go:63`), `Column` (`export/export.go:6`), `Exporter` (`export/export.go:12`), `WriterFlusher` (`export/export.go:21`)
 - **Functions / Methods**: `DefaultCSVOptions` (`export/csv.go:27`), `WithDelimiter` (`export/csv.go:38`), `WithCRLF` (`export/csv.go:43`), `WithBOM` (`export/csv.go:48`), `WithFlushInterval` (`export/csv.go:53`), `WithFormulaSanitization` (`export/csv.go:58`), `NewCSVStreamer` (`export/csv.go:73`), `*CSVStreamer[T].WriteHeader` (`export/csv.go:92`), `SanitizeCSVCell` (`export/csv.go:150`), `*CSVStreamer[T].WriteRow` (`export/csv.go:175`), `*CSVStreamer[T].WriteRows` (`export/csv.go:207`), `*CSVStreamer[T].RowCount` (`export/csv.go:217`), `*CSVStreamer[T].Flush` (`export/csv.go:222`), `*CSVStreamer[T].Close` (`export/csv.go:228`), `NegotiateEncoding` (`export/http.go:73`), `StreamHTTP` (`export/http.go:176`), `StreamHTTPCompressed` (`export/http.go:184`)
 
-### `notifications` (74 symbols)
+### `notifications` (82 symbols)
 
-- **Types / Interfaces / Structs**: `BrevoConfig` (`notifications/brevo.go:25`), `Broker` (`notifications/broker.go:22`), `Config` (`notifications/broker.go:30`), `SendMailFunc` (`notifications/email.go:20`), `EmailConfig` (`notifications/email.go:23`), `HTTPClient` (`notifications/slack.go:14`), `SlackConfig` (`notifications/slack.go:19`), `SMSConfig` (`notifications/sms.go:22`), `Channel` (`notifications/types.go:9`), `Priority` (`notifications/types.go:22`), `Attachment` (`notifications/types.go:33`), `Message` (`notifications/types.go:40`), `Sender` (`notifications/types.go:54`), `WebhookConfig` (`notifications/webhook.go:47`), `WebhookVerifier` (`notifications/webhook.go:145`), `WhatsAppConfig` (`notifications/whatsapp.go:26`)
-- **Functions / Methods**: `NewBrevoSender` (`notifications/brevo.go:38`), `*brevoSender.Channel` (`notifications/brevo.go:74`), `*brevoSender.Send` (`notifications/brevo.go:151`), `DefaultConfig` (`notifications/broker.go:37`), `NewBroker` (`notifications/broker.go:54`), `*defaultBroker.RegisterSender` (`notifications/broker.go:75`), `*defaultBroker.Send` (`notifications/broker.go:82`), `*defaultBroker.SendAsync` (`notifications/broker.go:128`), `*defaultBroker.Close` (`notifications/broker.go:156`), `NewEmailSender` (`notifications/email.go:38`), `*emailSender.Channel` (`notifications/email.go:45`), `*emailSender.Send` (`notifications/email.go:81`), `NewSlackSender` (`notifications/slack.go:31`), `*slackSender.Channel` (`notifications/slack.go:38`), `*slackSender.Send` (`notifications/slack.go:42`), `NewSMSSender` (`notifications/sms.go:37`), `*smsSender.Channel` (`notifications/sms.go:58`), `*smsSender.Send` (`notifications/sms.go:62`), `NewWebhookSender` (`notifications/webhook.go:59`), `*webhookSender.Channel` (`notifications/webhook.go:66`), `*webhookSender.Send` (`notifications/webhook.go:70`), `ComputeWebhookSignature` (`notifications/webhook.go:114`), `ParseWebhookTimestamp` (`notifications/webhook.go:123`), `NewWebhookVerifier` (`notifications/webhook.go:152`), `*WebhookVerifier.Verify` (`notifications/webhook.go:189`), `VerifyWebhook` (`notifications/webhook.go:234`), `NewWhatsAppSender` (`notifications/whatsapp.go:39`), `*whatsAppSender.Channel` (`notifications/whatsapp.go:66`), `*whatsAppSender.Send` (`notifications/whatsapp.go:70`)
-- **Constants / Vars**: `ErrBrevoAPIKeyMissing` (`notifications/brevo.go:19`), `ErrBrevoSenderMissing` (`notifications/brevo.go:21`), `ErrNoSenderRegistered` (`notifications/broker.go:16`), `ErrEmptyRecipients` (`notifications/broker.go:17`), `ErrBrokerClosed` (`notifications/broker.go:18`), `ErrSMSConfigMissing` (`notifications/sms.go:18`), `ChannelEmail` (`notifications/types.go:13`), `ChannelSlack` (`notifications/types.go:14`), `ChannelWebhook` (`notifications/types.go:15`), `ChannelInApp` (`notifications/types.go:16`), `ChannelWhatsApp` (`notifications/types.go:17`), `ChannelSMS` (`notifications/types.go:18`), `PriorityLow` (`notifications/types.go:26`), `PriorityNormal` (`notifications/types.go:27`), `PriorityHigh` (`notifications/types.go:28`), `PriorityCritical` (`notifications/types.go:29`), `HeaderWebhookTimestamp` (`notifications/webhook.go:22`), `HeaderSignatureSHA256` (`notifications/webhook.go:23`), `HeaderAltTimestamp` (`notifications/webhook.go:24`), `HeaderSignatureVersion` (`notifications/webhook.go:25`), `SignatureVersionV1` (`notifications/webhook.go:26`), `DefaultWebhookTolerance` (`notifications/webhook.go:31`), `ErrInvalidSignature` (`notifications/webhook.go:35`), `ErrEmptySignature` (`notifications/webhook.go:37`), `ErrMissingTimestamp` (`notifications/webhook.go:39`), `ErrInvalidTimestamp` (`notifications/webhook.go:41`), `ErrTimestampExpired` (`notifications/webhook.go:43`), `ErrWhatsAppTokenMissing` (`notifications/whatsapp.go:20`), `ErrWhatsAppPhoneIDMissing` (`notifications/whatsapp.go:22`)
+- **Types / Interfaces / Structs**: `BrevoConfig` (`notifications/brevo.go:25`), `Broker` (`notifications/broker.go:22`), `Config` (`notifications/broker.go:30`), `ServiceWindow` (`notifications/cascade.go:18`), `CascadePolicy` (`notifications/cascade.go:34`), `CascadeDecision` (`notifications/cascade.go:42`), `SendMailFunc` (`notifications/email.go:20`), `EmailConfig` (`notifications/email.go:23`), `HTTPClient` (`notifications/slack.go:14`), `SlackConfig` (`notifications/slack.go:19`), `SMSConfig` (`notifications/sms.go:22`), `Channel` (`notifications/types.go:9`), `Priority` (`notifications/types.go:22`), `Attachment` (`notifications/types.go:33`), `Message` (`notifications/types.go:40`), `Sender` (`notifications/types.go:54`), `WebhookConfig` (`notifications/webhook.go:47`), `WebhookVerifier` (`notifications/webhook.go:145`), `WhatsAppConfig` (`notifications/whatsapp.go:26`)
+- **Functions / Methods**: `NewBrevoSender` (`notifications/brevo.go:38`), `*brevoSender.Channel` (`notifications/brevo.go:74`), `*brevoSender.Send` (`notifications/brevo.go:151`), `DefaultConfig` (`notifications/broker.go:37`), `NewBroker` (`notifications/broker.go:54`), `*defaultBroker.RegisterSender` (`notifications/broker.go:75`), `*defaultBroker.Send` (`notifications/broker.go:82`), `*defaultBroker.SendAsync` (`notifications/broker.go:128`), `*defaultBroker.Close` (`notifications/broker.go:156`), `*ServiceWindow.IsOpen` (`notifications/cascade.go:25`), `EvaluateCascade` (`notifications/cascade.go:51`), `NewEmailSender` (`notifications/email.go:38`), `*emailSender.Channel` (`notifications/email.go:45`), `*emailSender.Send` (`notifications/email.go:81`), `NewSlackSender` (`notifications/slack.go:31`), `*slackSender.Channel` (`notifications/slack.go:38`), `*slackSender.Send` (`notifications/slack.go:42`), `NewSMSSender` (`notifications/sms.go:37`), `*smsSender.Channel` (`notifications/sms.go:58`), `*smsSender.Send` (`notifications/sms.go:62`), `NewWebhookSender` (`notifications/webhook.go:59`), `*webhookSender.Channel` (`notifications/webhook.go:66`), `*webhookSender.Send` (`notifications/webhook.go:70`), `ComputeWebhookSignature` (`notifications/webhook.go:114`), `ParseWebhookTimestamp` (`notifications/webhook.go:123`), `NewWebhookVerifier` (`notifications/webhook.go:152`), `*WebhookVerifier.Verify` (`notifications/webhook.go:189`), `VerifyWebhook` (`notifications/webhook.go:234`), `NewWhatsAppSender` (`notifications/whatsapp.go:39`), `*whatsAppSender.Channel` (`notifications/whatsapp.go:66`), `*whatsAppSender.Send` (`notifications/whatsapp.go:70`)
+- **Constants / Vars**: `ErrBrevoAPIKeyMissing` (`notifications/brevo.go:19`), `ErrBrevoSenderMissing` (`notifications/brevo.go:21`), `ErrNoSenderRegistered` (`notifications/broker.go:16`), `ErrEmptyRecipients` (`notifications/broker.go:17`), `ErrBrokerClosed` (`notifications/broker.go:18`), `ChannelWhatsAppSession` (`notifications/cascade.go:12`), `ChannelWhatsAppTemplate` (`notifications/cascade.go:13`), `ChannelDLTSMS` (`notifications/cascade.go:14`), `ErrSMSConfigMissing` (`notifications/sms.go:18`), `ChannelEmail` (`notifications/types.go:13`), `ChannelSlack` (`notifications/types.go:14`), `ChannelWebhook` (`notifications/types.go:15`), `ChannelInApp` (`notifications/types.go:16`), `ChannelWhatsApp` (`notifications/types.go:17`), `ChannelSMS` (`notifications/types.go:18`), `PriorityLow` (`notifications/types.go:26`), `PriorityNormal` (`notifications/types.go:27`), `PriorityHigh` (`notifications/types.go:28`), `PriorityCritical` (`notifications/types.go:29`), `HeaderWebhookTimestamp` (`notifications/webhook.go:22`), `HeaderSignatureSHA256` (`notifications/webhook.go:23`), `HeaderAltTimestamp` (`notifications/webhook.go:24`), `HeaderSignatureVersion` (`notifications/webhook.go:25`), `SignatureVersionV1` (`notifications/webhook.go:26`), `DefaultWebhookTolerance` (`notifications/webhook.go:31`), `ErrInvalidSignature` (`notifications/webhook.go:35`), `ErrEmptySignature` (`notifications/webhook.go:37`), `ErrMissingTimestamp` (`notifications/webhook.go:39`), `ErrInvalidTimestamp` (`notifications/webhook.go:41`), `ErrTimestampExpired` (`notifications/webhook.go:43`), `ErrWhatsAppTokenMissing` (`notifications/whatsapp.go:20`), `ErrWhatsAppPhoneIDMissing` (`notifications/whatsapp.go:22`)
 
 ### `outbox` (48 symbols)
 
