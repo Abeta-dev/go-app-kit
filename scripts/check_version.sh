@@ -130,6 +130,10 @@ for path in docs/VERSIONING.md audit/ddl/001_audit_logs.sql outbox/ddl/001_outbo
   [[ -f "${path}" ]] || fail "referenced DDL or governance doc is missing: ${path}"
 done
 
+if [[ -x "${SCRIPT_DIR}/check_docs_guardrails.sh" ]]; then
+  "${SCRIPT_DIR}/check_docs_guardrails.sh"
+fi
+
 if [[ -x "${SCRIPT_DIR}/check_secrets.sh" ]]; then
   "${SCRIPT_DIR}/check_secrets.sh"
 fi

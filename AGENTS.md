@@ -76,9 +76,11 @@ Run the Module Code-Owner Agent review locally against any branch or PR diff:
    ./scripts/check_deprecation.sh
    ./scripts/check_coverage.sh
    ./scripts/check_version.sh
+   ./scripts/check_docs_guardrails.sh
    ./scripts/test_verify_release.sh
    go test -race ./...
    ```
+   - **PR Docs, `llms.txt`, CodeGraph & Path-Agnostic Guardrails (`./scripts/check_docs_guardrails.sh`)**: Automatically invoked by `check_version.sh` on every PR to enforce byte-for-byte `llms.txt` ↔ `docs/llms.txt` parity, `vX.Y.Z` lock-step across all canonical docs/portal, live 9-core-package sync across `skills/go-app-kit-*/SKILL.md`, `.github/CODEOWNERS`, `.github/module-agents.json`, `scripts/check_leaf_imports.sh`, and `docs/CODEGRAPH.md`, and zero hardcoded local or home-directory paths across all tracked files.
    - **Secret Scanning Gate (`./scripts/check_secrets.sh`)**: Runs TruffleHog (`trufflehog git --only-verified --fail`) plus deterministic credential/token pattern checks across all tracked files (also invoked automatically by `./scripts/check_version.sh` and CI).
    - **Leaf-Import & Dependency Isolation Gate (`./scripts/check_leaf_imports.sh`)**: Verifies zero cross-package sibling imports across all 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies via `go list -deps` and isolated temporary `go.mod` sandboxes that `consent`, `expirywatch`, `export`, `pdf`, `notifications`, `storage`, and `scheduler` never pull `pgx`, `gin`, or `go-fintech-india` into a consumer's dependency graph or `go.sum`, and `audit` and `outbox` never pull `gin` or `go-fintech-india`.
    - **Strict Deprecation Window Gate (`./scripts/check_deprecation.sh` & [`docs/VERSIONING.md`](docs/VERSIONING.md))**: Enforces the strict `N + 2` Minor-Release Deprecation Window Contract (`// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.`) across all non-test `.go` files and verifies against the previous release tag in Git that no deprecated symbol is removed before `CHANGELOG.md` reaches `>= vA.B.C`.
