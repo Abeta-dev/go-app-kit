@@ -69,6 +69,7 @@ flowchart TB
 | **`export`** | `Exporter[T]`, `Column[T]` | `CSVStreamer[T]`, `StreamHTTP[T]`, `StreamHTTPCompressed[T]` | Constant-memory streaming, Excel UTF-8 BOM, formula-injection escaping (`=,+,-,@,\t,\r`), RFC 9110 `Accept-Encoding` negotiation. |
 | **`storage`** | `Store` | `LocalStore`, `MemoryStore` | Strict `ValidateKey` traversal blocking, atomic sibling temp + `0600` + `fsync` + `os.Rename` writes, constant-time HMAC-SHA256 `PresignGet` / `PresignPut` / `VerifyPresignedURL`. |
 | **`scheduler`** | `LeaseStore` | `FileLeaseStore`, `MemoryLeaseStore` | Cross-process OS `flock` + `0600` PID-file lease fencing (`FileLeaseStore`), panic recovery barrier in `RunOnce`, graceful drain in `Start`. |
+| **`expirywatch`** | Stateless (`Evaluate`) | Standard-library pure evaluator | Zero external dependencies; classifies `Item` expirations into `StatusVerified`, `StatusExpiring`, `StatusExpired`, and `StatusPending` with soonest-first `Alerts` and `CompliancePct`. |
 
 ---
 

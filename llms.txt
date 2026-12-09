@@ -118,6 +118,14 @@ npx skills add abeta-dev/go-app-kit
   - `(*Scheduler).Register(cfg JobConfig) error`, `(*Scheduler).RunOnce(ctx context.Context, jobName string) (bool, error)`, `(*Scheduler).Start(ctx context.Context) error`
 - **Summary**: Coordinates singleton periodic background jobs across service replicas or single-machine OS processes (LaunchAgent + GUI/CLI via OS `flock` + `0600` PID/TTL lock files) using lease acquisition (`TryAcquire`, `Release`), panic recovery barriers, and graceful in-flight draining on context cancellation.
 
+### `expirywatch` — Document & License Expiry Evaluator
+- **Import Path**: `github.com/abeta-dev/go-app-kit/expirywatch`
+- **Key Types & Functions**:
+  - `Status` (`StatusVerified`, `StatusExpiring`, `StatusExpired`, `StatusPending`)
+  - `Item`, `EvaluatedItem`, `Alert`, `Report`
+  - `Evaluate(items []Item, now time.Time, warnWindow time.Duration) Report`
+- **Summary**: Classifies documents, certificates, and licenses against a warning window, computes `DaysLeft`, sorts `Alerts` soonest-first, and computes `CompliancePct` (`0..100`).
+
 ### 8. `examples/invoice_service` — Reference B2B GST Invoicing Service
 - **Import Path**: `github.com/abeta-dev/go-app-kit/examples/invoice_service`
 - **Key Types & Functions**:
