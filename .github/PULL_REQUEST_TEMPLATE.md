@@ -23,11 +23,12 @@
 ## Mandatory Quality & Verification Gates
 - [ ] `./scripts/test_bash_compat.sh` passed (Bash 3.2 compatibility across all scripts).
 - [ ] `./scripts/check_secrets.sh` passed with **0 leaked credentials or verified TruffleHog findings**.
-- [ ] `./scripts/check_coverage.sh` passed with **100.0% statement coverage** across all 5 packages (`audit`, `export`, `notifications`, `outbox`, `pdf`) and `examples/invoice_service`.
+- [ ] `./scripts/check_coverage.sh` passed with **100.0% statement coverage** across all 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and `examples/invoice_service`.
 - [ ] `./scripts/check_version.sh` and `./scripts/test_verify_release.sh` passed (`vMAJOR.MINOR.PATCH` parity, companion `abeta-dev` module pins, `gofmt`, and `CHANGELOG.md` symbol verification).
 - [ ] `go test -race ./...` passed with **0 data races**.
 - [ ] `golangci-lint run ./...` and `govulncheck ./...` passed with **0 issues**.
-- [ ] **Documentation & AI Context Sync**: Updated `README.md`, package `README.md`s, `CHANGELOG.md`, `docs/index.html`, `docs/llms.txt` (`llms.txt`), `AGENTS.md`, and `skills/*/SKILL.md` where applicable.
+- [ ] `./scripts/check_docs_guardrails.sh` passed (`llms.txt` ↔ `docs/llms.txt` byte parity, 9-package skill/CODEOWNERS/CodeGraph sync, and 0 hardcoded local paths).
+- [ ] **Documentation & AI Context Sync**: Updated `README.md`, package `README.md`s, `CHANGELOG.md`, `docs/index.html`, `docs/llms.txt` (`llms.txt`), `docs/CODEGRAPH.md`, `docs/FLOWS.md`, `AGENTS.md`, and `skills/*/SKILL.md` where applicable.
 
 ## Security Invariants Checklist
 - [ ] **PDF Generator (`pdf`)**: `EnableLocalFileAccess` defaults to `false` (no SSRF or arbitrary local file read).
