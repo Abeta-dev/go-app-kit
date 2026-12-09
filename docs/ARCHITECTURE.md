@@ -13,7 +13,7 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 - **7 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 7 core packages (`audit`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
 - **Strict Dependency Isolation**: Enforced on every PR by `./scripts/check_leaf_imports.sh` via `go list -deps` and isolated temporary consumer `go.mod` sandboxes.
 - **Ports & Adapters**: Every external boundary (`outbox.Store`, `outbox.Publisher`, `audit.Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`, `scheduler.LeaseStore`) is defined as a minimal Go interface with production and zero-dependency in-memory/local implementations.
-- **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.5.0`, `github.com/abeta-dev/go-fintech-india v0.4.0`); local multi-module work uses a caller-owned `go.work`.
+- **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.6.0`, `github.com/abeta-dev/go-fintech-india v0.6.0`); local multi-module work uses a caller-owned `go.work`.
 - **Strict `N + 2` Deprecation Contract**: Legacy `pdf.WkhtmlRenderer` / `pdf.NewWkhtmlRenderer` are deprecated since `v0.8.1` and scheduled for removal in `>= v0.10.0` (verified by `./scripts/check_deprecation.sh` and [`docs/VERSIONING.md`](VERSIONING.md)).
 
 ---
