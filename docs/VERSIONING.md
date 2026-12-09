@@ -8,7 +8,7 @@ This document defines the Semantic Versioning contract, the 7-Package Maturity &
 
 `go-app-kit` adheres to [Semantic Versioning 2.0.0](https://semver.org/):
 
-- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.8.1` (built on `github.com/abeta-dev/go-libs` `v0.5.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.4.0`).
+- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.8.1` (built on `github.com/abeta-dev/go-libs` `v0.6.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.6.0`).
 - **Minor Releases (`v0.X.0`)**: Introduce new enterprise application capabilities, package enhancements, or scheduled removals of deprecated symbols whose `N + 2` minor-release deprecation window has elapsed.
 - **Patch Releases (`v0.x.Y`)**: Strictly reserved for backward-compatible bug fixes, security hardening, and performance optimizations. Zero breaking API changes or symbol removals are permitted in patch releases.
 - **Changelog Symbol Parity**: Enforced automatically on every commit by `./scripts/verify_changelog_symbols.sh` and `./scripts/check_version.sh`.
