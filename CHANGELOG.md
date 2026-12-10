@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-10
+
+### Changed
+- dependencies: Upgraded companion modules in `go.mod` from `v0.6.0` to `github.com/abeta-dev/go-libs v0.7.1` and `github.com/abeta-dev/go-fintech-india v0.7.1` (inheriting the SSE `text/event-stream` compression fix and updated OpenTelemetry `v1.48.0` transitive stack).
+- ci: Modernized `scripts/verify_release_baseline.sh` and `docs/RELEASE_BASELINE.md` for the `abeta-dev` namespace to dynamically verify the latest published release, `go.mod`-pinned companion dependencies, `proxy.golang.org` + `sum.golang.org` integrity, and an isolated `GOWORK=off` consumer build while preserving historical `v0.2.1`/`v0.3.0` git tag immutability checks (#45).
+- governance: Hardened `scripts/check_docs_guardrails.sh` to enforce `SECURITY.md` active minor-series parity (`0.9.x`), single-version companion consistency across canonical docs and `docs/index.html`, and live `// Deprecated: Since vX.Y.Z` documentation synchronization on every PR.
+
+### Documentation
+- docs: Updated `SECURITY.md` supported series to `0.9.x`, fixed the `go-fintech-india` spotlight card in `docs/index.html` (`v0.7.1`), aligned `WkhtmlRenderer` deprecation citations to `v0.8.0` across `README.md`, `docs/ARCHITECTURE.md`, `llms.txt`, and `docs/llms.txt`, listed all 9 core packages in `llms.txt`, and synchronized all canonical docs, skills, `.github/module-agents.json`, and portal to `v0.9.2`.
+
 ## [0.9.1] - 2026-12-10
 
 ### Changed
