@@ -1,8 +1,8 @@
-# System Architecture & Design Blueprint — `go-app-kit` (`v0.9.1`)
+# System Architecture & Design Blueprint — `go-app-kit` (`v0.9.2`)
 
 > **Step 2 of the Mandatory Grounding Order** (`AGENTS.md` -> **`docs/ARCHITECTURE.md`** -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.9.1`, Go `1.26.0`, `100.0%` statement coverage).
+This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.9.2`, Go `1.26.0`, `100.0%` statement coverage).
 
 ---
 
@@ -13,8 +13,8 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 - **9 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
 - **Strict Dependency Isolation**: Enforced on every PR by `./scripts/check_leaf_imports.sh` via `go list -deps` and isolated temporary consumer `go.mod` sandboxes.
 - **Ports & Adapters**: Every external boundary (`outbox.Store`, `outbox.Publisher`, `audit.Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`, `scheduler.LeaseStore`) is defined as a minimal Go interface with production and zero-dependency in-memory/local implementations.
-- **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.6.0`, `github.com/abeta-dev/go-fintech-india v0.6.0`); local multi-module work uses a caller-owned `go.work`.
-- **Strict `N + 2` Deprecation Contract**: Legacy `pdf.WkhtmlRenderer` / `pdf.NewWkhtmlRenderer` are deprecated since `v0.8.1` and scheduled for removal in `>= v0.10.0` (verified by `./scripts/check_deprecation.sh` and [`docs/VERSIONING.md`](VERSIONING.md)).
+- **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.7.1`, `github.com/abeta-dev/go-fintech-india v0.7.1`); local multi-module work uses a caller-owned `go.work`.
+- **Strict `N + 2` Deprecation Contract**: Legacy `pdf.WkhtmlRenderer` / `pdf.NewWkhtmlRenderer` are deprecated since `v0.8.0` and scheduled for removal in `>= v0.10.0` (verified by `./scripts/check_deprecation.sh` and [`docs/VERSIONING.md`](VERSIONING.md)).
 
 ---
 

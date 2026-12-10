@@ -83,6 +83,7 @@ REQUIRED_DOCS=(
   "AGENTS.md"
   "README.md"
   "CONTRIBUTING.md"
+  "SECURITY.md"
   "docs/ARCHITECTURE.md"
   "docs/FLOWS.md"
   "docs/CODEGRAPH.md"
@@ -160,6 +161,103 @@ for pkg in "${CORE_PKGS[@]}"; do
   fi
 done
 echo "   - Live core package count (${PKG_COUNT}) & skill/CODEOWNERS/module-agents/leaf/CodeGraph parity: verified ✅"
+
+
+# 7. SECURITY.md active minor-series parity (prevents stale supported-version tables)
+EXPECTED_MINOR="${EXPECTED_VER%.*}"
+if [ -s "SECURITY.md" ]; then
+  if ! grep -Eq "${EXPECTED_MINOR}\.x.*Active / Current|Active / Current.*${EXPECTED_MINOR}\.x" SECURITY.md; then
+    fail_guard "SECURITY.md must mark ${EXPECTED_MINOR}.x as Active / Current"
+  fi
+  STALE_SEC_ACTIVE="$(grep -En 'Active / Current' SECURITY.md | grep -Ev "${EXPECTED_MINOR}\.x" || true)"
+  if [ -n "${STALE_SEC_ACTIVE}" ]; then
+    fail_guard "SECURITY.md marks an outdated series as Active / Current: ${STALE_SEC_ACTIVE}"
+  fi
+  STALE_SEC_CUR="$(grep -Eo '\(currently v[0-9]+\.[0-9]+\.[0-9]+\)' SECURITY.md | grep -Fv "(currently v${EXPECTED_VER})" || true)"
+  if [ -n "${STALE_SEC_CUR}" ]; then
+    fail_guard "SECURITY.md has stale current-release text: ${STALE_SEC_CUR}"
+  fi
+  echo "   - SECURITY.md active series (${EXPECTED_MINOR}.x) parity: verified ✅"
+fi
+
+# 8. Single-version companion consistency across canonical docs and portal
+COMPANION_CONFLICTS="$(awk '
+FNR == 1 { cur_repo = ""; cur_line = -100; max_dist = (FILENAME ~ /\.html$/) ? 15 : 0 }
+{
+  line = $0
+  lower = tolower(line)
+  if (lower ~ /<\/section>/) { cur_repo = ""; cur_line = -100; next }
+  if (lower ~ /deprecated|since v0\.|remove in|discontinued|v0\.3\.0|v0\.2\.|v0\.4\.1|pre-migration|historical/) next
+  rest = line
+  while (length(rest) > 0) {
+    best_pos = 0
+    best_len = 0
+    best_kind = ""
+    best_val = ""
+    p = index(rest, "go-fintech-india")
+    if (p > 0 && (best_pos == 0 || p < best_pos)) { best_pos = p; best_len = 16; best_kind = "repo"; best_val = "go-fintech-india" }
+    p = index(rest, "cloud-native-observability")
+    if (p > 0 && (best_pos == 0 || p < best_pos)) { best_pos = p; best_len = 26; best_kind = "repo"; best_val = "cloud-native-observability" }
+    p = index(rest, "go-app-kit")
+    if (p > 0 && (best_pos == 0 || p < best_pos)) { best_pos = p; best_len = 10; best_kind = "repo"; best_val = "go-app-kit" }
+    p = index(rest, "go-libs")
+    if (p > 0 && (best_pos == 0 || p < best_pos)) { best_pos = p; best_len = 7; best_kind = "repo"; best_val = "go-libs" }
+    if (match(rest, /v0\.[0-9]+\.[0-9]+/)) {
+      if (best_pos == 0 || RSTART < best_pos) {
+        best_pos = RSTART; best_len = RLENGTH; best_kind = "ver"; best_val = substr(rest, RSTART, RLENGTH)
+      }
+    }
+    if (best_pos == 0) break
+    if (best_kind == "repo") {
+      cur_repo = best_val
+      cur_line = FNR
+    } else if (best_kind == "ver" && cur_repo != "" && (FNR - cur_line) <= max_dist) {
+      k = cur_repo ":" best_val
+      if (!(k in seen)) {
+        seen[k] = FILENAME ":" FNR
+        if (cur_repo in versions) {
+          versions[cur_repo] = versions[cur_repo] ", " best_val " (" FILENAME ":" FNR ")"
+          counts[cur_repo]++
+        } else {
+          versions[cur_repo] = best_val " (" FILENAME ":" FNR ")"
+          counts[cur_repo] = 1
+        }
+      }
+    }
+    rest = substr(rest, best_pos + best_len)
+  }
+}
+END {
+  for (r in counts) {
+    if (counts[r] > 1) {
+      printf "%s has conflicting versions: %s\n", r, versions[r]
+    }
+  }
+}
+' docs/index.html README.md AGENTS.md llms.txt docs/llms.txt)"
+if [ -n "${COMPANION_CONFLICTS}" ]; then
+  fail_guard "Split-brain companion version drift detected:
+${COMPANION_CONFLICTS}"
+else
+  echo "   - Single-version companion consistency (portal + canonical docs): verified ✅"
+fi
+
+# 9. Active // Deprecated: Since vX.Y.Z documentation synchronization
+LIVE_DEP_VERS="$(git grep -hE '^[[:space:]]*//[[:space:]]*Deprecated: Since v[0-9]+\.[0-9]+\.[0-9]+' -- '*.go' ':!*_test.go' 2>/dev/null | sed -n -E 's/.*Since (v[0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | sort -u || true)"
+if [ -n "${LIVE_DEP_VERS}" ]; then
+  DOC_DEP_HITS="$(grep -rnEi 'deprecated[[:space:]]+since[[:space:]]+`?v[0-9]+\.[0-9]+\.[0-9]+`?' README.md AGENTS.md docs/ARCHITECTURE.md docs/VERSIONING.md llms.txt docs/llms.txt docs/index.html skills/ 2>/dev/null || true)"
+  if [ -n "${DOC_DEP_HITS}" ]; then
+    while IFS= read -r dline; do
+      [ -z "${dline}" ] && continue
+      cited_ver="$(printf '%s\n' "${dline}" | sed -n -E 's/.*[Dd]eprecated[[:space:]]+[Ss]ince[[:space:]]+`?(v[0-9]+\.[0-9]+\.[0-9]+)`?.*/\1/p')"
+      [ -z "${cited_ver}" ] && continue
+      if ! printf '%s\n' "${LIVE_DEP_VERS}" | grep -Fxq "${cited_ver}"; then
+        fail_guard "Documentation cites 'deprecated since ${cited_ver}' which does not match live Go source annotations (${LIVE_DEP_VERS}): ${dline}"
+      fi
+    done <<< "${DOC_DEP_HITS}"
+  fi
+  echo "   - Active deprecation 'Since vX.Y.Z' doc synchronization: verified ✅"
+fi
 
 echo "========================================================"
 if [ "${FAILED}" -ne 0 ]; then

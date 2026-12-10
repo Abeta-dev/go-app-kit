@@ -1,6 +1,6 @@
 # `go-app-kit` — Agent Instructions (`AGENTS.md`)
 
-`github.com/abeta-dev/go-app-kit` (`v0.9.1`, `Go 1.26.0`, **100.0% statement coverage**) is the production enterprise application and domain accelerator kit for Go (`1.26.0`+). It provides 9 core enterprise application infrastructure packages built atop `github.com/abeta-dev/go-libs` (`v0.6.0` in `go.mod`; latest ecosystem `v0.7.0`, 43 packages) and paired with statutory companion `github.com/abeta-dev/go-fintech-india` (`v0.6.0` in `go.mod`; latest ecosystem `v0.7.0`, 21 domain files).
+`github.com/abeta-dev/go-app-kit` (`v0.9.2`, `Go 1.26.0`, **100.0% statement coverage**) is the production enterprise application and domain accelerator kit for Go (`1.26.0`+). It provides 9 core enterprise application infrastructure packages built atop `github.com/abeta-dev/go-libs` (`v0.7.1`, 43 packages) and paired with statutory companion `github.com/abeta-dev/go-fintech-india` (`v0.7.1`, 21 domain files).
 
 ---
 
