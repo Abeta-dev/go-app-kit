@@ -1,6 +1,6 @@
 # `go-app-kit` — Agent Instructions (`AGENTS.md`)
 
-`github.com/abeta-dev/go-app-kit` (`v0.9.2`, `Go 1.26.0`, **100.0% statement coverage**) is the production enterprise application and domain accelerator kit for Go (`1.26.0`+). It provides 9 core enterprise application infrastructure packages built atop `github.com/abeta-dev/go-libs` (`v0.7.1`, 43 packages) and paired with statutory companion `github.com/abeta-dev/go-fintech-india` (`v0.7.1`, 21 domain files).
+`github.com/abeta-dev/go-app-kit` (`v0.9.2`, `Go 1.26.0`, **100.0% statement coverage**) is the production enterprise application and domain accelerator kit for Go (`1.26.0`+). It provides 9 core enterprise application infrastructure packages built atop `github.com/abeta-dev/go-libs` (`v0.8.0`, 46 packages) and paired with statutory companion `github.com/abeta-dev/go-fintech-india` (`v0.7.1`, 21 domain files).
 
 ---
 
@@ -86,3 +86,4 @@ Run the Module Code-Owner Agent review locally against any branch or PR diff:
    - **Strict Deprecation Window Gate (`./scripts/check_deprecation.sh` & [`docs/VERSIONING.md`](docs/VERSIONING.md))**: Enforces the strict `N + 2` Minor-Release Deprecation Window Contract (`// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.`) across all non-test `.go` files and verifies against the previous release tag in Git that no deprecated symbol is removed before `CHANGELOG.md` reaches `>= vA.B.C`.
    - **Coverage Gate (`./scripts/check_coverage.sh`)**: Enforces global statement coverage floor $\ge 88.0\%$ and per-package floor $\ge 75.0\%$, verifying **100.0%** statement coverage across all 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and `examples/invoice_service`.
    - Every documented coverage percentage in `README.md` must match the exact `go tool cover -func=coverage.out` output.
+- **Mandatory End-to-End PR Protocol (Every PR)**: For every PR, run full code/security/lint review (`golangci-lint`, `-race`, `100.0%` coverage), `/impeccable` (`impeccable detect --json docs/index.html` = `[]`), synchronize all relative `.md` docs, `SECURITY.md`, `llms.txt` ↔ `docs/llms.txt`, `docs/CODEGRAPH.md`, `docs/index.html`, and `skills/*/SKILL.md`, apply SemVer bump when shipping features/fixes/dependency updates, verify Release/Pages/proxy after merge, sync companion docs & GitHub About metadata, and rebuild local path-agnostic `graphify-out/` knowledge graphs.
