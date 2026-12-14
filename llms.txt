@@ -156,6 +156,9 @@ npx skills add abeta-dev/go-app-kit
 - `./scripts/check_version.sh`: Verifies version parity (`v0.10.0`), `CHANGELOG.md` symbol accuracy, package inventory, and documentation truth.
 - `./scripts/check_coverage.sh`: Enforces `100.0%` statement coverage across all 9 core packages and `examples/invoice_service`.
 - `./scripts/module_agent_review.sh`: Runs the 10 Module Code-Owner Agents and Multi-Skill quality review.
+- `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, & `.github/agents/*.agent.md`: GitHub Copilot repository instructions, path-scoped Go/docs/workflow rules, and 4 official Custom Agents (`pr-reviewer`, `security-auditor`, `docs-sync`, `go-module-engineer`).
+- `.github/workflows/copilot-setup-steps.yml`: Prepares Go `1.26.0`, `golangci-lint`, `govulncheck`, and SHA-256-verified `impeccable` for Copilot Coding Agent sessions.
+- `.github/workflows/ai-pr-review.yml` (`/ai-review`): Maintainer-gated, fork-safe advisory AI PR review (checks out trusted `main` only, never executes PR code or approves/merges PRs) paired with zero-secret deterministic triage in `.github/workflows/issue-triage.yml`.
 
 ## Abeta Go Ecosystem
 

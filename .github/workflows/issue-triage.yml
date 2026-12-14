@@ -1,0 +1,209 @@
+name: Issue Triage
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "Optional issue number to triage (defaults to latest open non-PR issue)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  issue-triage:
+    name: Zero-Secret Deterministic Issue Triage
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      !endsWith(github.event.issue.user.login, '[bot]')
+    steps:
+      - name: Classify issue, apply matching repo labels, and post grounding guidance
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ISSUE_NUMBER: ${{ github.event.issue.number }}
+          INPUT_ISSUE_NUMBER: ${{ inputs.issue_number }}
+        run: |
+          python3 - <<'PYEOF'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          MARKER = "<!-- abeta-issue-triage -->"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          event_name = os.environ.get("EVENT_NAME", "")
+          event_num = os.environ.get("EVENT_ISSUE_NUMBER", "").strip()
+          input_num = os.environ.get("INPUT_ISSUE_NUMBER", "").strip()
+
+
+          def gh_api(endpoint, method="GET", payload=None):
+              cmd = ["gh", "api", "--method", method, endpoint]
+              stdin_data = None
+              if payload is not None:
+                  cmd += ["--input", "-"]
+                  stdin_data = json.dumps(payload).encode("utf-8")
+              proc = subprocess.run(
+                  cmd,
+                  input=stdin_data,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.PIPE,
+              )
+              if proc.returncode != 0:
+                  err = proc.stderr.decode("utf-8", errors="replace").strip()
+                  raise RuntimeError(f"gh api {method} {endpoint} failed: {err}")
+              return json.loads(proc.stdout.decode("utf-8"))
+
+
+          issue_num = input_num if event_name == "workflow_dispatch" else event_num
+          if not issue_num and event_name == "workflow_dispatch":
+              open_items = gh_api(f"repos/{repo}/issues?state=open&per_page=20")
+              for item in open_items:
+                  if "pull_request" not in item:
+                      issue_num = str(item["number"])
+                      break
+              if not issue_num:
+                  print("No open issues available to triage.")
+                  sys.exit(0)
+
+          if not re.fullmatch(r"[0-9]+", issue_num):
+              sys.exit("Invalid issue number; numeric ID required.")
+
+          issue = gh_api(f"repos/{repo}/issues/{issue_num}")
+          if "pull_request" in issue:
+              print(f"#{issue_num} is a pull request; skipping issue triage.")
+              sys.exit(0)
+
+          author_login = (issue.get("user") or {}).get("login", "")
+          if author_login.endswith("[bot]"):
+              print(f"Skipping bot-authored issue #{issue_num} ({author_login}).")
+              sys.exit(0)
+
+          title = issue.get("title") or ""
+          body = issue.get("body") or ""
+          text = f"{title}\n{body}".lower()
+
+          existing_repo_labels = gh_api(f"repos/{repo}/labels?per_page=100")
+          repo_label_map = {
+              lb["name"].lower(): lb["name"]
+              for lb in existing_repo_labels
+              if isinstance(lb, dict) and lb.get("name")
+          }
+          current_labels = {
+              lb["name"].lower()
+              for lb in (issue.get("labels") or [])
+              if isinstance(lb, dict) and lb.get("name")
+          }
+
+          label_rules = [
+              ("bug", r"\b(bug|panic|race|crash|regression|broken|nil pointer|deadlock|fail(?:s|ed|ing)?)\b"),
+              ("enhancement", r"\b(feat|feature|enhancement|proposal|support for|request)\b"),
+              ("documentation", r"\b(docs?|documentation|readme|typo|llms\.txt|agents\.md|codegraph|guide)\b"),
+              ("accessibility", r"\b(a11y|accessibility|wcag|contrast|aria|screen[- ]reader|keyboard)\b"),
+              ("question", r"\b(question|how to|how do i|clarification|usage help)\b"),
+              ("security", r"\b(security|vulnerability|cve|ssrf|injection|traversal|hmac|secret leak)\b"),
+          ]
+
+          security_detected = bool(re.search(label_rules[-1][1], text))
+          candidate_labels = []
+          for label_key, pattern in label_rules:
+              if re.search(pattern, text):
+                  candidate_labels.append(label_key)
+
+          package_skills = {
+              "audit": "skills/go-app-kit-audit/SKILL.md",
+              "consent": "skills/go-app-kit-consent/SKILL.md",
+              "expirywatch": "skills/go-app-kit-expirywatch/SKILL.md",
+              "export": "skills/go-app-kit-export/SKILL.md",
+              "notifications": "skills/go-app-kit-notifications/SKILL.md",
+              "outbox": "skills/go-app-kit-outbox/SKILL.md",
+              "pdf": "skills/go-app-kit-pdf/SKILL.md",
+              "scheduler": "skills/go-app-kit-scheduler/SKILL.md",
+              "storage": "skills/go-app-kit-storage/SKILL.md",
+          }
+          matched_packages = [
+              pkg for pkg in sorted(package_skills)
+              if re.search(rf"\b{re.escape(pkg)}\b", text)
+          ]
+          candidate_labels.extend(matched_packages)
+
+          labels_to_add = []
+          for cand in candidate_labels:
+              canonical = repo_label_map.get(cand.lower())
+              if canonical and canonical.lower() not in current_labels and canonical not in labels_to_add:
+                  labels_to_add.append(canonical)
+
+          if labels_to_add:
+              gh_api(
+                  f"repos/{repo}/issues/{issue_num}/labels",
+                  method="POST",
+                  payload={"labels": labels_to_add},
+              )
+
+          base_blob = f"https://github.com/{repo}/blob/main"
+          lines = [
+              MARKER,
+              "### Automated Issue Triage",
+              "",
+              "Thanks for opening this issue! Here are the canonical project entrypoints for context and verification:",
+              "",
+              f"- **Agent & Contributor Grounding Order**: [`AGENTS.md`]({base_blob}/AGENTS.md)",
+              f"- **LLM API & Package Reference**: [`llms.txt`]({base_blob}/llms.txt)",
+              f"- **System Architecture & Isolation Matrix**: [`docs/ARCHITECTURE.md`]({base_blob}/docs/ARCHITECTURE.md)",
+              f"- **Security Policy & Vulnerability Reporting**: [`SECURITY.md`]({base_blob}/SECURITY.md)",
+          ]
+
+          if matched_packages:
+              pkg_links = ", ".join(
+                  f"[`{pkg}`]({base_blob}/{package_skills[pkg]})"
+                  for pkg in matched_packages
+              )
+              lines.append(f"- **Detected Package Subskill(s)**: {pkg_links}")
+
+          if labels_to_add:
+              applied = ", ".join(f"`{lb}`" for lb in labels_to_add)
+              lines.append(f"- **Applied Labels**: {applied}")
+
+          if security_detected:
+              lines.extend(
+                  [
+                      "",
+                      "> **Security Notice**: If this report describes a potential security vulnerability, "
+                      f"please follow [`SECURITY.md`]({base_blob}/SECURITY.md) and submit a private GitHub Security Advisory "
+                      "instead of posting exploit details publicly.",
+                  ]
+              )
+
+          comment_body = "\n".join(lines) + "\n"
+          comments = gh_api(f"repos/{repo}/issues/{issue_num}/comments?per_page=100")
+          existing_id = None
+          for item in comments:
+              if MARKER in (item.get("body") or ""):
+                  existing_id = item["id"]
+                  break
+
+          if existing_id is not None:
+              gh_api(
+                  f"repos/{repo}/issues/comments/{existing_id}",
+                  method="PATCH",
+                  payload={"body": comment_body},
+              )
+          else:
+              gh_api(
+                  f"repos/{repo}/issues/{issue_num}/comments",
+                  method="POST",
+                  payload={"body": comment_body},
+              )
+          print(f"Triaged issue #{issue_num} (added labels: {labels_to_add}, packages: {matched_packages}).")
+          PYEOF

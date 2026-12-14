@@ -59,6 +59,14 @@ Run the Module Code-Owner Agent review locally against any branch or PR diff:
 ./scripts/module_agent_review.sh --base origin/main --head HEAD
 ```
 
+### GitHub Copilot Custom Agents & Fork-Safe Workflow Automation
+
+- **Repository & Scoped Instructions**: [`.github/copilot-instructions.md`](.github/copilot-instructions.md) plus path-scoped rules in [`.github/instructions/go.instructions.md`](.github/instructions/go.instructions.md), [`.github/instructions/docs.instructions.md`](.github/instructions/docs.instructions.md), and [`.github/instructions/workflows.instructions.md`](.github/instructions/workflows.instructions.md).
+- **Custom Agents (`.github/agents/`)**: `pr-reviewer` (read-only PR review), `security-auditor` (read-only Go & supply-chain security audit), `docs-sync` (docs, `llms.txt`, CodeGraph & portal sync), and `go-module-engineer` (Go `1.26.0` module implementation & truth gates).
+- **Copilot Setup Steps**: [`.github/workflows/copilot-setup-steps.yml`](.github/workflows/copilot-setup-steps.yml) pre-installs Go `1.26.0`, `golangci-lint`, `govulncheck`, and SHA-256-verified `impeccable`.
+- **Maintainer-Gated `/ai-review`**: Comment `/ai-review` on a PR (or dispatch [`.github/workflows/ai-pr-review.yml`](.github/workflows/ai-pr-review.yml)) to publish an advisory sticky review (`<!-- abeta-ai-pr-review -->`). Fork-safe: verifies collaborator `admin`/`write` permission, checks out trusted `main` only (never PR/fork code), wraps read-only PR diffs in `<UNTRUSTED_PR_DATA>` delimiters, and never approves or merges PRs.
+- **Zero-Secret Issue Triage**: [`.github/workflows/issue-triage.yml`](.github/workflows/issue-triage.yml) deterministically applies matching existing repository labels and posts grounding links (`AGENTS.md`, `llms.txt`, `docs/ARCHITECTURE.md`, `SECURITY.md`) with zero third-party actions or secrets.
+
 ---
 
 ## 3. Hard Invariants & Truth Gates

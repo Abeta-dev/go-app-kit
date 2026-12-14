@@ -1,0 +1,91 @@
+name: Copilot Setup Steps
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/copilot-setup-steps.yml'
+  pull_request:
+    paths:
+      - '.github/workflows/copilot-setup-steps.yml'
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  copilot-setup-steps:
+    name: Setup Go 1.26.0, Linting, Security & Impeccable Toolchain
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go 1.26.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.0'
+          cache: true
+
+      - name: Download and verify Go modules
+        run: |
+          set -euo pipefail
+          go mod download
+          go mod verify
+
+      - name: Install golangci-lint (matching CI) and govulncheck
+        env:
+          GOLANGCI_LINT_VERSION: v2.13.2
+          GOLANGCI_LINT_AMD64_SHA256: 2277d43b98ec0054280f2ac26b53268bae97682444678a59a657dd565da021d6
+        run: |
+          set -euo pipefail
+          BIN_DIR="${HOME}/.local/bin"
+          mkdir -p "${BIN_DIR}"
+          ARCH="$(uname -m)"
+          if [ "${ARCH}" = "x86_64" ]; then
+            VER_NUM="${GOLANGCI_LINT_VERSION#v}"
+            TAR_URL="https://github.com/golangci/golangci-lint/releases/download/${GOLANGCI_LINT_VERSION}/golangci-lint-${VER_NUM}-linux-amd64.tar.gz"
+            TMP_DIR="$(mktemp -d)"
+            trap 'rm -rf "${TMP_DIR}"' EXIT
+            curl -fsSL -o "${TMP_DIR}/golangci-lint.tar.gz" "${TAR_URL}"
+            echo "${GOLANGCI_LINT_AMD64_SHA256}  ${TMP_DIR}/golangci-lint.tar.gz" | sha256sum -c -
+            tar -xzf "${TMP_DIR}/golangci-lint.tar.gz" -C "${TMP_DIR}"
+            install -m 0755 "${TMP_DIR}/golangci-lint-${VER_NUM}-linux-amd64/golangci-lint" "${BIN_DIR}/golangci-lint"
+          else
+            go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+          fi
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          GOPATH_BIN="$(go env GOPATH)/bin"
+          echo "${BIN_DIR}" >> "${GITHUB_PATH}"
+          echo "${GOPATH_BIN}" >> "${GITHUB_PATH}"
+          export PATH="${BIN_DIR}:${GOPATH_BIN}:${PATH}"
+          golangci-lint --version
+          govulncheck -version
+
+      - name: Install and SHA-256 verify impeccable CLI
+        env:
+          IMPECCABLE_VERSION: '0.1.18'
+          IMPECCABLE_SHA256: 736ed785e74ae2344d3036127f614ddde5ab520a527d8bc82a891612ef71f648
+        run: |
+          set -euo pipefail
+          INSTALL_DIR="${HOME}/.impeccable/bin"
+          mkdir -p "${INSTALL_DIR}"
+          TMP_BIN="$(mktemp)"
+          trap 'rm -f "${TMP_BIN}"' EXIT
+          IMPECCABLE_URL="https://github.com/pbakaus/impeccable/releases/download/engine-v${IMPECCABLE_VERSION}/impeccable-linux-x64"
+          curl -fsSL -o "${TMP_BIN}" "${IMPECCABLE_URL}"
+          echo "${IMPECCABLE_SHA256}  ${TMP_BIN}" | sha256sum -c -
+          install -m 0755 "${TMP_BIN}" "${INSTALL_DIR}/impeccable"
+          echo "${INSTALL_DIR}" >> "${GITHUB_PATH}"
+          FINDINGS="$("${INSTALL_DIR}/impeccable" detect --json docs/index.html)"
+          echo "impeccable detect docs/index.html -> ${FINDINGS}"
+          if [ "${FINDINGS}" != "[]" ]; then
+            echo "impeccable reported anti-patterns in docs/index.html" >&2
+            exit 1
+          fi
