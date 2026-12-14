@@ -48,7 +48,7 @@ npx skills add abeta-dev/go-app-kit
   - `GenerateFromTemplate(tmplStr string, data any, opts ...Option) (*bytes.Buffer, error)`
   - `GenerateFromTemplateWithContext(ctx context.Context, tmplStr string, data any, opts ...Option) (*bytes.Buffer, error)`
   - `Renderer`, `ChromiumRenderer`, `NewChromiumRenderer(opts ...ChromiumOption) *ChromiumRenderer`, `FindChromiumBinary() (string, error)`
-  - `PureGoRenderer`, `NewPureGoRenderer(opts ...PureGoOption) *PureGoRenderer` (zero external binaries, PDF 1.4)
+  - `PureGoRenderer`, `NewPureGoRenderer(opts ...PureGoOption) *PureGoRenderer`, `WithPureGoFontSize`, `WithPureGoLineHeight`, `WithPureGoPageNumbers`, `(*PureGoRenderer).RenderLines(lines []string, opts Options) ([]byte, error)`, `ErrPureGoLimitExceeded` (zero external binaries, PDF 1.4, linear `O(N)` tag-boundary HTML stripping, currency transliteration `₹`/`€`/`£`, `"Page N of M"` footers, 10 MiB / 1000-page DoS limits)
   - `WkhtmlRenderer`, `NewWkhtmlRenderer(maxConcurrent ...int) *WkhtmlRenderer` *(Deprecated since `v0.8.0`, remove in `>= v0.10.0`)*
   - `Options`, `Option`, `WithPageSize`, `WithOrientation`, `WithMargins`, `WithDPI`, `WithTitle`, `WithRenderer`
   - `GSTInvoiceTemplate`, `ReceiptTemplate`
@@ -58,20 +58,20 @@ npx skills add abeta-dev/go-app-kit
 - **Import Path**: `github.com/abeta-dev/go-app-kit/notifications`
 - **Skill**: [`skills/go-app-kit-notifications/SKILL.md`](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit-notifications/SKILL.md)
 - **Key Types & Functions**:
-  - `Broker`, `Config`, `DefaultConfig() Config`, `NewBroker(cfg Config) *Broker`
-  - `(*Broker).RegisterSender(s Sender)`, `(*Broker).Send(ctx context.Context, msg Message) error`, `(*Broker).SendAsync(ctx context.Context, msg Message) error`, `(*Broker).Close()`
+  - `Broker`, `Config`, `DefaultConfig() Config`, `NewBroker(cfg Config) Broker`
+  - `Broker.RegisterSender(s Sender)`, `Broker.Send(ctx context.Context, msg Message) error`, `Broker.SendWithFallback(ctx context.Context, msg Message, chain []Channel) (Channel, error)`, `Broker.SendAsync(ctx context.Context, msg Message) error`, `Broker.Close()`
   - `Message`, `Attachment`, `Channel` (`ChannelEmail`, `ChannelSlack`, `ChannelSMS`, `ChannelWhatsApp`, `ChannelWebhook`), `Priority` (`PriorityLow`, `PriorityNormal`, `PriorityHigh`, `PriorityCritical`)
-  - `EmailSender`, `EmailConfig`, `NewEmailSender(cfg EmailConfig) *EmailSender`
-  - `BrevoSender`, `BrevoConfig`, `NewBrevoSender(cfg BrevoConfig) (*BrevoSender, error)`
+  - `EmailSender`, `EmailConfig`, `NewEmailSender(cfg EmailConfig) Sender`
+  - `BrevoSender`, `BrevoConfig`, `NewBrevoSender(cfg BrevoConfig) (Sender, error)` (escapes normalized plain-text fallback with `html.EscapeString`, strips control chars, non-redirecting default client, secret-redacted bounded errors, 1 MiB response cap)
   - `ResendSender`, `ResendConfig`, `NewResendSender(cfg ResendConfig) (*ResendSender, error)`, `ErrResendAPIKeyMissing`, `ErrResendInvalidAPIKey`, `ErrResendFromEmailMissing`, `ErrResendSubjectMissing`, `ErrResendInvalidBaseURL` (pure-stdlib Resend POST `/emails` API with strict HTTP/HTTPS origin validation, non-redirecting default client, `HTMLBody`/`Metadata["html"]`, `reply_to`, `Idempotency-Key`, and API-key-redacted bounded error snippets)
   - `QuietHours`, `NewQuietHours(startHour, endHour int, defaultTimezone string) (QuietHours, error)`, `QuietHours.IsQuiet(now time.Time, tz string) bool`, `QuietHours.NextAllowedTime(now time.Time, tz string) time.Time`, `ErrInvalidQuietHours` (DST spring-forward/fall-back safe)
-  - `WhatsAppSender`, `WhatsAppConfig`, `NewWhatsAppSender(cfg WhatsAppConfig) (*WhatsAppSender, error)`
-  - `SMSSender`, `SMSConfig`, `NewSMSSender(cfg SMSConfig) (*SMSSender, error)` (Indian TRAI DLT `pe_id` and `template_id`)
-  - `SlackSender`, `SlackConfig`, `NewSlackSender(cfg SlackConfig) *SlackSender`
-  - `WebhookSender`, `WebhookConfig`, `NewWebhookSender(cfg WebhookConfig) *WebhookSender`
+  - `WhatsAppSender`, `WhatsAppConfig`, `NewWhatsAppSender(cfg WhatsAppConfig) (Sender, error)` (text & strict JSON Meta template dispatch via `Metadata["template_name"]`/`["template_lang"]`/`["template_params_json"]`, E.164 normalization, non-redirecting default client, token-redacted bounded errors, 1 MiB response cap)
+  - `SMSSender`, `SMSConfig`, `NewSMSSender(cfg SMSConfig) (Sender, error)` (Indian TRAI DLT `pe_id` and `template_id`, E.164 normalization, non-redirecting default client, API-key-redacted bounded errors, 1 MiB response cap)
+  - `SlackSender`, `SlackConfig`, `NewSlackSender(cfg SlackConfig) Sender`
+  - `WebhookSender`, `WebhookConfig`, `NewWebhookSender(cfg WebhookConfig) Sender`
   - `WebhookVerifier`, `NewWebhookVerifier(secret string, maxAge time.Duration) *WebhookVerifier`, `VerifyWebhook(secret, signature, timestamp string, payload []byte) error`
   - `ServiceWindow`, `CascadePolicy`, `CascadeDecision`, `EvaluateCascade(now time.Time, window *ServiceWindow, urgent bool, policy CascadePolicy) CascadeDecision`, `ChannelWhatsAppSession`, `ChannelWhatsAppTemplate`, `ChannelDLTSMS`
-- **Summary**: Synchronous and bounded asynchronous (`go-libs/workerpool`) fan-out across SMTP Email, Brevo v3 API, Resend HTTP API, Meta WhatsApp Cloud API v20+, Indian DLT SMS, Slack webhooks, and HMAC-SHA256 replay-protected HTTP webhooks, paired with 24h cascade routing and recipient-timezone quiet-hours deferral.
+- **Summary**: Synchronous, priority-failover (`SendWithFallback`), and bounded asynchronous (`go-libs/workerpool`) fan-out across SMTP Email, Brevo v3 API, Resend HTTP API, Meta WhatsApp Cloud API v20+ (text & templates), Indian DLT SMS, Slack webhooks, and HMAC-SHA256 replay-protected HTTP webhooks, paired with 24h cascade routing and recipient-timezone quiet-hours deferral.
 
 ### 4. `audit` — Tamper-Evident Compliance Audit Trail & State Diffing
 - **Import Path**: `github.com/abeta-dev/go-app-kit/audit`
@@ -94,11 +94,12 @@ npx skills add abeta-dev/go-app-kit
   - `Column[T any]`, `CSVStreamer[T any]`, `Option`
   - `NewCSVStreamer[T any](w io.Writer, columns []Column[T], opts ...Option) *CSVStreamer[T]`
   - `(*CSVStreamer[T]).WriteRow(item T) error`, `(*CSVStreamer[T]).WriteRows(items []T) error`, `(*CSVStreamer[T]).Flush() error`, `(*CSVStreamer[T]).Close() error`
+  - `SanitizeCSVCell(val string) string`, `SanitizeCSVRow(cells []string) []string`, `RenderCSVBytes[T any](columns []Column[T], items []T, opts ...CSVOption) ([]byte, error)`
   - `StreamHTTP[T any](w http.ResponseWriter, filename string, columns []Column[T], rows []T, opts ...Option) error`
   - `StreamHTTPCompressed[T any](w http.ResponseWriter, r *http.Request, filename string, columns []Column[T], rows []T, opts ...Option) error`
   - `NegotiateEncoding(acceptEncoding string) string`
   - `WithBOM(enable bool) Option`, `WithDelimiter(r rune) Option`, `WithCRLF(useCRLF bool) Option`, `WithFlushInterval(rows int) Option`
-- **Summary**: Constant-memory RFC 4180 CSV streaming directly to `io.Writer` or `http.ResponseWriter` (with RFC 9110 `Accept-Encoding` Brotli `br` and Gzip `gzip` streaming compression via `sync.Pool`), Excel UTF-8 BOM (`\xEF\xBB\xBF`), sanitized `Content-Disposition` headers, and automatic spreadsheet formula-injection defense (`=`, `+`, `-`, `@`, `\t`, `\r`).
+- **Summary**: Constant-memory RFC 4180 CSV streaming directly to `io.Writer`, in-memory byte slice, or `http.ResponseWriter` (with RFC 9110 `Accept-Encoding` Brotli `br` and Gzip `gzip` streaming compression via `sync.Pool`), Excel UTF-8 BOM (`\xEF\xBB\xBF`), sanitized `Content-Disposition` headers (stripping `;`, quotes, path separators, C1 controls, and Unicode BiDi/format marks), and hardened CWE-1236 spreadsheet formula-injection defense (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`, `|`, `%` across ASCII/Unicode controls, Unicode spaces, all `unicode.Cf` format/zero-width/BiDi/BOM chars, and non-decimal literals).
 
 ### 6. `storage` — Zero-Leak Object Storage & HMAC-SHA256 Presigned URL Engine
 - **Import Path**: `github.com/abeta-dev/go-app-kit/storage`
@@ -139,7 +140,8 @@ npx skills add abeta-dev/go-app-kit
   - `Receipt`, `Option`, `WithID`, `WithRemarks`, `WithIPHash`, `WithRecordedAt`
   - `NewReceipt(tenantID, subjectID, actorID, resourceID string, decision Decision, opts ...Option) (Receipt, error)`
   - `HashIP(ip, salt string) string`, `Summarize(receipts []Receipt, totalAudience int) Summary`
-- **Summary**: Records immutable acknowledgement and consent receipts with salted SHA-256 IP digests and computes audience response rates.
+  - `LedgerDecision` (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`), `LedgerEntry`, `PurposePolicy`, `EffectivePurpose`, `FoldLedger(policies []PurposePolicy, entries []LedgerEntry, currentNoticeVersion string) []EffectivePurpose`, `IsPurposeAllowed(policy PurposePolicy, entries []LedgerEntry) bool`
+- **Summary**: Records immutable acknowledgement and consent receipts with salted SHA-256 IP digests, computes audience response rates, and folds append-only purpose-scoped consent ledgers with notice-version staleness detection.
 
 ### 10. `examples/invoice_service` — Reference B2B GST Invoicing Service
 - **Import Path**: `github.com/abeta-dev/go-app-kit/examples/invoice_service`
@@ -162,11 +164,11 @@ npx skills add abeta-dev/go-app-kit
 
 ## Abeta Go Ecosystem
 
-- **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.8.0`): 46 foundational microservice systems engineering packages (`workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `ginmw`, `httpclient`, `db`, `rbac`, `jwks`, `telemetry`, `logger`).
+- **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.10.0`): 50 foundational microservice systems engineering packages (`workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `cryptoutil`, `fieldcrypto`, `configlayer`, `markdownutil`, `sse`, `ginmw`, `httpclient`, `db`, `rbac`, `jwks`, `telemetry`, `logger`).
   - Docs: https://abeta-dev.github.io/go-libs/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-libs
-- **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.7.1`): Zero-dependency Indian FinTech & statutory compliance engine (270 exported symbols across 21 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff D5, IFSC, VPA/UPI, exact `Money` paise math, GST/TDS, EPF/ESIC, Form 24Q, Tally Prime XML, bulk PII scanner/redactor, Razorpay/Cashfree/PhonePe webhooks, Indian FY & AP/AR aging).
+- **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.9.0`): Zero-dependency Indian FinTech & statutory compliance engine (318 exported symbols across 23 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff D5, IFSC, VPA/UPI, exact `Money` paise math, GST/TDS incl. Section 194R & FY-aware thresholds, EPF/ESIC, Form 24Q, Tally Prime XML, bulk PII scanner/redactor, Razorpay/Cashfree/PhonePe webhooks, Indian FY & AP/AR aging).
   - Docs: https://abeta-dev.github.io/go-fintech-india/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-fintech-india
 - **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.10.0`): Enterprise application infrastructure (9 core packages: `outbox`, `pdf`, `notifications`, `audit`, `export`, `storage`, `scheduler`, `expirywatch`, `consent`).
   - Docs: https://abeta-dev.github.io/go-app-kit/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-app-kit
-- **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.5.1`): Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices.
+- **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.6.0`): Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices.
   - Docs: https://abeta-dev.github.io/cloud-native-observability/ | Repo: https://github.com/abeta-dev/cloud-native-observability

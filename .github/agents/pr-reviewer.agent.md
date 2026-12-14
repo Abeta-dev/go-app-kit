@@ -17,7 +17,7 @@ Before reviewing any diff, ground yourself in this fixed sequence:
 2. `docs/ARCHITECTURE.md` & `docs/VERSIONING.md` — Dependency isolation tiers, Ports & Adapters interfaces, and `N + 2` deprecation contract.
 3. `docs/FLOWS.md` — Concurrency, fencing, atomicity, and failure paths.
 4. `docs/CODEGRAPH.md` & matching `skills/go-app-kit-<pkg>/SKILL.md` — Exported symbols and package idioms.
-5. `llms.txt` — Published API inventory and companion pins (`go-libs v0.8.0`, `go-fintech-india v0.7.1`).
+5. `llms.txt` — Published API inventory and companion pins (`go-libs v0.10.0`, `go-fintech-india v0.9.0`).
 6. Targeted source/diff inspection to verify exact signatures, edge cases, and tests.
 
 ## Review Checklist

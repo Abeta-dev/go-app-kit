@@ -192,3 +192,159 @@ func Summarize(receipts []Receipt, totalAudience int) Summary {
 
 	return summary
 }
+
+// LedgerDecision represents an immutable state transition in an append-only
+// purpose-scoped consent ledger.
+type LedgerDecision string
+
+// Supported append-only consent ledger decisions.
+const (
+	LedgerGranted   LedgerDecision = "GRANTED"
+	LedgerWithdrawn LedgerDecision = "WITHDRAWN"
+	LedgerRefused   LedgerDecision = "REFUSED"
+)
+
+// LedgerEntry records a single append-only consent decision for a purpose.
+type LedgerEntry struct {
+	PurposeCode   string         `json:"purpose_code"`
+	NoticeVersion string         `json:"notice_version,omitempty"`
+	Decision      LedgerDecision `json:"decision"`
+	DecidedAt     time.Time      `json:"decided_at"`
+	CreatedAt     time.Time      `json:"created_at"`
+	Active        bool           `json:"active"`
+}
+
+// PurposePolicy defines a processing purpose and whether explicit consent is required.
+type PurposePolicy struct {
+	Code            string `json:"code"`
+	RequiresConsent bool   `json:"requires_consent"`
+}
+
+// EffectivePurpose captures the folded authorization state for a single purpose.
+type EffectivePurpose struct {
+	Code          string    `json:"code"`
+	Allowed       bool      `json:"allowed"`
+	Decision      string    `json:"decision"`
+	NoticeVersion string    `json:"notice_version,omitempty"`
+	StaleNotice   bool      `json:"stale_notice"`
+	DecidedAt     time.Time `json:"decided_at,omitempty"`
+}
+
+func normalizeLedgerDecision(raw LedgerDecision) (LedgerDecision, bool) {
+	switch LedgerDecision(strings.ToUpper(strings.TrimSpace(string(raw)))) {
+	case LedgerGranted:
+		return LedgerGranted, true
+	case LedgerWithdrawn:
+		return LedgerWithdrawn, true
+	case LedgerRefused:
+		return LedgerRefused, true
+	default:
+		return "", false
+	}
+}
+
+func entryEffectiveTime(e LedgerEntry) time.Time {
+	if !e.DecidedAt.IsZero() {
+		return e.DecidedAt.UTC()
+	}
+	if !e.CreatedAt.IsZero() {
+		return e.CreatedAt.UTC()
+	}
+	return time.Time{}
+}
+
+func isNewerEntry(candidate, current LedgerEntry) bool {
+	candTime := entryEffectiveTime(candidate)
+	currTime := entryEffectiveTime(current)
+	if !candTime.Equal(currTime) {
+		return candTime.After(currTime)
+	}
+	if !candidate.CreatedAt.IsZero() && !current.CreatedAt.IsZero() {
+		candCreated := candidate.CreatedAt.UTC()
+		currCreated := current.CreatedAt.UTC()
+		if !candCreated.Equal(currCreated) {
+			return candCreated.After(currCreated)
+		}
+	}
+	return true
+}
+
+// FoldLedger folds append-only LedgerEntry records across policies to compute the
+// effective authorization state for each purpose. Inactive entries and entries with
+// empty purpose codes or unrecognized decisions are ignored. Policies with empty
+// purpose codes fail closed (Allowed=false, Decision="INVALID"). When multiple active
+// entries exist for a purpose, the latest entry by DecidedAt (falling back to CreatedAt
+// when both entries carry non-zero CreatedAt, and append order otherwise) takes
+// precedence. StaleNotice is true when a consent-requiring purpose is granted under a
+// notice version different from a non-empty currentNoticeVersion.
+func FoldLedger(policies []PurposePolicy, entries []LedgerEntry, currentNoticeVersion string) []EffectivePurpose {
+	latestByCode := make(map[string]LedgerEntry)
+	for _, entry := range entries {
+		if !entry.Active {
+			continue
+		}
+		codeKey := strings.ToLower(strings.TrimSpace(entry.PurposeCode))
+		if codeKey == "" {
+			continue
+		}
+		decision, ok := normalizeLedgerDecision(entry.Decision)
+		if !ok {
+			continue
+		}
+		entry.Decision = decision
+		entry.NoticeVersion = strings.TrimSpace(entry.NoticeVersion)
+		if existing, exists := latestByCode[codeKey]; !exists || isNewerEntry(entry, existing) {
+			latestByCode[codeKey] = entry
+		}
+	}
+
+	currentNotice := strings.TrimSpace(currentNoticeVersion)
+	result := make([]EffectivePurpose, 0, len(policies))
+	for _, policy := range policies {
+		trimmedCode := strings.TrimSpace(policy.Code)
+		if trimmedCode == "" {
+			result = append(result, EffectivePurpose{
+				Allowed:  false,
+				Decision: "INVALID",
+			})
+			continue
+		}
+		codeKey := strings.ToLower(trimmedCode)
+		latest, hasEntry := latestByCode[codeKey]
+
+		eff := EffectivePurpose{
+			Code: trimmedCode,
+		}
+		if hasEntry {
+			eff.Decision = string(latest.Decision)
+			eff.NoticeVersion = latest.NoticeVersion
+			eff.DecidedAt = entryEffectiveTime(latest)
+		}
+
+		if !policy.RequiresConsent {
+			eff.Allowed = true
+			if !hasEntry {
+				eff.Decision = "NOT_REQUIRED"
+			}
+			result = append(result, eff)
+			continue
+		}
+
+		if !hasEntry {
+			eff.Decision = "PENDING"
+			result = append(result, eff)
+			continue
+		}
+
+		eff.Allowed = latest.Decision == LedgerGranted
+		eff.StaleNotice = eff.Allowed && currentNotice != "" && latest.NoticeVersion != currentNotice
+		result = append(result, eff)
+	}
+
+	return result
+}
+
+// IsPurposeAllowed reports whether processing is permitted for policy given entries.
+func IsPurposeAllowed(policy PurposePolicy, entries []LedgerEntry) bool {
+	return FoldLedger([]PurposePolicy{policy}, entries, "")[0].Allowed
+}

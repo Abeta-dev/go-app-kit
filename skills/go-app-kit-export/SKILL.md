@@ -9,7 +9,8 @@ Use this skill when building CSV report downloads or streaming database query cu
 
 ## 1. Security & Memory Guarantees
 
-- **Spreadsheet Formula-Injection Defense**: Automatically escapes cell values starting with `=`, `+`, `-`, `@`, `\t`, or `\r` so malicious user input cannot execute formulas when opened in Microsoft Excel or Google Sheets.
+- **Hardened CWE-1236 Formula-Injection Defense**: `SanitizeCSVCell` and `SanitizeCSVRow` strip leading ASCII/Unicode control characters, Unicode spaces, and all Unicode format (`unicode.Cf`) characters (zero-width chars, soft hyphen, BiDi marks, BOM) before escaping formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`, `|`, `%`), rejecting non-decimal literals (`+Inf`, `-Inf`, `+NaN`, `+1_000`, `+0x1p2`) while preserving strict finite negative decimals without leading control chars.
+- **In-Memory & Streaming Helpers**: Use `RenderCSVBytes[T]` for bounded in-memory CSV byte slices, `StreamHTTP[T]` / `StreamHTTPCompressed[T]` for HTTP downloads (sanitizing `Content-Disposition` filenames by stripping `;`, quotes, path separators, whitespace-padded traversal basenames, ASCII/C1 control chars, and Unicode format/BiDi overrides), and `NewCSVStreamer[T]` for cursor streaming.
 - **Excel UTF-8 BOM Support**: Prepends `\xEF\xBB\xBF` when `WithBOM(true)` is enabled (enabled by default in `StreamHTTP`), ensuring `₹` and non-ASCII characters render cleanly in Excel.
 - **Zero Full-Dataset Buffering**: Flushes rows in configurable batches (`WithFlushInterval(n)`).
 

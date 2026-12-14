@@ -89,6 +89,14 @@ func (m *mockNotificationBroker) Send(ctx context.Context, msg notifications.Mes
 	return nil
 }
 
+func (m *mockNotificationBroker) SendWithFallback(ctx context.Context, msg notifications.Message, chain []notifications.Channel) (notifications.Channel, error) {
+	m.sentMessages = append(m.sentMessages, msg)
+	if len(chain) > 0 {
+		return chain[0], nil
+	}
+	return "", nil
+}
+
 func (m *mockNotificationBroker) SendAsync(ctx context.Context, msg notifications.Message) error {
 	m.sentMessages = append(m.sentMessages, msg)
 	return nil

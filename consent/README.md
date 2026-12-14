@@ -9,6 +9,7 @@ Privacy-preserving broadcast acknowledgement and digital consent receipt primiti
 - **Policy & Announcement Acknowledgements**: Record immutable acknowledgement receipts (`DecisionAcknowledged`) for organization-wide announcements.
 - **Digital Consent Slips**: Capture explicit opt-in (`DecisionConsented`) or opt-out (`DecisionDeclined`) decisions with actor, subject, and resource attribution.
 - **Privacy-Safe Telemetry**: Store salted SHA-256 IP digests (`HashIP`) instead of raw client IP addresses and summarize engagement via `Summarize`.
+- **Append-Only Purpose-Scoped Consent Ledger Folding**: Fold `LedgerEntry` transitions (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`) against `PurposePolicy` definitions via `FoldLedger` and `IsPurposeAllowed` to compute `EffectivePurpose` authorization and `StaleNotice` status.
 
 ---
 

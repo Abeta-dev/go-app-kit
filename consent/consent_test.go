@@ -155,3 +155,153 @@ func TestSummarize(t *testing.T) {
 		t.Fatalf("expected 0 audience and 0%% response rate, got %+v", zeroAudience)
 	}
 }
+
+func TestFoldLedgerAndIsPurposeAllowed(t *testing.T) {
+	t1 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 6, 2, 10, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 6, 3, 10, 0, 0, 0, time.UTC)
+
+	policies := []PurposePolicy{
+		{Code: "CORE_DELIVERY", RequiresConsent: false},
+		{Code: "STATUTORY_AUDIT", RequiresConsent: false},
+		{Code: "ANALYTICS", RequiresConsent: true},
+		{Code: "MARKETING", RequiresConsent: true},
+		{Code: "THIRD_PARTY", RequiresConsent: true},
+		{Code: "BIOMETRICS", RequiresConsent: true},
+	}
+
+	entries := []LedgerEntry{
+		// Ignored entries: inactive, blank purpose, invalid decision
+		{PurposeCode: "ANALYTICS", NoticeVersion: "v2", Decision: LedgerWithdrawn, DecidedAt: t3, Active: false},
+		{PurposeCode: "   ", NoticeVersion: "v2", Decision: LedgerGranted, DecidedAt: t3, Active: true},
+		{PurposeCode: "ANALYTICS", NoticeVersion: "v2", Decision: LedgerDecision("UNKNOWN"), DecidedAt: t3, Active: true},
+
+		// STATUTORY_AUDIT (RequiresConsent=false) even with refused entry stays allowed
+		{PurposeCode: "statutory_audit", NoticeVersion: "v1", Decision: LedgerRefused, DecidedAt: t1, Active: true},
+
+		// ANALYTICS: out-of-order entries; newer GRANTED on v1 beats older WITHDRAWN -> Allowed + StaleNotice against v2
+		{PurposeCode: "ANALYTICS", NoticeVersion: " v1 ", Decision: LedgerDecision(" granted "), DecidedAt: t2, CreatedAt: t2, Active: true},
+		{PurposeCode: "ANALYTICS", NoticeVersion: "v1", Decision: LedgerWithdrawn, DecidedAt: t1, CreatedAt: t1, Active: true},
+
+		// MARKETING: same DecidedAt tie broken by CreatedAt (t2 beats t1 -> WITHDRAWN wins)
+		{PurposeCode: "MARKETING", NoticeVersion: "v2", Decision: LedgerGranted, DecidedAt: t1, CreatedAt: t1, Active: true},
+		{PurposeCode: "MARKETING", NoticeVersion: "v2", Decision: LedgerWithdrawn, DecidedAt: t1, CreatedAt: t2, Active: true},
+
+		// THIRD_PARTY: zero DecidedAt falls back to CreatedAt, equal timestamps broken by append order (GRANTED wins)
+		{PurposeCode: "THIRD_PARTY", NoticeVersion: "v2", Decision: LedgerRefused, CreatedAt: t1, Active: true},
+		{PurposeCode: "THIRD_PARTY", NoticeVersion: "v2", Decision: LedgerGranted, CreatedAt: t1, Active: true},
+
+		// Entry with both timestamps zero (covers zero-time branch cleanly)
+		{PurposeCode: "UNUSED_ZERO_TIME", Decision: LedgerGranted, Active: true},
+	}
+
+	folded := FoldLedger(policies, entries, "v2")
+	if len(folded) != len(policies) {
+		t.Fatalf("expected %d effective purposes, got %d", len(policies), len(folded))
+	}
+
+	// 0: CORE_DELIVERY (not required, no entry)
+	if !folded[0].Allowed || folded[0].Decision != "NOT_REQUIRED" || folded[0].StaleNotice {
+		t.Fatalf("unexpected CORE_DELIVERY: %+v", folded[0])
+	}
+	// 1: STATUTORY_AUDIT (not required, has REFUSED entry -> still Allowed)
+	if !folded[1].Allowed || folded[1].Decision != string(LedgerRefused) || folded[1].StaleNotice {
+		t.Fatalf("unexpected STATUTORY_AUDIT: %+v", folded[1])
+	}
+	// 2: ANALYTICS (granted on v1, current notice v2 -> Allowed + StaleNotice=true)
+	if !folded[2].Allowed || folded[2].Decision != string(LedgerGranted) || folded[2].NoticeVersion != "v1" || !folded[2].StaleNotice || !folded[2].DecidedAt.Equal(t2) {
+		t.Fatalf("unexpected ANALYTICS: %+v", folded[2])
+	}
+	// 3: MARKETING (withdrawn via CreatedAt tie-break -> Allowed=false, StaleNotice=false)
+	if folded[3].Allowed || folded[3].Decision != string(LedgerWithdrawn) || folded[3].StaleNotice {
+		t.Fatalf("unexpected MARKETING: %+v", folded[3])
+	}
+	// 4: THIRD_PARTY (granted on v2 via append-order tie-break -> Allowed=true, StaleNotice=false)
+	if !folded[4].Allowed || folded[4].Decision != string(LedgerGranted) || folded[4].StaleNotice || !folded[4].DecidedAt.Equal(t1) {
+		t.Fatalf("unexpected THIRD_PARTY: %+v", folded[4])
+	}
+	// 5: BIOMETRICS (requires consent, no entry -> Allowed=false, Decision=PENDING)
+	if folded[5].Allowed || folded[5].Decision != "PENDING" || folded[5].StaleNotice {
+		t.Fatalf("unexpected BIOMETRICS: %+v", folded[5])
+	}
+
+	// Verify zero-time entry folding directly
+	zeroFolded := FoldLedger([]PurposePolicy{{Code: "UNUSED_ZERO_TIME", RequiresConsent: true}}, entries, "")
+	if !zeroFolded[0].Allowed || !zeroFolded[0].DecidedAt.IsZero() {
+		t.Fatalf("unexpected zero-time folded result: %+v", zeroFolded[0])
+	}
+
+	// Verify IsPurposeAllowed helper
+	if !IsPurposeAllowed(PurposePolicy{Code: "CORE_DELIVERY", RequiresConsent: false}, entries) {
+		t.Fatal("expected CORE_DELIVERY to be allowed")
+	}
+	if !IsPurposeAllowed(PurposePolicy{Code: "ANALYTICS", RequiresConsent: true}, entries) {
+		t.Fatal("expected ANALYTICS to be allowed")
+	}
+	if IsPurposeAllowed(PurposePolicy{Code: "MARKETING", RequiresConsent: true}, entries) {
+		t.Fatal("expected MARKETING to be disallowed")
+	}
+	if IsPurposeAllowed(PurposePolicy{Code: "BIOMETRICS", RequiresConsent: true}, entries) {
+		t.Fatal("expected BIOMETRICS to be disallowed")
+	}
+}
+
+func TestFoldLedger_AdversarialEdgeCasesAndConcurrency(t *testing.T) {
+	t1 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	ist := time.FixedZone("IST", 5*3600+30*60)
+	t1IST := t1.In(ist)
+	t2 := t1.Add(time.Hour)
+
+	// 1. Empty / whitespace policy codes fail closed even when RequiresConsent is false
+	blankPolicies := []PurposePolicy{
+		{Code: "", RequiresConsent: false},
+		{Code: "   ", RequiresConsent: true},
+	}
+	foldedBlank := FoldLedger(blankPolicies, nil, "v1")
+	if len(foldedBlank) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(foldedBlank))
+	}
+	for i, ep := range foldedBlank {
+		if ep.Allowed || ep.Decision != "INVALID" || ep.Code != "" {
+			t.Fatalf("blank policy[%d] must fail closed, got %+v", i, ep)
+		}
+	}
+	if IsPurposeAllowed(PurposePolicy{}, nil) {
+		t.Fatal("zero-value PurposePolicy must fail closed")
+	}
+
+	// 2. Asymmetric zero CreatedAt at equal DecidedAt preserves append order; non-UTC timestamps compare by instant
+	entries := []LedgerEntry{
+		{PurposeCode: "ALERTS", NoticeVersion: "v1", Decision: LedgerGranted, DecidedAt: t1, CreatedAt: t2, Active: true},
+		{PurposeCode: "ALERTS", NoticeVersion: "v1", Decision: LedgerWithdrawn, DecidedAt: t1IST, Active: true},
+	}
+	policies := []PurposePolicy{{Code: "ALERTS", RequiresConsent: true}}
+	folded := FoldLedger(policies, entries, "v1")
+	if folded[0].Allowed || folded[0].Decision != string(LedgerWithdrawn) {
+		t.Fatalf("expected later appended WITHDRAWN at equal instant to win, got %+v", folded[0])
+	}
+	// Verify caller entries were not mutated
+	if entries[0].NoticeVersion != "v1" || entries[1].DecidedAt.Location() != ist {
+		t.Fatal("FoldLedger mutated caller entries")
+	}
+
+	// 3. Concurrent -race safety
+	done := make(chan struct{}, 8)
+	for range 8 {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			for range 50 {
+				res := FoldLedger(policies, entries, "v1")
+				if len(res) != 1 || res[0].Allowed {
+					t.Errorf("unexpected concurrent fold result: %+v", res)
+				}
+				if IsPurposeAllowed(policies[0], entries) {
+					t.Errorf("expected IsPurposeAllowed=false")
+				}
+			}
+		}()
+	}
+	for range 8 {
+		<-done
+	}
+}

@@ -1359,24 +1359,24 @@
         <div class="layer-card" style="border-color: rgba(245, 158, 11, 0.35); background: rgba(30, 41, 59, 0.7);">
           <div class="layer-header">
             <span class="layer-title">
-              <span style="color: #f59e0b;">●</span> Companion: go-fintech-india (v0.7.1)
+              <span style="color: #f59e0b;">●</span> Companion: go-fintech-india (v0.9.0)
             </span>
-            <span class="layer-pill" style="color: #f59e0b; border-color: rgba(245, 158, 11, 0.3);">21 Domain Files · Zero Deps</span>
+            <span class="layer-pill" style="color: #f59e0b; border-color: rgba(245, 158, 11, 0.3);">23 Domain Files · Zero Deps</span>
           </div>
           <div class="layer-desc">
-            Canonical statutory validation (127 exported symbols across 15 domain files): GSTIN mod-36, PAN, IFSC, Aadhaar Verhoeff D5, UPI VPAs, Razorpay/Cashfree/PhonePe webhooks, and zero-allocation integer paise Money arithmetic.
+            Canonical statutory validation (318 exported symbols across 23 domain files): GSTIN mod-36, PAN, IFSC, Aadhaar Verhoeff D5, UPI VPAs, GST/TDS (Section 194R &amp; FY-aware thresholds), EPF/ESIC, Form 24Q, Tally Prime XML, Razorpay/Cashfree/PhonePe webhooks, and zero-allocation integer paise Money arithmetic.
           </div>
         </div>
 
         <div class="layer-card" style="border-color: rgba(16, 185, 129, 0.35); background: rgba(30, 41, 59, 0.7);">
           <div class="layer-header">
             <span class="layer-title">
-              <span style="color: #10b981;">●</span> Layer 1: go-libs (v0.8.0)
+              <span style="color: #10b981;">●</span> Layer 1: go-libs (v0.10.0)
             </span>
-            <span class="layer-pill" style="color: #10b981; border-color: rgba(16, 185, 129, 0.3);">43 Packages · Systems Engineering</span>
+            <span class="layer-pill" style="color: #10b981; border-color: rgba(16, 185, 129, 0.3);">50 Packages · Systems Engineering</span>
           </div>
           <div class="layer-desc">
-            43 foundational packages for hardened concurrency and systems engineering: bounded workerpool, circuit breakers, sliding window rate limiters, Brotli/Gzip compression, and SRE logging.
+            50 foundational packages for hardened concurrency and systems engineering: bounded workerpool, circuit breakers, sliding window rate limiters, Brotli/Gzip compression, AES-256-GCM field crypto, sharded SSE pub/sub, and SRE logging.
           </div>
         </div>
       </div>
@@ -1478,7 +1478,7 @@
           </p>
           <ul class="feat-highlights">
             <li><strong>Headless Chromium Backend:</strong> <code>NewChromiumRenderer</code> drives modern <code>--headless=new --print-to-pdf</code> with loopback HTTP SSRF isolation and CSS <code>@page</code> injection.</li>
-            <li><strong>Zero-Dep Pure-Go PDF 1.4:</strong> <code>NewPureGoRenderer</code> compiles structured HTML (headings, tables, lists) into multi-page PDFs with zero host browser binaries.</li>
+            <li><strong>Zero-Dep Pure-Go PDF 1.4:</strong> <code>NewPureGoRenderer</code> compiles HTML or plain-text lines (<code>RenderLines</code>) with linear tag-boundary HTML stripping, currency transliteration (<code>₹</code>/<code>€</code>/<code>£</code>), <code>"Page N of M"</code> footers (<code>WithPureGoPageNumbers</code>), and input/page DoS bounds (<code>ErrPureGoLimitExceeded</code>).</li>
             <li><strong>Embedded GST Invoice:</strong> Compliant with Indian GST rules: Supplier/Buyer GSTINs, HSN/SAC codes, CGST/SGST/IGST breakdown.</li>
             <li><strong>Bounded Subprocess Concurrency:</strong> Instance semaphores prevent resource exhaustion; legacy <code>WkhtmlRenderer</code> deprecated under N+2 contract (remove in <code>&gt;= v0.10.0</code>).</li>
           </ul>
@@ -1508,8 +1508,8 @@
             Unified multi-channel alert broker supporting synchronous and asynchronous delivery powered by bounded workerpools.
           </p>
           <ul class="feat-highlights">
-            <li><strong>SMTP, Brevo &amp; Resend Email:</strong> RFC 2822 / MIME multipart messaging, Brevo v3 API, and pure-stdlib Resend <code>POST /emails</code> with <code>Idempotency-Key</code>, <code>reply_to</code>, and key-redacted bounded errors.</li>
-            <li><strong>Quiet-Hours &amp; 24h Cascade:</strong> Recipient-timezone <code>QuietHours</code> deferral (daytime &amp; overnight wrap-around) and cost-aware <code>EvaluateCascade</code> routing.</li>
+            <li><strong>SMTP, Brevo, Resend, WhatsApp &amp; DLT SMS:</strong> RFC 2822 MIME, HTML-escaped Brevo v3 email, pure-stdlib Resend <code>POST /emails</code> (<code>Idempotency-Key</code>, key-redacted bounded errors), Meta WhatsApp text &amp; strict JSON template dispatch, Indian DLT SMS, non-redirecting HTTP clients, secret-redacted error snippets, and 1 MiB response-body caps.</li>
+            <li><strong>Fallback Chain, Quiet Hours &amp; 24h Cascade:</strong> Priority <code>SendWithFallback</code>, DST-safe recipient-timezone <code>QuietHours</code> deferral, and cost-aware <code>EvaluateCascade</code> routing.</li>
             <li><strong>Slack &amp; HMAC Webhooks:</strong> Priority-colored Slack blocks plus <code>X-Signature-SHA256</code> tamper-proofing and constant-time replay-window verification.</li>
             <li><strong>Asynchronous Fan-out:</strong> Non-blocking broker dispatching via bounded worker queues keeping APIs sub-20ms.</li>
           </ul>
@@ -1572,7 +1572,7 @@
           <ul class="feat-highlights">
             <li><strong>Zero Memory Accumulation:</strong> Flushes rows iteratively; export million-row datasets without unbounded heap spikes.</li>
             <li><strong>Excel UTF-8 BOM:</strong> Automatically prepends UTF-8 Byte Order Mark (<code>\xEF\xBB\xBF</code>) for flawless Excel rendering.</li>
-            <li><strong>Formula Injection Escaping:</strong> Sanitizes malicious Excel formulas (<code>=</code>, <code>+</code>, <code>-</code>, <code>@</code>) preventing CSV injection attacks.</li>
+            <li><strong>Hardened CWE-1236 Escaping:</strong> Strips ASCII/Unicode controls, Unicode spaces, and all Unicode format/BiDi/BOM chars before neutralizing formula triggers (<code>=</code>, <code>+</code>, <code>-</code>, <code>@</code>, <code>\t</code>, <code>\r</code>, <code>\n</code>, <code>|</code>, <code>%</code>), plus BiDi-safe filenames, <code>SanitizeCSVRow</code>, and <code>RenderCSVBytes</code>.</li>
             <li><strong>Flexible Delimiters:</strong> Configurable comma, semicolon, tab, and custom CRLF row endings.</li>
           </ul>
         </div>
@@ -1695,7 +1695,7 @@
           <ul class="feat-highlights">
             <li><strong>Validated Decisions:</strong> Enforces <code>DecisionAcknowledged</code>, <code>DecisionConsented</code>, and <code>DecisionDeclined</code> via <code>ValidateDecision</code>.</li>
             <li><strong>Privacy-Safe IP Hashing:</strong> Stores salted SHA-256 digests via <code>HashIP</code> instead of raw IP addresses.</li>
-            <li><strong>Audience Analytics:</strong> Aggregates counts and <code>ResponseRatePct</code> through <code>Summarize</code>.</li>
+            <li><strong>Append-Only Ledger Folding:</strong> Folds purpose-scoped <code>LedgerEntry</code> transitions (<code>LedgerGranted</code>, <code>LedgerWithdrawn</code>, <code>LedgerRefused</code>) via <code>FoldLedger</code> and <code>IsPurposeAllowed</code> with <code>StaleNotice</code> detection.</li>
           </ul>
         </div>
         <div class="feat-action">
@@ -1720,7 +1720,7 @@
             <span style="color: #fbbf24;">import "github.com/abeta-dev/go-fintech-india"</span>
           </div>
           <p class="feat-desc">
-            Zero-dependency statutory Indian domain primitives (v0.7.1 · 21 domain files including EPF/ESIC, TDS 24Q, Tally Prime XML, and PII redaction): Verhoeff D5, GSTIN Mod-36, UPI VPAs, IFSC banking checks, and exact integer paise currency calculations.
+            Zero-dependency statutory Indian domain primitives (v0.9.0 · 23 domain files including Section 194R &amp; FY-aware TDS, EPF/ESIC, Form 24Q, Tally Prime XML, and PII redaction): Verhoeff D5, GSTIN Mod-36, UPI VPAs, IFSC banking checks, and exact integer paise currency calculations.
           </p>
           <ul class="feat-highlights">
             <li><strong>Verhoeff D5 Dihedral:</strong> Official UIDAI Aadhaar algorithm with checksum verification and privacy masking.</li>
@@ -2316,7 +2316,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>go-fintech-india</code></strong> <span class="badge-pill badge-cyan" style="font-size: 0.7rem; padding: 2px 6px;">Companion</span></td>
-            <td>Independent statutory foundation (v0.7.1 · 21 domain files: GSTIN, PAN, Aadhaar Verhoeff D5, IFSC, Money, GST/TDS, EPF/ESIC, Form 24Q, Tally XML)</td>
+            <td>Independent statutory foundation (v0.9.0 · 23 domain files: GSTIN, PAN, Aadhaar Verhoeff D5, IFSC, Money, GST/TDS, EPF/ESIC, Form 24Q, Tally XML)</td>
             <td>Zero external</td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
@@ -2367,10 +2367,10 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
         <div class="footer-col">
           <h4>Ecosystem &amp; Grounding</h4>
           <ul>
-            <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (46 Packages · v0.8.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (21 Domain Files · v0.7.1)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (50 Packages · v0.10.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (23 Domain Files · v0.9.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (9 Packages · v0.10.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.5.1)</a></li>
+            <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.6.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/FLOWS.md" target="_blank" rel="noopener noreferrer">Execution Flows</a></li>

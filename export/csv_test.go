@@ -138,8 +138,8 @@ func TestCSVStreamer_Close(t *testing.T) {
 }
 
 func TestCSVStreamer_FormulaInjectionGuard(t *testing.T) {
-	// CWE-1236: sanitize cell values starting with =, +, -, @, \t, \r by prefixing with '
-	// BUT preserve legitimate negative and positive numbers (e.g. -1234.50, +42.00).
+	// CWE-1236: sanitize cell values starting with =, +, -, @, \t, \r, \n, |, % by prefixing with '
+	// while preserving ONLY strict finite negative decimal numbers without leading control chars.
 	cases := []struct {
 		input    string
 		expected string
@@ -150,9 +150,12 @@ func TestCSVStreamer_FormulaInjectionGuard(t *testing.T) {
 		{"-2+3*cmd", "'-2+3*cmd"},
 		{"-12.50", "-12.50"},
 		{"-1234.50", "-1234.50"},
-		{"+42.00", "+42.00"},
 		{"-0.05", "-0.05"},
+		{"+42.00", "'+42.00"},
+		{"+919876543210", "'+919876543210"},
 		{"@SUM(A1:B2)", "'@SUM(A1:B2)"},
+		{"|calc", "'|calc"},
+		{"%cmd", "'%cmd"},
 		{"\tmalicious_tab", "'\tmalicious_tab"},
 		{"\rmalicious_cr", "'\rmalicious_cr"},
 		{" =cmd|' /C calc'!A0", "' =cmd|' /C calc'!A0"},
@@ -163,45 +166,83 @@ func TestCSVStreamer_FormulaInjectionGuard(t *testing.T) {
 		{"SAFE_VALUE", "SAFE_VALUE"},
 		{"", ""},
 
-		// Leading newline (\n) evasion tests
+		// Non-decimal ParseFloat bypasses must be escaped
+		{"+Inf", "'+Inf"},
+		{"-Inf", "'-Inf"},
+		{"+NaN", "'+NaN"},
+		{"-NaN", "'-NaN"},
+		{"+1_000", "'+1_000"},
+		{"-1_000", "'-1_000"},
+		{"+0x1p2", "'+0x1p2"},
+		{"-0x1p2", "'-0x1p2"},
+		{"-1e5", "'-1e5"},
+		{"-12.50\n=cmd", "'-12.50\n=cmd"},
+
+		// Leading ASCII control char (\x00-\x1f, \x7f) evasion tests
+		{"\x00=cmd|' /C calc'!A0", "'\x00=cmd|' /C calc'!A0"},
+		{"\x0b=1+1", "'\x0b=1+1"},
+		{"\x0c+1+1", "'\x0c+1+1"},
+		{"\x1f@SUM(A1)", "'\x1f@SUM(A1)"},
+		{"\x7f=cmd", "'\x7f=cmd"},
+		{"\x00|calc", "'\x00|calc"},
+		{"\x00%cmd", "'\x00%cmd"},
+		{"\x00-12.50", "'\x00-12.50"},
+		{"\x7f-12.50", "'\x7f-12.50"},
+
+		// Leading newline (\n) and CRLF (\r\n) tests
 		{"\n=cmd|' /C calc'!A0", "'\n=cmd|' /C calc'!A0"},
 		{"\n+1+1", "'\n+1+1"},
 		{"\n-1+2", "'\n-1+2"},
 		{"\n@SUM(A1:B2)", "'\n@SUM(A1:B2)"},
 		{"\n\tmalicious_tab", "'\n\tmalicious_tab"},
 		{"\n\rmalicious_cr", "'\n\rmalicious_cr"},
-		{"\n-12.50", "\n-12.50"},
-		{"\n+42.00", "\n+42.00"},
-		{"\n", "\n"},
-		{"\nSAFE_VALUE", "\nSAFE_VALUE"},
-
-		// Leading CRLF (\r\n) evasion tests
+		{"\n-12.50", "'\n-12.50"},
+		{"\n+42.00", "'\n+42.00"},
+		{"\n", "'\n"},
+		{"\nSAFE_VALUE", "'\nSAFE_VALUE"},
 		{"\r\n=cmd|' /C calc'!A0", "'\r\n=cmd|' /C calc'!A0"},
 		{"\r\n+1+1", "'\r\n+1+1"},
 		{"\r\n-1+2", "'\r\n-1+2"},
 		{"\r\n@SUM(A1:B2)", "'\r\n@SUM(A1:B2)"},
 		{"\r\n\tmalicious_tab", "'\r\n\tmalicious_tab"},
 		{"\r\n\rmalicious_cr", "'\r\n\rmalicious_cr"},
-		{"\r\n-12.50", "\r\n-12.50"},
-		{"\r\n+42.00", "\r\n+42.00"},
-		{"\r\n", "\r\n"},
-		{"\r\nSAFE_VALUE", "\r\nSAFE_VALUE"},
+		{"\r\n-12.50", "'\r\n-12.50"},
+		{"\r\n+42.00", "'\r\n+42.00"},
+		{"\r\n", "'\r\n"},
+		{"\r\nSAFE_VALUE", "'\r\nSAFE_VALUE"},
 
-		// Leading Non-Breaking Space (NBSP \u00a0) evasion tests
+		// Leading Unicode spaces, zero-width chars, and BOM evasion tests
 		{"\u00a0=cmd|' /C calc'!A0", "'\u00a0=cmd|' /C calc'!A0"},
 		{"\u00a0+1+1", "'\u00a0+1+1"},
 		{"\u00a0-1+2", "'\u00a0-1+2"},
 		{"\u00a0@SUM(A1:B2)", "'\u00a0@SUM(A1:B2)"},
 		{"\u00a0\tmalicious_tab", "'\u00a0\tmalicious_tab"},
 		{"\u00a0\rmalicious_cr", "'\u00a0\rmalicious_cr"},
-		{"\u00a0-12.50", "\u00a0-12.50"},
-		{"\u00a0+42.00", "\u00a0+42.00"},
+		{"\u00a0-12.50", "'\u00a0-12.50"},
+		{"\u00a0+42.00", "'\u00a0+42.00"},
 		{"\u00a0", "\u00a0"},
 		{"\u00a0SAFE_VALUE", "\u00a0SAFE_VALUE"},
+		{"\u200b=cmd", "'\u200b=cmd"},
+		{"\u200c+1+1", "'\u200c+1+1"},
+		{"\u200d-1+1", "'\u200d-1+1"},
+		{"\u2060@SUM(A1)", "'\u2060@SUM(A1)"},
+		{"\ufeff=cmd", "'\ufeff=cmd"},
+		{"\u3000=cmd", "'\u3000=cmd"},
+		{"\u3000|calc", "'\u3000|calc"},
+		{"\ufeff-12.50", "'\ufeff-12.50"},
 
-		// Mixed leading whitespace evasion tests
+		// Mixed leading whitespace/control evasion tests
 		{" \n\u00a0=cmd", "' \n\u00a0=cmd"},
-		{"\r\n \u00a0-1234.50", "\r\n \u00a0-1234.50"},
+		{"\r\n \u00a0-1234.50", "'\r\n \u00a0-1234.50"},
+		{"\x00\u200b\ufeff\u3000%cmd", "'\x00\u200b\ufeff\u3000%cmd"},
+
+		// Additional Unicode Format (Cf) evasion tests (soft hyphen, Mongolian vowel sep, BiDi, invisible math)
+		{"\u00ad=cmd", "'\u00ad=cmd"},
+		{"\u180e+1+1", "'\u180e+1+1"},
+		{"\u200e=1+1", "'\u200e=1+1"},
+		{"\u202e=cmd", "'\u202e=cmd"},
+		{"\u2063-1+1", "'\u2063-1+1"},
+		{"\u2066@SUM(A1)", "'\u2066@SUM(A1)"},
 	}
 
 	for _, tc := range cases {
@@ -346,5 +387,62 @@ func TestCSVStreamer_FlushAndWriteRows_Errors(t *testing.T) {
 	}
 	if err := rowErrStreamer.WriteRow(InvoiceRecord{ID: strings.Repeat("X", 5000)}); err == nil {
 		t.Fatalf("expected error from WriteRow when buffer overflows onto failing writer")
+	}
+}
+
+func TestSanitizeCSVRow_And_RenderCSVBytes(t *testing.T) {
+	if got := export.SanitizeCSVRow(nil); got != nil {
+		t.Fatalf("expected nil for nil slice, got %v", got)
+	}
+
+	raw := []string{"=SUM(A1)", "+Inf", "-12.50", "|calc", "safe"}
+	sanitized := export.SanitizeCSVRow(raw)
+	expected := []string{"'=SUM(A1)", "'+Inf", "-12.50", "'|calc", "safe"}
+	if len(sanitized) != len(expected) {
+		t.Fatalf("expected len %d, got %d", len(expected), len(sanitized))
+	}
+	for i := range expected {
+		if sanitized[i] != expected[i] {
+			t.Errorf("SanitizeCSVRow[%d] = %q, want %q", i, sanitized[i], expected[i])
+		}
+	}
+	// Verify original input slice was not mutated
+	if raw[0] != "=SUM(A1)" {
+		t.Fatalf("SanitizeCSVRow mutated caller input slice")
+	}
+
+	cols := []export.Column[InvoiceRecord]{
+		{Header: "ID", Extractor: func(r InvoiceRecord) string { return r.ID }},
+		{Header: "Customer", Extractor: func(r InvoiceRecord) string { return r.Customer }},
+	}
+	items := []InvoiceRecord{
+		{ID: "INV-1", Customer: "=evil()"},
+		{ID: "INV-2", Customer: "Acme"},
+	}
+
+	data, err := export.RenderCSVBytes(cols, items, export.WithBOM(false), export.WithCRLF(false))
+	if err != nil {
+		t.Fatalf("RenderCSVBytes failed: %v", err)
+	}
+	wantCSV := "ID,Customer\nINV-1,'=evil()\nINV-2,Acme\n"
+	if string(data) != wantCSV {
+		t.Fatalf("RenderCSVBytes = %q, want %q", string(data), wantCSV)
+	}
+
+	if _, err := export.RenderCSVBytes(cols, items, export.WithDelimiter('\n')); err == nil {
+		t.Fatalf("expected error from RenderCSVBytes with invalid delimiter")
+	}
+
+	// Nil option and nil extractor must not panic
+	nilCols := []export.Column[InvoiceRecord]{
+		{Header: "ID", Extractor: func(r InvoiceRecord) string { return r.ID }},
+		{Header: "Empty", Extractor: nil},
+	}
+	out, err := export.RenderCSVBytes(nilCols, []InvoiceRecord{{ID: "INV-3"}}, nil, export.WithBOM(false), export.WithCRLF(false))
+	if err != nil {
+		t.Fatalf("RenderCSVBytes with nil option/extractor failed: %v", err)
+	}
+	if string(out) != "ID,Empty\nINV-3,\n" {
+		t.Fatalf("unexpected CSV with nil extractor: %q", string(out))
 	}
 }
