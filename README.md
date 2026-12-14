@@ -119,7 +119,7 @@ go relay.Start(ctx)
 Pluggable HTML-to-PDF compilation supporting **modern headless Chromium (`NewChromiumRenderer`)**, **zero-dependency pure-Go PDF 1.4 (`NewPureGoRenderer`)**, and legacy `wkhtmltopdf` (`NewWkhtmlRenderer`, deprecated since `v0.8.0`, remove in `>= v0.10.0`) with responsive page options and embedded production templates:
 - **Modern Backends**:
   - `NewChromiumRenderer`: Drives headless Chrome/Chromium (`--headless=new --print-to-pdf=...`) with ephemeral loopback HTTP serving when `EnableLocalFileAccess` is `false` (blocking `file://` SSRF), CSS `@page` margin/orientation injection, and bounded concurrency.
-  - `NewPureGoRenderer`: Zero external binaries, zero CGO, pure-Go PDF 1.4 compiler for headings, paragraphs, tables, lists, and multi-page pagination in scratch containers or desktop `.dmg` binaries.
+  - `NewPureGoRenderer`: Zero external binaries, zero CGO, pure-Go PDF 1.4 compiler for HTML blocks or plain-text lines (`RenderLines`), linear `O(N)` tag-boundary HTML stripping, currency/punctuation transliteration (`₹` → `INR `, `€` → `EUR `, `£` → `GBP `), optional `"Page N of M"` footers (`WithPureGoPageNumbers`), input/page DoS bounds (`ErrPureGoLimitExceeded`), and multi-page pagination in scratch containers or desktop `.dmg` binaries.
 - **Options**: Margins (mm), PageSize (`A4`, `Letter`, `Legal`), Orientation (`Portrait`, `Landscape`), DPI, and Title metadata.
 - **Embedded Templates**:
   - `pdf.GSTInvoiceTemplate`: Indian GST-compliant B2B Tax Invoice with Supplier/Buyer GSTINs, HSN/SAC codes, CGST/SGST/IGST breakdown, Bank NEFT/RTGS details, and Authorized Signatory block.
@@ -148,13 +148,13 @@ pureGoBuf, err := pdf.GenerateFromTemplate(pdf.ReceiptTemplate, receiptData,
 
 ### 3. `notifications` - Multi-Channel Notification Dispatcher
 Central broker powered by bounded workerpools (adhering to the [`go-libs/workerpool`](https://github.com/abeta-dev/go-libs/tree/main/workerpool) concurrency architecture) supporting sync and async delivery:
-- **SMTP Email** (`NewEmailSender`), **Brevo Transactional Email** (`NewBrevoSender`), & **Resend HTTP Email** (`NewResendSender`): RFC 2822 / MIME multipart messaging (text/plain, text/html, attachments, and auth), Brevo v3 REST API, and pure-stdlib Resend POST `/emails` API with `Idempotency-Key`, `reply_to`, HTML body, and API-key-redacted bounded error snippets.
-- **Recipient-Timezone Quiet-Hours Deferrer** (`NewQuietHours`, `QuietHours.IsQuiet`, `QuietHours.NextAllowedTime`): Defers non-urgent notifications across daytime or overnight wrap-around windows in the recipient's IANA timezone with clean fallback to `DefaultTimezone` and `time.UTC`.
-- **WhatsApp** (`NewWhatsAppSender`): Meta WhatsApp Cloud API v20+ with Bearer authorization, structured payload dispatch, and simulated testing mode.
-- **SMS** (`NewSMSSender`): Indian DLT-compliant transactional SMS gateway with Principal Entity ID (`pe_id`), DLT Template ID (`template_id` via `SMSConfig.TemplateID` or `Message.Metadata["template_id"]`), and approved sender headers.
+- **SMTP Email** (`NewEmailSender`), **Brevo Transactional Email** (`NewBrevoSender`), & **Resend HTTP Email** (`NewResendSender`): RFC 2822 / MIME multipart messaging (text/plain, text/html, attachments, and authentication), Brevo v3 REST API with `html.EscapeString` XSS defense and 1 MiB response caps, and pure-stdlib Resend POST `/emails` API with `Idempotency-Key`, `reply_to`, HTML body, and API-key-redacted bounded error snippets.
+- **Recipient-Timezone Quiet-Hours Deferrer** (`NewQuietHours`, `QuietHours.IsQuiet`, `QuietHours.NextAllowedTime`): Defers non-urgent notifications across daytime, overnight wrap-around, and DST transitions in the recipient's IANA timezone with clean fallback to `DefaultTimezone` and `time.UTC`.
+- **WhatsApp** (`NewWhatsAppSender`): Meta WhatsApp Cloud API v20+ with Bearer authorization, text and template dispatch (`template_name`, `template_lang`, `template_params_json`), 1 MiB response caps, and simulated testing mode.
+- **SMS** (`NewSMSSender`): Indian DLT-compliant transactional SMS gateway with Principal Entity ID (`pe_id`), DLT Template ID (`template_id` via `SMSConfig.TemplateID` or `Message.Metadata["template_id"]`), 1 MiB response caps, and approved sender headers.
 - **Slack** (`NewSlackSender`): Structured Slack Webhook adapter with priority color bars (Red for Critical, Orange for High, Blue for Normal, Green for Low) and metadata fields.
 - **Webhook** (`NewWebhookSender`, `VerifyWebhook`, `WebhookVerifier`): HTTP POST webhook with `X-Signature-SHA256` HMAC tamper-proofing, replay prevention via timestamp binding, and constant-time signature verification.
-- **24-Hour Service-Window Cascade Router** (`EvaluateCascade`, `ServiceWindow`, `CascadePolicy`, `CascadeDecision`): Selects zero-cost session/in-app/email delivery or urgent paid fallbacks (`ChannelWhatsAppSession`, `ChannelWhatsAppTemplate`, `ChannelDLTSMS`).
+- **Fallback Chain & 24-Hour Cascade Router** (`SendWithFallback`, `EvaluateCascade`, `ServiceWindow`, `CascadePolicy`, `CascadeDecision`): Priority fallback delivery across channels and cost-optimal routing across zero-cost session/in-app/email or urgent paid channels (`ChannelWhatsAppSession`, `ChannelWhatsAppTemplate`, `ChannelDLTSMS`).
 
 ```go
 import "github.com/abeta-dev/go-app-kit/notifications"
@@ -200,7 +200,8 @@ High-throughput, low-memory CSV streaming:
 - Stream directly to `io.Writer` or `http.ResponseWriter` without buffering complete datasets in memory.
 - Prepend UTF-8 BOM (`\xEF\xBB\xBF`) for seamless Microsoft Excel rendering.
 - Configurable delimiters (`,`, `;`, `\t`), CRLF endings, and row batch flushing.
-- **`StreamHTTP[T any]`**: Helper function to stream CSV directly to HTTP response writers (including Gin `c.Writer`), writing headers (`Content-Type`, sanitized `Content-Disposition`, `X-Content-Type-Options: nosniff`, `Cache-Control`) automatically with BOM and CRLF.
+- **`SanitizeCSVCell` / `SanitizeCSVRow` / `RenderCSVBytes[T any]`**: Hardened CWE-1236 formula-injection protection stripping leading ASCII/Unicode control chars, Unicode spaces, and all Unicode format (`unicode.Cf`) chars (zero-width, soft hyphen, BiDi marks, BOM) before checking formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`, `|`, `%`), rejecting non-decimal `ParseFloat` literals (`+Inf`, `-Inf`, `+NaN`, `+1_000`, `+0x1p2`), plus row-level sanitization and in-memory CSV byte rendering.
+- **`StreamHTTP[T any]`**: Helper function to stream CSV directly to HTTP response writers (including Gin `c.Writer`), writing headers (`Content-Type`, sanitized `Content-Disposition` stripping `;`, quotes, path separators, whitespace-padded traversal basenames, ASCII/C1 control chars, and Unicode format/BiDi overrides, `X-Content-Type-Options: nosniff`, `Cache-Control`) automatically with BOM and CRLF.
 - **`StreamHTTPCompressed[T any]` & `NegotiateEncoding`**: RFC 9110 `Accept-Encoding` content negotiation (`br` and `gzip` with `q=` weights, preferring Brotli on ties) using `sync.Pool`-recycled Brotli and Gzip streaming writers and automatic `Vary: Accept-Encoding` headers.
 
 ```go
@@ -301,9 +302,10 @@ report := expirywatch.Evaluate(items, time.Now().UTC(), 30*24*time.Hour)
 ---
 
 ### 9. `consent` - Broadcast Acknowledgement & Digital Consent Ledger
-Privacy-preserving acknowledgement and consent receipt primitives with salted IP hashing and audience response summaries:
+Privacy-preserving acknowledgement receipts, salted IP hashing, audience response summaries, and append-only purpose-scoped consent ledger folding:
 - **Decisions (`Decision`)**: `DecisionAcknowledged`, `DecisionConsented`, `DecisionDeclined`, validated via `ValidateDecision`.
 - **Receipts & Summaries (`NewReceipt`, `HashIP`, `Summarize`)**: Captures `Receipt` records with salted SHA-256 `IPHash` digests and aggregates `AcknowledgedCount`, `ConsentedCount`, `DeclinedCount`, and `ResponseRatePct`.
+- **Append-Only Ledger Folding (`FoldLedger`, `IsPurposeAllowed`)**: Folds `LedgerEntry` transitions (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`) against `PurposePolicy` definitions into `EffectivePurpose` authorization states with notice-version staleness detection (`StaleNotice`).
 
 ```go
 import "github.com/abeta-dev/go-app-kit/consent"
@@ -420,10 +422,10 @@ Machine-readable LLM context index: [`llms.txt`](llms.txt) (published at [`https
 
 | Repository | Architectural Role | Documentation Portal | Go Reference (`pkg.go.dev`) |
 | :--- | :--- | :--- | :--- |
-| **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.8.0`) | Low-level microservice systems engineering (46 foundational packages: `workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `etag`, `sse`, `loopbackguard`, `tenantguard`, `piimask`, `ginmw`, `httpmw`, `httpclient`, `db`, `sqlite`, `rbac`, `jwks`, `telemetry`, `logger`) | [`abeta-dev.github.io/go-libs`](https://abeta-dev.github.io/go-libs/) | [`pkg.go.dev/github.com/abeta-dev/go-libs`](https://pkg.go.dev/github.com/abeta-dev/go-libs) |
-| **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.7.1`) | Zero-dependency Indian FinTech & statutory compliance engine (21 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff $D_5$, IFSC, VPA/UPI, `Money` paise math, GST/TDS, EPF/ESIC, Form 24Q, Tally Prime XML, PII redaction, FY & AP/AR aging) | [`abeta-dev.github.io/go-fintech-india`](https://abeta-dev.github.io/go-fintech-india/) | [`pkg.go.dev/github.com/abeta-dev/go-fintech-india`](https://pkg.go.dev/github.com/abeta-dev/go-fintech-india) |
-| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.10.0`) | Enterprise application infrastructure (9 core packages: PostgreSQL transactional `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Resend/Brevo/24h cascade/quiet hours, compliance `audit`, streaming CSV `export`, local atomic/dual-scope/presigned `storage`, OS flock/distributed `scheduler`, `expirywatch`, and `consent` ledger) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
-| **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.5.1`) | Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices | [`abeta-dev.github.io/cloud-native-observability`](https://abeta-dev.github.io/cloud-native-observability/) | [`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability) |
+| **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.9.0`) | Low-level microservice systems engineering (46 foundational packages: `workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `etag`, `sse`, `loopbackguard`, `tenantguard`, `piimask`, `ginmw`, `httpmw`, `httpclient`, `db`, `sqlite`, `rbac`, `jwks`, `telemetry`, `logger`) | [`abeta-dev.github.io/go-libs`](https://abeta-dev.github.io/go-libs/) | [`pkg.go.dev/github.com/abeta-dev/go-libs`](https://pkg.go.dev/github.com/abeta-dev/go-libs) |
+| **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.8.0`) | Zero-dependency Indian FinTech & statutory compliance engine (21 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff $D_5$, IFSC, VPA/UPI, `Money` paise math, GST/TDS, EPF/ESIC, Form 24Q, Tally Prime XML, PII redaction, FY & AP/AR aging) | [`abeta-dev.github.io/go-fintech-india`](https://abeta-dev.github.io/go-fintech-india/) | [`pkg.go.dev/github.com/abeta-dev/go-fintech-india`](https://pkg.go.dev/github.com/abeta-dev/go-fintech-india) |
+| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.10.0`) | Enterprise application infrastructure (9 core packages: PostgreSQL transactional `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Resend/Brevo/24h cascade/quiet hours/fallback chain, compliance `audit`, streaming CSV `export`, local atomic/dual-scope/presigned `storage`, OS flock/distributed `scheduler`, `expirywatch`, and `consent` ledger) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
+| **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.5.2`) | Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices | [`abeta-dev.github.io/cloud-native-observability`](https://abeta-dev.github.io/cloud-native-observability/) | [`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability) |
 
 ---
 

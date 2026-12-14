@@ -10,7 +10,7 @@ Use this skill when generating PDF documents, GST tax invoices, or payment recei
 ## 1. Architecture & Renderer Abstraction
 
 - **Modern Headless Chromium (`NewChromiumRenderer`)**: Uses Chrome/Chromium `--headless=new --print-to-pdf=...` with CSS `@page` injection, bounded concurrency (`WithChromiumMaxConcurrency`), container support (`WithChromiumNoSandbox(true)`), and ephemeral loopback HTTP serving when `EnableLocalFileAccess` is `false` so local `file://` SSRF is structurally blocked.
-- **Zero-Dependency Pure-Go PDF 1.4 (`NewPureGoRenderer`)**: Compiles structured HTML (headings, paragraphs, tables, lists, line breaks) into standards-compliant multi-page `%PDF-1.4` documents with zero host browser binaries and zero CGO.
+- **Zero-Dependency Pure-Go PDF 1.4 (`NewPureGoRenderer`)**: Compiles structured HTML (`Render`) or plain-text lines (`RenderLines`) into standards-compliant multi-page `%PDF-1.4` documents with linear `O(N)` tag-boundary HTML stripping (preserving `<header>`), currency/punctuation transliteration (`₹` → `INR `, `€` → `EUR `, `£` → `GBP `, em/en dashes, curly quotes), optional `"Page N of M"` footers (`WithPureGoPageNumbers(true)`), finite typography & 10 MiB / 1000-page DoS safety bounds (`ErrPureGoLimitExceeded`), zero host browser binaries, and zero CGO.
 - **Legacy `WkhtmlRenderer` (`NewWkhtmlRenderer`)**: Deprecated since `v0.8.0` (remove in `>= v0.10.0`) under the strict `N + 2` deprecation contract.
 - **Test / CI Rendering**: Use `pdf.NewPureGoRenderer()` or `pdf.WithChromiumCommandRunner(...)` / `pdf.WithRenderer(stub)` for deterministic tests without host browser binaries.
 

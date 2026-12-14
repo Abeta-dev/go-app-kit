@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"os"
@@ -39,13 +40,18 @@ func NewBrevoSender(cfg BrevoConfig) (Sender, error) {
 	if cfg.APIKey == "" {
 		cfg.APIKey = os.Getenv("BREVO_API_KEY")
 	}
+	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
 	if cfg.APIKey == "" {
 		return nil, ErrBrevoAPIKeyMissing
+	}
+	if hasASCIIControl(cfg.APIKey) {
+		return nil, errors.New("notifications: brevo api key contains invalid characters")
 	}
 
 	if cfg.SenderEmail == "" {
 		cfg.SenderEmail = os.Getenv("BREVO_SENDER_EMAIL")
 	}
+	cfg.SenderEmail = strings.TrimSpace(sanitizeControlChars(cfg.SenderEmail))
 	if cfg.SenderEmail == "" {
 		return nil, ErrBrevoSenderMissing
 	}
@@ -53,6 +59,7 @@ func NewBrevoSender(cfg BrevoConfig) (Sender, error) {
 	if cfg.SenderName == "" {
 		cfg.SenderName = os.Getenv("BREVO_SENDER_NAME")
 	}
+	cfg.SenderName = strings.TrimSpace(sanitizeControlChars(cfg.SenderName))
 	if cfg.SenderName == "" {
 		cfg.SenderName = "Notifications"
 	}
@@ -60,12 +67,10 @@ func NewBrevoSender(cfg BrevoConfig) (Sender, error) {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = "https://api.brevo.com/v3"
 	}
-	cfg.BaseURL = strings.TrimRight(cfg.BaseURL, "/")
+	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{
-			Timeout: 15 * time.Second,
-		}
+		cfg.HTTPClient = newNoRedirectHTTPClient(15 * time.Second)
 	}
 
 	return &brevoSender{cfg: cfg}, nil
@@ -106,7 +111,7 @@ func buildBrevoPayload(msg Message, senderName, senderEmail string) (brevoSendEm
 
 	toRecipients := make([]brevoEmailRecipient, 0, len(msg.Recipients))
 	for _, r := range msg.Recipients {
-		clean := strings.TrimSpace(r)
+		clean := strings.TrimSpace(sanitizeControlChars(r))
 		if clean != "" {
 			toRecipients = append(toRecipients, brevoEmailRecipient{Email: clean})
 		}
@@ -118,7 +123,8 @@ func buildBrevoPayload(msg Message, senderName, senderEmail string) (brevoSendEm
 	htmlContent := msg.HTMLBody
 	textContent := msg.Body
 	if htmlContent == "" && textContent != "" {
-		htmlContent = fmt.Sprintf("<div>%s</div>", strings.ReplaceAll(textContent, "\n", "<br/>"))
+		normalized := strings.ReplaceAll(strings.ReplaceAll(textContent, "\r\n", "\n"), "\r", "\n")
+		htmlContent = fmt.Sprintf("<div>%s</div>", strings.ReplaceAll(html.EscapeString(normalized), "\n", "<br/>"))
 	}
 	if textContent == "" && htmlContent != "" {
 		textContent = htmlContent
@@ -130,7 +136,7 @@ func buildBrevoPayload(msg Message, senderName, senderEmail string) (brevoSendEm
 			Email: senderEmail,
 		},
 		To:          toRecipients,
-		Subject:     msg.Title,
+		Subject:     strings.TrimSpace(sanitizeControlChars(msg.Title)),
 		HTMLContent: htmlContent,
 		TextContent: textContent,
 	}
@@ -139,7 +145,7 @@ func buildBrevoPayload(msg Message, senderName, senderEmail string) (brevoSendEm
 		reqPayload.Attachment = make([]brevoAttachment, 0, len(msg.Attachments))
 		for _, att := range msg.Attachments {
 			reqPayload.Attachment = append(reqPayload.Attachment, brevoAttachment{
-				Name:    att.Filename,
+				Name:    strings.TrimSpace(sanitizeControlChars(att.Filename)),
 				Content: base64.StdEncoding.EncodeToString(att.Data),
 			})
 		}
@@ -163,7 +169,7 @@ func (s *brevoSender) Send(ctx context.Context, msg Message) error {
 	data, _ := json.Marshal(reqPayload)
 
 	endpoint := fmt.Sprintf("%s/smtp/email", s.cfg.BaseURL)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
+	httpReq, err := newValidatedPostRequest(ctx, endpoint, false, bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("failed to create http request: %w", err)
 	}
@@ -181,9 +187,9 @@ func (s *brevoSender) Send(ctx context.Context, msg Message) error {
 	}()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("brevo api error (status %d): %s", resp.StatusCode, string(bodyBytes))
+		return fmt.Errorf("brevo api error (status %d): %s", resp.StatusCode, readBoundedErrorBody(resp.Body, s.cfg.APIKey))
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorResponseBytes))
 
 	return nil
 }

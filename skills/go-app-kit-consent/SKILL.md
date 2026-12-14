@@ -29,4 +29,5 @@ summary := consent.Summarize([]consent.Receipt{receipt}, 100)
 - **Decisions**: `DecisionAcknowledged`, `DecisionConsented`, `DecisionDeclined`, validated via `ValidateDecision`.
 - **Options**: `WithID`, `WithRemarks`, `WithIPHash`, `WithRecordedAt`.
 - **Summaries**: `Summarize(receipts, totalAudience)` computes `AcknowledgedCount`, `ConsentedCount`, `DeclinedCount`, and `ResponseRatePct`.
+- **Append-Only Ledger Folding**: `FoldLedger(policies, entries, currentNoticeVersion)` and `IsPurposeAllowed(policy, entries)` fold `LedgerEntry` transitions (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`) against `PurposePolicy` definitions into `EffectivePurpose` authorization states with fail-closed empty-policy handling and `StaleNotice` detection.
 - **Isolation Invariant**: Pure standard-library leaf package (zero sibling imports, zero `pgx`, zero `gin`, zero `go-fintech-india`, `100.0%` coverage).

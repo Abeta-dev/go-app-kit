@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"math"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -187,5 +190,203 @@ func TestPureGoRenderer_PaginationDimensionsAndTemplates(t *testing.T) {
 	}
 	if !bytes.HasPrefix(pdfBuf.Bytes(), []byte("%PDF-1.4\n")) || !strings.Contains(pdfBuf.String(), "INV-2026-042") {
 		t.Fatalf("expected valid invoice PDF output")
+	}
+}
+
+func TestPureGoRenderer_RenderLines_CurrencyTransliteration_And_PageNumbers(t *testing.T) {
+	t.Parallel()
+
+	r := NewPureGoRenderer(
+		WithPureGoFontSize(12),
+		WithPureGoLineHeight(1.5),
+		WithPureGoPageNumbers(true),
+	)
+
+	// 1. Canceled context in RenderLines
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := r.RenderLines([]string{"hello"}, Options{Context: canceledCtx}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from RenderLines, got %v", err)
+	}
+
+	// 2. Currency transliteration (₹, €, £), dashes, curly quotes, blank lines, and zero-margin page numbers
+	lines := []string{
+		"Summary — Q1 – Q4 “Statement” ‘Verified’",
+		"Amounts: ₹1,250.00 | €450.50 | £320.00",
+		"",
+		"   ",
+	}
+	for i := 0; i < 60; i++ {
+		lines = append(lines, "Multi-page ledger detail line ensuring deterministic wrapping and footer numbering across generated pages.")
+	}
+
+	pdfBytes, err := r.RenderLines(lines, Options{Title: "Financial Statement"})
+	if err != nil {
+		t.Fatalf("RenderLines failed: %v", err)
+	}
+	pdfStr := string(pdfBytes)
+	for _, want := range []string{
+		"%PDF-1.4\n",
+		"Summary - Q1 - Q4 \"Statement\" 'Verified'",
+		"Amounts: INR 1,250.00 | EUR 450.50 | GBP 320.00",
+		"(Page 1 of ",
+		"(Page 2 of ",
+		"%%EOF\n",
+	} {
+		if !strings.Contains(pdfStr, want) {
+			t.Fatalf("expected RenderLines PDF output to contain %q", want)
+		}
+	}
+
+	// 3. Single-page empty RenderLines with page numbers disabled
+	rNoFooter := NewPureGoRenderer(WithPureGoPageNumbers(false))
+	emptyBytes, err := rNoFooter.RenderLines(nil, DefaultOptions())
+	if err != nil {
+		t.Fatalf("RenderLines(nil) failed: %v", err)
+	}
+	if strings.Contains(string(emptyBytes), "Page 1 of") {
+		t.Fatalf("expected no page footer when page numbers disabled")
+	}
+}
+
+func assertValidPDF14XrefAndStreams(t *testing.T, pdfBytes []byte) {
+	t.Helper()
+	if !bytes.HasPrefix(pdfBytes, []byte("%PDF-1.4\n")) {
+		t.Fatal("missing %PDF-1.4 header")
+	}
+	startXrefIdx := bytes.LastIndex(pdfBytes, []byte("startxref\n"))
+	if startXrefIdx < 0 {
+		t.Fatal("missing startxref")
+	}
+	rest := string(pdfBytes[startXrefIdx+len("startxref\n"):])
+	offsetLine, _, ok := strings.Cut(rest, "\n")
+	if !ok {
+		t.Fatal("malformed startxref section")
+	}
+	xrefOffset, err := strconv.Atoi(strings.TrimSpace(offsetLine))
+	if err != nil || xrefOffset <= 0 || xrefOffset >= len(pdfBytes) {
+		t.Fatalf("invalid xref offset %q: %v", offsetLine, err)
+	}
+	xrefSection := string(pdfBytes[xrefOffset:])
+	if !strings.HasPrefix(xrefSection, "xref\n") {
+		t.Fatalf("startxref offset %d does not point to xref table", xrefOffset)
+	}
+	lines := strings.Split(xrefSection, "\n")
+	headerParts := strings.Fields(lines[1])
+	if len(headerParts) != 2 {
+		t.Fatalf("unexpected xref header: %q", lines[1])
+	}
+	totalObjs, err := strconv.Atoi(headerParts[1])
+	if err != nil || totalObjs < 6 {
+		t.Fatalf("unexpected object count %q", headerParts[1])
+	}
+	for id := 1; id < totalObjs; id++ {
+		entry := lines[2+id]
+		objOff, err := strconv.Atoi(strings.Fields(entry)[0])
+		if err != nil || objOff <= 0 || objOff >= len(pdfBytes) {
+			t.Fatalf("invalid offset for obj %d: %q", id, entry)
+		}
+		wantPrefix := fmt.Sprintf("%d 0 obj\n", id)
+		if !bytes.HasPrefix(pdfBytes[objOff:], []byte(wantPrefix)) {
+			t.Fatalf("obj %d offset %d does not start with %q", id, objOff, wantPrefix)
+		}
+	}
+
+	// Verify every stream's declared /Length matches exact byte count between stream\n and endstream
+	pos := 0
+	for {
+		lenIdx := bytes.Index(pdfBytes[pos:], []byte("<< /Length "))
+		if lenIdx < 0 {
+			break
+		}
+		absIdx := pos + lenIdx + len("<< /Length ")
+		closeIdx := bytes.Index(pdfBytes[absIdx:], []byte(" >>\nstream\n"))
+		if closeIdx < 0 {
+			t.Fatal("malformed stream header")
+		}
+		declaredLen, err := strconv.Atoi(string(pdfBytes[absIdx : absIdx+closeIdx]))
+		if err != nil {
+			t.Fatalf("invalid /Length: %v", err)
+		}
+		streamStart := absIdx + closeIdx + len(" >>\nstream\n")
+		endRel := bytes.Index(pdfBytes[streamStart:], []byte("endstream"))
+		if endRel != declaredLen {
+			t.Fatalf("stream byte length mismatch: declared %d, actual %d", declaredLen, endRel)
+		}
+		pos = streamStart + endRel + len("endstream")
+	}
+}
+
+func TestPureGoRenderer_AdversarialSecurityXrefAndLimits(t *testing.T) {
+	t.Parallel()
+
+	// 1. <header> must NOT be truncated by <head> stripper; nested </header> inside <head> & unclosed </style handled cleanly
+	r := NewPureGoRenderer(
+		WithPureGoFontSize(math.NaN()),
+		WithPureGoFontSize(math.Inf(1)),
+		WithPureGoFontSize(500),
+		WithPureGoLineHeight(math.NaN()),
+		WithPureGoLineHeight(math.Inf(1)),
+		WithPureGoLineHeight(50),
+		WithPureGoPageNumbers(true),
+	)
+	if r.fontSize != defaultPureGoFontSize || r.lineHeight != defaultPureGoLineHeight {
+		t.Fatalf("invalid typography options mutated defaults: fontSize=%v lineHeight=%v", r.fontSize, r.lineHeight)
+	}
+
+	htmlDoc := `<head><header>ignored inside head</header><title>Hidden</title></head>` +
+		`<body><header><h1>Visible Header (FY 26\27)</h1></header>` +
+		`<p>Total: ₹1,000 €200 £300 नमस्ते</p>` +
+		strings.Repeat(`<!-- c --><style>a{}</style>`, 200) +
+		`<p>Final Line</p></body>`
+	pdfBytes, err := r.Render(htmlDoc, Options{
+		Title:        "Report (A\\B) ₹100",
+		MarginLeft:   0,
+		MarginRight:  0,
+		MarginTop:    0,
+		MarginBottom: 0,
+	})
+	if err != nil {
+		t.Fatalf("Render with <header> and zero margins failed: %v", err)
+	}
+	pdfStr := string(pdfBytes)
+	if !strings.Contains(pdfStr, `Visible Header \(FY 26\\27\)`) || !strings.Contains(pdfStr, "Final Line") {
+		t.Fatalf("expected <header> and trailing body content to survive stripping: %s", pdfStr)
+	}
+	if strings.Contains(pdfStr, "ignored inside head") || strings.Contains(pdfStr, "NaN") || strings.Contains(pdfStr, "+Inf") || strings.Contains(pdfStr, "-Inf") {
+		t.Fatalf("unexpected head leak or non-finite coordinate in PDF")
+	}
+	assertValidPDF14XrefAndStreams(t, pdfBytes)
+
+	// Unterminated closing tag without '>'
+	if _, err := r.Render("<p>Keep</p><style>x</style", DefaultOptions()); err != nil {
+		t.Fatalf("unterminated closing style tag failed: %v", err)
+	}
+
+	// 2. DoS safety limits (input size & max pages) on both Render and RenderLines
+	smallLimit := NewPureGoRenderer()
+	smallLimit.maxInputBytes = 32
+	smallLimit.maxPages = 1
+
+	if _, err := smallLimit.Render(strings.Repeat("a", 33), DefaultOptions()); !errors.Is(err, ErrPureGoLimitExceeded) {
+		t.Fatalf("expected ErrPureGoLimitExceeded for oversized HTML, got %v", err)
+	}
+	if _, err := smallLimit.RenderLines([]string{strings.Repeat("a", 33)}, DefaultOptions()); !errors.Is(err, ErrPureGoLimitExceeded) {
+		t.Fatalf("expected ErrPureGoLimitExceeded for oversized lines, got %v", err)
+	}
+
+	pageLimited := NewPureGoRenderer(WithPureGoFontSize(14), WithPureGoLineHeight(1.6))
+	pageLimited.maxPages = 1
+	manyLines := make([]string, 60)
+	var manyHTML strings.Builder
+	for i := range manyLines {
+		manyLines[i] = "Line content to force multi-page overflow quickly."
+		manyHTML.WriteString("<p>Paragraph content to force multi-page overflow quickly.</p>")
+	}
+	if _, err := pageLimited.Render(manyHTML.String(), DefaultOptions()); !errors.Is(err, ErrPureGoLimitExceeded) {
+		t.Fatalf("expected ErrPureGoLimitExceeded for HTML page overflow, got %v", err)
+	}
+	if _, err := pageLimited.RenderLines(manyLines, DefaultOptions()); !errors.Is(err, ErrPureGoLimitExceeded) {
+		t.Fatalf("expected ErrPureGoLimitExceeded for RenderLines page overflow, got %v", err)
 	}
 }

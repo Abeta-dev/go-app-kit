@@ -3,52 +3,73 @@ package pdf
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"math"
 	"strings"
 )
 
+// ErrPureGoLimitExceeded is returned by PureGoRenderer when the input size or
+// generated page count exceeds safety bounds.
+var ErrPureGoLimitExceeded = errors.New("pdf: pure-go document exceeds safety limits")
+
 const (
-	defaultPureGoFontSize   = 10.5
-	defaultPureGoLineHeight = 1.4
-	mmToPoints              = 72.0 / 25.4
+	defaultPureGoFontSize      = 10.5
+	defaultPureGoLineHeight    = 1.4
+	maxPureGoFontSize          = 144.0
+	maxPureGoLineHeight        = 10.0
+	defaultPureGoMaxInputBytes = 10 << 20
+	defaultPureGoMaxPages      = 1000
+	mmToPoints                 = 72.0 / 25.4
 )
 
 // PureGoOption configures a PureGoRenderer instance.
 type PureGoOption func(*PureGoRenderer)
 
-// WithPureGoFontSize sets the base body font size in points (default: 10.5).
+// WithPureGoFontSize sets the base body font size in points (default: 10.5, range: (0, 144]).
 func WithPureGoFontSize(pt float64) PureGoOption {
 	return func(r *PureGoRenderer) {
-		if pt > 0 {
+		if !math.IsNaN(pt) && !math.IsInf(pt, 0) && pt > 0 && pt <= maxPureGoFontSize {
 			r.fontSize = pt
 		}
 	}
 }
 
-// WithPureGoLineHeight sets the line-height multiplier relative to font size (default: 1.4).
+// WithPureGoLineHeight sets the line-height multiplier relative to font size (default: 1.4, range: [1.0, 10.0]).
 func WithPureGoLineHeight(mult float64) PureGoOption {
 	return func(r *PureGoRenderer) {
-		if mult >= 1.0 {
+		if !math.IsNaN(mult) && !math.IsInf(mult, 0) && mult >= 1.0 && mult <= maxPureGoLineHeight {
 			r.lineHeight = mult
 		}
 	}
 }
 
+// WithPureGoPageNumbers enables or disables "Page N of M" page footers on every rendered page.
+func WithPureGoPageNumbers(enabled bool) PureGoOption {
+	return func(r *PureGoRenderer) {
+		r.pageNumbers = enabled
+	}
+}
+
 // PureGoRenderer is a zero-dependency, pure-Go PDF 1.4 Renderer that compiles structured HTML
-// text (headings, paragraphs, tables, lists, line breaks) into valid multi-page PDF bytes
-// without requiring wkhtmltopdf, Chromium, CGO, or any external host binary.
+// text (headings, paragraphs, tables, lists, line breaks) or plain-text lines into valid multi-page
+// PDF bytes without requiring wkhtmltopdf, Chromium, CGO, or any external host binary.
 type PureGoRenderer struct {
-	fontSize   float64
-	lineHeight float64
+	fontSize      float64
+	lineHeight    float64
+	pageNumbers   bool
+	maxInputBytes int
+	maxPages      int
 }
 
 // NewPureGoRenderer constructs a PureGoRenderer with optional typography overrides.
 func NewPureGoRenderer(opts ...PureGoOption) *PureGoRenderer {
 	r := &PureGoRenderer{
-		fontSize:   defaultPureGoFontSize,
-		lineHeight: defaultPureGoLineHeight,
+		fontSize:      defaultPureGoFontSize,
+		lineHeight:    defaultPureGoLineHeight,
+		maxInputBytes: defaultPureGoMaxInputBytes,
+		maxPages:      defaultPureGoMaxPages,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -72,17 +93,23 @@ type pdfStyledLine struct {
 	leading float64
 }
 
-// Render parses rawHTML into readable text blocks and emits a standards-compliant PDF 1.4 document
-// honoring Options.PageSize, Options.Orientation, Options.Margin*, Options.Title, and Options.Context.
-func (r *PureGoRenderer) Render(rawHTML string, opts Options) ([]byte, error) {
-	ctx := opts.Context
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+type pureGoPageLayout struct {
+	pageW        float64
+	pageH        float64
+	marginLeft   float64
+	marginTop    float64
+	marginBottom float64
+	usableW      float64
+}
 
+func checkRenderContext(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Err()
+}
+
+func (r *PureGoRenderer) resolveLayout(opts Options) pureGoPageLayout {
 	pageW, pageH := resolvePageDimensions(opts.PageSize, opts.Orientation)
 	marginLeft := float64(opts.MarginLeft) * mmToPoints
 	marginRight := float64(opts.MarginRight) * mmToPoints
@@ -99,13 +126,36 @@ func (r *PureGoRenderer) Render(rawHTML string, opts Options) ([]byte, error) {
 		marginTop = 36
 		marginBottom = 36
 	}
+	if r.pageNumbers && marginBottom < 24 {
+		marginBottom = 24
+	}
+	return pureGoPageLayout{
+		pageW:        pageW,
+		pageH:        pageH,
+		marginLeft:   marginLeft,
+		marginTop:    marginTop,
+		marginBottom: marginBottom,
+		usableW:      usableW,
+	}
+}
 
+// Render parses rawHTML into readable text blocks and emits a standards-compliant PDF 1.4 document
+// honoring Options.PageSize, Options.Orientation, Options.Margin*, Options.Title, and Options.Context.
+func (r *PureGoRenderer) Render(rawHTML string, opts Options) ([]byte, error) {
+	if err := checkRenderContext(opts.Context); err != nil {
+		return nil, err
+	}
+	if len(rawHTML) > r.maxInputBytes {
+		return nil, fmt.Errorf("%w: html input %d bytes exceeds limit %d", ErrPureGoLimitExceeded, len(rawHTML), r.maxInputBytes)
+	}
+
+	layout := r.resolveLayout(opts)
 	blocks := parseHTMLToBlocks(rawHTML)
 	var lines []pdfStyledLine
 	for _, blk := range blocks {
 		size := r.fontSize * blk.scale
 		leading := size * r.lineHeight
-		wrapped := wrapPDFText(blk.text, usableW, size)
+		wrapped := wrapPDFText(blk.text, layout.usableW, size)
 		for _, wline := range wrapped {
 			lines = append(lines, pdfStyledLine{
 				text:    wline,
@@ -123,8 +173,54 @@ func (r *PureGoRenderer) Render(rawHTML string, opts Options) ([]byte, error) {
 		}
 	}
 
-	pages := paginatePDFLines(lines, pageH, marginTop, marginBottom)
-	return buildPDF14Document(pages, pageW, pageH, marginLeft, marginTop, opts.Title), nil
+	pages := paginatePDFLines(lines, layout.pageH, layout.marginTop, layout.marginBottom)
+	if len(pages) > r.maxPages {
+		return nil, fmt.Errorf("%w: rendered %d pages exceeds limit %d", ErrPureGoLimitExceeded, len(pages), r.maxPages)
+	}
+	return buildPDF14Document(pages, layout, opts.Title, r.pageNumbers), nil
+}
+
+// RenderLines compiles plain-text lines into a standards-compliant PDF 1.4 document,
+// wrapping long lines, preserving blank spacer lines, and honoring Options and page numbers.
+func (r *PureGoRenderer) RenderLines(lines []string, opts Options) ([]byte, error) {
+	if err := checkRenderContext(opts.Context); err != nil {
+		return nil, err
+	}
+	var totalBytes int
+	for _, rawLine := range lines {
+		totalBytes += len(rawLine)
+		if totalBytes > r.maxInputBytes {
+			return nil, fmt.Errorf("%w: text input exceeds limit %d bytes", ErrPureGoLimitExceeded, r.maxInputBytes)
+		}
+	}
+
+	layout := r.resolveLayout(opts)
+	leading := r.fontSize * r.lineHeight
+	styled := make([]pdfStyledLine, 0, len(lines))
+	for _, rawLine := range lines {
+		wrapped := wrapPDFText(rawLine, layout.usableW, r.fontSize)
+		if len(wrapped) == 0 {
+			styled = append(styled, pdfStyledLine{
+				text:    "",
+				size:    r.fontSize,
+				leading: leading,
+			})
+			continue
+		}
+		for _, wline := range wrapped {
+			styled = append(styled, pdfStyledLine{
+				text:    wline,
+				size:    r.fontSize,
+				leading: leading,
+			})
+		}
+	}
+
+	pages := paginatePDFLines(styled, layout.pageH, layout.marginTop, layout.marginBottom)
+	if len(pages) > r.maxPages {
+		return nil, fmt.Errorf("%w: rendered %d pages exceeds limit %d", ErrPureGoLimitExceeded, len(pages), r.maxPages)
+	}
+	return buildPDF14Document(pages, layout, opts.Title, r.pageNumbers), nil
 }
 
 func resolvePageDimensions(pageSize, orientation string) (width, height float64) {
@@ -258,37 +354,83 @@ func parseHTMLToBlocks(rawHTML string) []pdfTextBlock {
 	return p.blocks
 }
 
-func stripIgnoredHTMLSections(raw string) string {
-	s := raw
-	for {
-		start := strings.Index(s, "<!--")
-		if start < 0 {
-			break
-		}
-		end := strings.Index(s[start+4:], "-->")
-		if end < 0 {
-			s = s[:start]
-			break
-		}
-		s = s[:start] + s[start+4+end+3:]
-	}
+func isHTMLTagDelimiter(b byte) bool {
+	return b == '>' || b == '/' || b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
 
-	for _, tag := range []string{"style", "script", "head"} {
-		openPat := "<" + tag
-		closePat := "</" + tag + ">"
-		for {
-			lower := strings.ToLower(s)
-			start := strings.Index(lower, openPat)
-			if start < 0 {
-				break
-			}
-			end := strings.Index(lower[start:], closePat)
-			if end < 0 {
-				s = s[:start]
-				break
-			}
-			s = s[:start] + s[start+end+len(closePat):]
+func stripHTMLComments(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		rel := strings.Index(s[i:], "<!--")
+		if rel < 0 {
+			b.WriteString(s[i:])
+			break
 		}
+		b.WriteString(s[i : i+rel])
+		restStart := i + rel + 4
+		endRel := strings.Index(s[restStart:], "-->")
+		if endRel < 0 {
+			break
+		}
+		i = restStart + endRel + 3
+	}
+	return b.String()
+}
+
+func findClosingHTMLTagEnd(lower string, from int, closePat string) int {
+	for pos := from; ; {
+		rel := strings.Index(lower[pos:], closePat)
+		if rel < 0 {
+			return -1
+		}
+		afterClose := pos + rel + len(closePat)
+		if afterClose < len(lower) && !isHTMLTagDelimiter(lower[afterClose]) {
+			pos = afterClose
+			continue
+		}
+		gtRel := strings.IndexByte(lower[afterClose:], '>')
+		if gtRel < 0 {
+			return -1
+		}
+		return afterClose + gtRel + 1
+	}
+}
+
+func stripIgnoredHTMLElement(s, tag string) string {
+	lower := strings.ToLower(s)
+	openPat := "<" + tag
+	closePat := "</" + tag
+	var b strings.Builder
+	b.Grow(len(s))
+
+	for i := 0; i < len(s); {
+		rel := strings.Index(lower[i:], openPat)
+		if rel < 0 {
+			b.WriteString(s[i:])
+			break
+		}
+		matchPos := i + rel
+		afterName := matchPos + len(openPat)
+		if afterName < len(lower) && !isHTMLTagDelimiter(lower[afterName]) {
+			b.WriteString(s[i:afterName])
+			i = afterName
+			continue
+		}
+		b.WriteString(s[i:matchPos])
+		closeEnd := findClosingHTMLTagEnd(lower, afterName, closePat)
+		if closeEnd < 0 {
+			break
+		}
+		i = closeEnd
+	}
+	return b.String()
+}
+
+func stripIgnoredHTMLSections(raw string) string {
+	s := stripHTMLComments(raw)
+	for _, tag := range []string{"style", "script", "head"} {
+		s = stripIgnoredHTMLElement(s, tag)
 	}
 	return s
 }
@@ -359,19 +501,22 @@ func wrapPDFText(text string, maxWidthPt, fontSizePt float64) []string {
 	return lines
 }
 
+var pdfTextReplacer = strings.NewReplacer(
+	"₹", "INR ",
+	"€", "EUR ",
+	"£", "GBP ",
+	"—", "-",
+	"–", "-",
+	"“", `"`,
+	"”", `"`,
+	"‘", "'",
+	"’", "'",
+	"•", "-",
+	"\u00a0", " ",
+)
+
 func sanitizePDFText(s string) string {
-	replacer := strings.NewReplacer(
-		"₹", "INR ",
-		"—", "-",
-		"–", "-",
-		"“", `"`,
-		"”", `"`,
-		"‘", "'",
-		"’", "'",
-		"•", "-",
-		"\u00a0", " ",
-	)
-	replaced := replacer.Replace(s)
+	replaced := pdfTextReplacer.Replace(s)
 	var b strings.Builder
 	b.Grow(len(replaced))
 	for _, r := range replaced {
@@ -419,7 +564,7 @@ func paginatePDFLines(lines []pdfStyledLine, pageH, marginTop, marginBottom floa
 	return pages
 }
 
-func buildPDF14Document(pages [][]pdfStyledLine, pageW, pageH, marginLeft, marginTop float64, title string) []byte {
+func buildPDF14Document(pages [][]pdfStyledLine, layout pureGoPageLayout, title string, pageNumbers bool) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("%PDF-1.4\n")
 
@@ -464,7 +609,7 @@ func buildPDF14Document(pages [][]pdfStyledLine, pageW, pageH, marginLeft, margi
 		contentObjID := 7 + i*2
 
 		var stream bytes.Buffer
-		y := pageH - marginTop
+		y := layout.pageH - layout.marginTop
 		for _, line := range pageLines {
 			y -= line.leading
 			if line.text == "" {
@@ -475,12 +620,18 @@ func buildPDF14Document(pages [][]pdfStyledLine, pageW, pageH, marginLeft, margi
 				fontName = "F2"
 			}
 			fmt.Fprintf(&stream, "BT /%s %.2f Tf 1 0 0 1 %.2f %.2f Tm (%s) Tj ET\n",
-				fontName, line.size, marginLeft, y, escapePDFString(line.text))
+				fontName, line.size, layout.marginLeft, y, escapePDFString(line.text))
+		}
+		if pageNumbers {
+			footer := fmt.Sprintf("Page %d of %d", i+1, len(pages))
+			footerY := layout.marginBottom * 0.4
+			fmt.Fprintf(&stream, "BT /F1 9.00 Tf 1 0 0 1 %.2f %.2f Tm (%s) Tj ET\n",
+				layout.marginLeft, footerY, escapePDFString(footer))
 		}
 
 		pageDict := fmt.Sprintf(
 			"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents %d 0 R >>",
-			pageW, pageH, contentObjID,
+			layout.pageW, layout.pageH, contentObjID,
 		)
 		writeObj(pageObjID, pageDict)
 

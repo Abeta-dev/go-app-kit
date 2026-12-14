@@ -1,11 +1,13 @@
 package export
 
 import (
+	"bytes"
 	"encoding/csv"
 	"fmt"
 	"io"
-	"strconv"
+	"regexp"
 	"strings"
+	"unicode"
 )
 
 // CSVOptions configures the CSV streaming writer.
@@ -73,7 +75,9 @@ type CSVStreamer[T any] struct {
 func NewCSVStreamer[T any](w io.Writer, columns []Column[T], opts ...CSVOption) *CSVStreamer[T] {
 	cfg := DefaultCSVOptions()
 	for _, opt := range opts {
-		opt(&cfg)
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 
 	cw := csv.NewWriter(w)
@@ -122,53 +126,89 @@ func (s *CSVStreamer[T]) WriteHeader() error {
 	return nil
 }
 
-// trimLeadingCSVWhitespace strips leading whitespace characters preceding formula triggers:
-// spaces (' '), newlines ('\n'), CRLF ("\r\n"), and non-breaking spaces (NBSP '\u00a0').
-// Bare '\r' (not followed by '\n') is not trimmed because it is a formula trigger character.
+var strictDecimalRe = regexp.MustCompile(`^-?\d+(?:\.\d+)?$`)
+
+func isLeadingCSVWhitespace(r rune) bool {
+	return unicode.IsSpace(r) ||
+		unicode.IsControl(r) ||
+		unicode.Is(unicode.Cf, r)
+}
+
+// trimLeadingCSVWhitespace strips all leading ASCII and Unicode control characters,
+// Unicode whitespace characters (including NBSP \u00a0 and ideographic space \u3000),
+// and Unicode format characters (zero-width chars, BiDi marks, soft hyphen, BOM).
 func trimLeadingCSVWhitespace(val string) string {
-	for val != "" {
-		switch {
-		case val[0] == ' ' || val[0] == '\n':
-			val = val[1:]
-		case strings.HasPrefix(val, "\r\n"):
-			val = val[2:]
-		case strings.HasPrefix(val, "\u00a0"):
-			val = val[len("\u00a0"):]
-		default:
-			return val
-		}
-	}
-	return val
+	return strings.TrimLeftFunc(val, isLeadingCSVWhitespace)
 }
 
 // SanitizeCSVCell applies formula injection protection (CWE-1236) by prefixing
-// dangerous leading characters (=, +, -, @, \t, \r) with a single quote (').
-// Guards against leading spaces, newlines ('\n', '\r\n'), and non-breaking spaces
-// (NBSP '\u00a0') preceding formula trigger characters to eliminate whitespace evasion bypasses.
-// Legitimate positive and negative numbers (e.g. -1234.50, +42, " -123.45", "\n-12.50")
-// are preserved as numbers.
+// dangerous leading characters (=, +, -, @, \t, \r, \n, |, %) with a single quote (').
+// Guards against leading ASCII control characters (\x00-\x1f, \x7f), Unicode spaces,
+// zero-width characters, and BOM (\u00a0, \u200b, \ufeff, \u3000) preceding formula triggers.
+// Only strict finite negative decimal numbers without leading control characters
+// (e.g. "-1234.50", " -12.50") are preserved unescaped; non-decimal numeric literals
+// such as "+Inf", "-Inf", "+NaN", "-NaN", "+1_000", and "+0x1p2" are escaped.
 func SanitizeCSVCell(val string) string {
 	if val == "" {
 		return val
 	}
 
 	trimmed := trimLeadingCSVWhitespace(val)
+	leading := val[:len(val)-len(trimmed)]
+	if strings.ContainsAny(leading, "\t\r\n") {
+		return "'" + val
+	}
 	if trimmed == "" {
 		return val
 	}
 
 	switch trimmed[0] {
-	case '=', '@', '\t', '\r':
+	case '=', '+', '@', '|', '%':
 		return "'" + val
-	case '+', '-':
-		allTrimmed := strings.TrimSpace(trimmed)
-		if _, err := strconv.ParseFloat(allTrimmed, 64); err == nil {
+	case '-':
+		if strictDecimalRe.MatchString(strings.Trim(val, " ")) {
 			return val
 		}
 		return "'" + val
 	}
 
 	return val
+}
+
+// SanitizeCSVRow returns a new slice with SanitizeCSVCell applied to each cell.
+// A nil input slice returns nil.
+func SanitizeCSVRow(cells []string) []string {
+	if cells == nil {
+		return nil
+	}
+	sanitized := make([]string, len(cells))
+	for i, cell := range cells {
+		sanitized[i] = SanitizeCSVCell(cell)
+	}
+	return sanitized
+}
+
+func writeCSV[T any](w io.Writer, columns []Column[T], items []T, opts ...CSVOption) error {
+	streamer := NewCSVStreamer[T](w, columns, opts...)
+
+	if err := streamer.WriteHeader(); err != nil {
+		return fmt.Errorf("failed to write CSV headers: %w", err)
+	}
+
+	if err := streamer.WriteRows(items); err != nil {
+		return fmt.Errorf("failed to stream CSV rows: %w", err)
+	}
+
+	return streamer.Flush()
+}
+
+// RenderCSVBytes encodes columns and items into an in-memory CSV byte slice using CSVStreamer.
+func RenderCSVBytes[T any](columns []Column[T], items []T, opts ...CSVOption) ([]byte, error) {
+	var buf bytes.Buffer
+	if err := writeCSV(&buf, columns, items, opts...); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // WriteRow extracts column values from an item and writes a single CSV record.
@@ -181,7 +221,10 @@ func (s *CSVStreamer[T]) WriteRow(item T) error {
 
 	row := make([]string, len(s.columns))
 	for i, col := range s.columns {
-		cell := col.Extractor(item)
+		var cell string
+		if col.Extractor != nil {
+			cell = col.Extractor(item)
+		}
 		if s.options.SanitizeFormulas {
 			cell = SanitizeCSVCell(cell)
 		}

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/smtp"
 	"strconv"
 	"strings"
@@ -1249,5 +1250,235 @@ func TestSlackWebhookEmailBroker_RemainingBranches(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "channel EMAIL failed") {
 		t.Fatalf("expected channel failure from Broker.Send, got: %v", err)
+	}
+}
+
+func TestBroker_SendWithFallback(t *testing.T) {
+	broker := notifications.NewBroker(notifications.DefaultConfig())
+	defer broker.Close()
+
+	var attempted []notifications.Channel
+	broker.RegisterSender(&mockSender{
+		ch: notifications.ChannelWhatsApp,
+		sendFunc: func(ctx context.Context, msg notifications.Message) error {
+			attempted = append(attempted, notifications.ChannelWhatsApp)
+			return errors.New("whatsapp rate limited")
+		},
+	})
+	broker.RegisterSender(&mockSender{
+		ch: notifications.ChannelSMS,
+		sendFunc: func(ctx context.Context, msg notifications.Message) error {
+			attempted = append(attempted, notifications.ChannelSMS)
+			return nil
+		},
+	})
+	broker.RegisterSender(&mockSender{
+		ch: notifications.ChannelEmail,
+		sendFunc: func(ctx context.Context, msg notifications.Message) error {
+			attempted = append(attempted, notifications.ChannelEmail)
+			return nil
+		},
+	})
+
+	// 1. Falls back from failing WhatsApp -> unregistered Slack -> succeeding SMS and stops before Email
+	used, err := broker.SendWithFallback(
+		context.Background(),
+		notifications.Message{Title: "Alert", Body: "Body", Recipients: []string{"+919876543210"}},
+		[]notifications.Channel{notifications.ChannelWhatsApp, notifications.ChannelSlack, notifications.ChannelSMS, notifications.ChannelEmail},
+	)
+	if err != nil {
+		t.Fatalf("expected fallback to succeed on SMS, got: %v", err)
+	}
+	if used != notifications.ChannelSMS {
+		t.Fatalf("expected ChannelSMS, got %q", used)
+	}
+	if len(attempted) != 2 || attempted[0] != notifications.ChannelWhatsApp || attempted[1] != notifications.ChannelSMS {
+		t.Fatalf("unexpected channel attempt order: %v", attempted)
+	}
+
+	// 2. Falls back to msg.Channels when chain is nil/empty
+	used, err = broker.SendWithFallback(
+		context.Background(),
+		notifications.Message{
+			Title:      "Alert",
+			Body:       "Body",
+			Recipients: []string{"user@example.com"},
+			Channels:   []notifications.Channel{notifications.ChannelEmail},
+		},
+		nil,
+	)
+	if err != nil || used != notifications.ChannelEmail {
+		t.Fatalf("expected ChannelEmail fallback from msg.Channels, got ch=%q err=%v", used, err)
+	}
+
+	// 3. All channels fail returns joined error
+	used, err = broker.SendWithFallback(
+		context.Background(),
+		notifications.Message{Title: "Alert", Body: "Body", Recipients: []string{"+919876543210"}},
+		[]notifications.Channel{notifications.ChannelWhatsApp, notifications.ChannelWebhook},
+	)
+	if err == nil || used != "" || !errors.Is(err, notifications.ErrNoSenderRegistered) || !strings.Contains(err.Error(), "whatsapp rate limited") {
+		t.Fatalf("expected joined failure error, got ch=%q err=%v", used, err)
+	}
+
+	// 4. Validation errors: empty recipients, empty chain, canceled context, closed broker
+	if _, err := broker.SendWithFallback(context.Background(), notifications.Message{}, []notifications.Channel{notifications.ChannelEmail}); !errors.Is(err, notifications.ErrEmptyRecipients) {
+		t.Fatalf("expected ErrEmptyRecipients, got %v", err)
+	}
+	if _, err := broker.SendWithFallback(context.Background(), notifications.Message{Recipients: []string{"a@b.com"}}, nil); !errors.Is(err, notifications.ErrEmptyFallbackChain) {
+		t.Fatalf("expected ErrEmptyFallbackChain, got %v", err)
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := broker.SendWithFallback(canceledCtx, notifications.Message{Recipients: []string{"a@b.com"}}, []notifications.Channel{notifications.ChannelEmail}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	broker.Close()
+	if _, err := broker.SendWithFallback(context.Background(), notifications.Message{Recipients: []string{"a@b.com"}}, []notifications.Channel{notifications.ChannelEmail}); !errors.Is(err, notifications.ErrBrokerClosed) {
+		t.Fatalf("expected ErrBrokerClosed, got %v", err)
+	}
+}
+
+func TestSecurityHardening_SlackWebhookAndBroker(t *testing.T) {
+	// 1. RegisterSender(nil) must not panic
+	broker := notifications.NewBroker(notifications.DefaultConfig())
+	defer broker.Close()
+	broker.RegisterSender(nil)
+
+	// 2. SendWithFallback stops immediately when context cancels mid-chain
+	ctx, cancel := context.WithCancel(context.Background())
+	secondCalled := false
+	broker.RegisterSender(&mockSender{
+		ch: notifications.ChannelWhatsApp,
+		sendFunc: func(ctx context.Context, msg notifications.Message) error {
+			cancel()
+			return errors.New("canceled mid-flight")
+		},
+	})
+	broker.RegisterSender(&mockSender{
+		ch: notifications.ChannelSMS,
+		sendFunc: func(ctx context.Context, msg notifications.Message) error {
+			secondCalled = true
+			return nil
+		},
+	})
+	if _, err := broker.SendWithFallback(
+		ctx,
+		notifications.Message{Recipients: []string{"+919876543210"}},
+		[]notifications.Channel{notifications.ChannelWhatsApp, notifications.ChannelSMS},
+	); err == nil {
+		t.Fatal("expected error on mid-chain cancellation")
+	}
+	if secondCalled {
+		t.Fatal("SendWithFallback must not invoke remaining channels after context cancellation")
+	}
+
+	// 3. SendAsync deep-clones Message slices/maps/attachments so caller mutation has zero data race
+	receivedMeta := make(chan string, 1)
+	broker.RegisterSender(&mockSender{
+		ch: notifications.ChannelEmail,
+		sendFunc: func(ctx context.Context, msg notifications.Message) error {
+			time.Sleep(15 * time.Millisecond)
+			receivedMeta <- msg.Metadata["k"] + ":" + string(msg.Attachments[0].Data)
+			return nil
+		},
+	})
+	mutableMsg := notifications.Message{
+		ID:          "race-check",
+		Recipients:  []string{"a@b.com"},
+		Channels:    []notifications.Channel{notifications.ChannelEmail},
+		Metadata:    map[string]string{"k": "orig"},
+		Attachments: []notifications.Attachment{{Filename: "f.txt", Data: []byte("orig-data")}},
+	}
+	if err := broker.SendAsync(context.Background(), mutableMsg); err != nil {
+		t.Fatalf("SendAsync failed: %v", err)
+	}
+	mutableMsg.Metadata["k"] = "mutated"
+	mutableMsg.Recipients[0] = "mutated@b.com"
+	mutableMsg.Attachments[0].Data[0] = 'X'
+	if got := <-receivedMeta; got != "orig:orig-data" {
+		t.Fatalf("expected isolated async message clone, got %q", got)
+	}
+
+	// 4. Slack: canceled context, redirect rejected (3xx is not success), WebhookURL redacted from errors
+	canceledCtx, cancelNow := context.WithCancel(context.Background())
+	cancelNow()
+	slackCanceled := notifications.NewSlackSender(notifications.SlackConfig{WebhookURL: "https://hooks.slack.com/services/T/B/S"})
+	if err := slackCanceled.Send(canceledCtx, notifications.Message{Title: "T"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from Slack, got %v", err)
+	}
+
+	slackRedirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://example.com/other", http.StatusFound)
+	}))
+	defer slackRedirectSrv.Close()
+	slackURL := slackRedirectSrv.URL + "/services/SECRET_TOKEN"
+	slackRedir := notifications.NewSlackSender(notifications.SlackConfig{WebhookURL: slackURL})
+	err := slackRedir.Send(context.Background(), notifications.Message{
+		Title:    "Alert",
+		Metadata: map[string]string{"z": "1", "a": "2"},
+	})
+	if err == nil || !strings.Contains(err.Error(), "status 302") {
+		t.Fatalf("expected Slack 302 redirect to fail, got %v", err)
+	}
+
+	slackRedirectSrv.Close()
+	err = slackRedir.Send(context.Background(), notifications.Message{Title: "Alert"})
+	if err == nil || strings.Contains(err.Error(), "SECRET_TOKEN") {
+		t.Fatalf("expected Slack transport error to redact WebhookURL, got %v", err)
+	}
+
+	// 5. Webhook: canceled context, header injection rejection, security headers cannot be clobbered, redirect & secret redaction
+	whCanceled := notifications.NewWebhookSender(notifications.WebhookConfig{EndpointURL: "https://example.com/hook"})
+	if err := whCanceled.Send(canceledCtx, notifications.Message{Title: "T"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled from Webhook, got %v", err)
+	}
+
+	whBadHeader := notifications.NewWebhookSender(notifications.WebhookConfig{
+		EndpointURL: "https://example.com/hook",
+		Headers:     map[string]string{"X-Bad": "val\r\nInjected: 1"},
+	})
+	if err := whBadHeader.Send(context.Background(), notifications.Message{Title: "T"}); err == nil {
+		t.Fatal("expected error for CRLF in webhook custom header")
+	}
+
+	var gotSig string
+	whSecret := "wh-super-secret-val"
+	whSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSig = r.Header.Get(notifications.HeaderSignatureSHA256)
+		switch r.URL.Path {
+		case "/clobber":
+			w.WriteHeader(http.StatusOK)
+		case "/redir":
+			http.Redirect(w, r, "https://example.com/evil", http.StatusFound)
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("echoed secret " + whSecret))
+		}
+	}))
+	defer whSrv.Close()
+
+	whNoClobber := notifications.NewWebhookSender(notifications.WebhookConfig{
+		EndpointURL: whSrv.URL + "/clobber",
+		Secret:      whSecret,
+		Headers:     map[string]string{notifications.HeaderSignatureSHA256: "forged"},
+	})
+	if err := whNoClobber.Send(context.Background(), notifications.Message{Title: "T"}); err != nil {
+		t.Fatalf("webhook send failed: %v", err)
+	}
+	if gotSig == "forged" || !strings.HasPrefix(gotSig, "v1=") {
+		t.Fatalf("custom header clobbered HMAC signature header: %q", gotSig)
+	}
+
+	whRedir := notifications.NewWebhookSender(notifications.WebhookConfig{EndpointURL: whSrv.URL + "/redir"})
+	if err := whRedir.Send(context.Background(), notifications.Message{Title: "T"}); err == nil || !strings.Contains(err.Error(), "status 302") {
+		t.Fatalf("expected webhook 302 redirect error, got %v", err)
+	}
+
+	whErr := notifications.NewWebhookSender(notifications.WebhookConfig{EndpointURL: whSrv.URL + "/err", Secret: whSecret})
+	err = whErr.Send(context.Background(), notifications.Message{Title: "T"})
+	if err == nil || strings.Contains(err.Error(), whSecret) || !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("expected redacted webhook secret error, got %v", err)
 	}
 }

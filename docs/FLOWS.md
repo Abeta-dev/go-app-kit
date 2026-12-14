@@ -44,8 +44,8 @@ sequenceDiagram
 5. Read the generated PDF bytes into `*bytes.Buffer`, clean up the temp file, shut down the loopback server, and release the semaphore.
 
 ### Path B: `PureGoRenderer` (Zero External Binaries / Air-Gapped / Desktop)
-1. Parse sanitized HTML block/heading/table structure into layout blocks in pure Go (`0` external processes).
-2. Emit deterministic PDF 1.4 object streams, xref table, and trailer directly into `*bytes.Buffer`.
+1. Validate input size bounds (10 MiB default, `ErrPureGoLimitExceeded`), strip ignored HTML sections (`<!-- -->`, `<style>`, `<script>`, `<head>`) in a single `O(N)` tag-boundary pass preserving `<header>`, and parse HTML block/heading/table structure (`Render`) or plain-text lines (`RenderLines`) in pure Go (`0` external processes), transliterating currency/punctuation (`₹` → `INR `, `€` → `EUR `, `£` → `GBP `, em/en dashes, curly quotes).
+2. Paginate within safety bounds (1000 pages default, `ErrPureGoLimitExceeded`) and emit deterministic PDF 1.4 object streams (with optional `"Page N of M"` footers via `WithPureGoPageNumbers`), exact byte-offset xref table, and trailer directly into bytes or `*bytes.Buffer`.
 
 ---
 
@@ -90,10 +90,10 @@ flowchart LR
 ## 5. Multi-Channel Notifications (`notifications`)
 
 1. `Broker.RegisterSender(sender)` binds channel implementations (`Email`, `Brevo`, `Resend`, `WhatsApp`, `SMS`, `Slack`, `Webhook`).
-2. `Broker.Send(ctx, msg)` dispatches synchronously to the registered channel sender.
-3. `Broker.SendAsync(ctx, msg)` submits work to a bounded internal workerpool; `Broker.Close()` drains queued notifications cleanly.
-4. `NewResendSender(cfg)` posts pure-stdlib JSON requests to `POST /emails` with Bearer auth, optional HTML (`HTMLBody` or `Metadata["html"]`), `reply_to`, `Idempotency-Key` header, attachments, and bounded API-key-redacted error snippets.
-5. `NewQuietHours(start, end, defaultTZ)` evaluates recipient-local quiet windows (`IsQuiet`, `NextAllowedTime`) across daytime or overnight wrap-around ranges, deferring non-urgent alerts to the exact UTC instant when quiet hours end (falling back cleanly to `DefaultTimezone`, then `time.UTC`).
+2. `Broker.Send(ctx, msg)` dispatches synchronously to all selected channel senders; `Broker.SendWithFallback(ctx, msg, chain)` attempts candidate channels in priority order and returns the first channel that succeeds.
+3. `Broker.SendAsync(ctx, msg)` deep-clones message slices/maps/attachments and submits work to a bounded internal workerpool (mapping closed-pool races to `ErrBrokerClosed`); `Broker.Close()` drains queued notifications cleanly.
+4. `NewResendSender(cfg)` posts pure-stdlib JSON requests to `POST /emails` with Bearer auth, optional HTML (`HTMLBody` or `Metadata["html"]`), `reply_to`, `Idempotency-Key` header, attachments, and API-key-redacted bounded error snippets; Brevo normalizes CRLF and escapes plain-text fallback bodies with `html.EscapeString` before inserting `<br/>`, WhatsApp supports optional strict JSON Meta template payloads via `Metadata["template_name"]`/`["template_lang"]`/`["template_params_json"]` and E.164 phone normalization, and all HTTP senders enforce strict HTTP/HTTPS URL validation, non-redirecting default HTTP clients (`http.ErrUseLastResponse`), strict `2xx`-only checks, secret-redacted bounded error snippets, and 1 MiB response-body caps (`io.LimitReader`).
+5. `NewQuietHours(start, end, defaultTZ)` evaluates recipient-local quiet windows (`IsQuiet`, `NextAllowedTime`) across daytime, overnight wrap-around, and DST spring-forward/fall-back transitions, deferring non-urgent alerts to the exact UTC instant when quiet hours end (falling back cleanly to `DefaultTimezone`, then `time.UTC`).
 6. Outbound webhooks sign `timestamp.payload` with HMAC-SHA256; receivers verify via `WebhookVerifier.Verify` (constant-time signature + configurable replay window).
 7. `EvaluateCascade(now, window, urgent, policy)` checks the 24-hour customer-service window to prioritize free WhatsApp session / in-app / email delivery and only falls back to paid `ChannelWhatsAppTemplate` or `ChannelDLTSMS` when policy allows urgent paid delivery.
 
@@ -110,9 +110,9 @@ flowchart LR
 
 ## 7. Constant-Memory Streaming Compressed CSV Export (`export`)
 
-1. `StreamHTTPCompressed[T]` inspects `Accept-Encoding` via `NegotiateEncoding` (RFC 9110 q-values: `br` -> `gzip` -> identity) and borrows a pooled encoder writer.
-2. Sanitizes `Content-Disposition` filename and optionally emits UTF-8 BOM for Excel compatibility.
-3. `CSVStreamer[T]` reads rows lazily from the caller's iterator/cursor, escapes spreadsheet formula prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`), flushes in constant-memory batches, and returns encoder buffers to pools on close.
+1. `StreamHTTPCompressed[T]` inspects `Accept-Encoding` via `NegotiateEncoding` (RFC 9110 q-values: `br` -> `gzip` -> identity) and borrows a pooled encoder writer; `RenderCSVBytes[T]` renders directly to an in-memory byte slice.
+2. Sanitizes `Content-Disposition` filename (stripping `;`, quotes, path separators, whitespace-padded traversal basenames, ASCII/Unicode C1 control chars, and Unicode format/BiDi overrides) and optionally emits UTF-8 BOM for Excel compatibility.
+3. `CSVStreamer[T]` and `SanitizeCSVRow` apply hardened CWE-1236 formula escaping (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`, `|`, `%`) after stripping leading ASCII/Unicode controls, Unicode spaces, and all Unicode format (`unicode.Cf`) characters (zero-width, BiDi, soft hyphen, BOM), while preserving only strict finite negative decimals without leading control chars.
 
 ---
 
@@ -129,3 +129,4 @@ flowchart LR
 1. Hash caller IP with tenant salt via `consent.HashIP(ip, salt)` (never store raw IP).
 2. Construct immutable receipt via `consent.NewReceipt(orgID, subjectID, actorID, resourceID, decision, opts...)` validating `DecisionAcknowledged`, `DecisionConsented`, or `DecisionDeclined`.
 3. Aggregate audience progress via `consent.Summarize(receipts, totalAudience)` returning counts and `ResponseRatePct`.
+4. Fold append-only purpose-scoped `LedgerEntry` transitions (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`) against `PurposePolicy` definitions via `consent.FoldLedger` and `consent.IsPurposeAllowed` (failing closed on empty policy codes) to compute `EffectivePurpose` authorization and `StaleNotice` status.

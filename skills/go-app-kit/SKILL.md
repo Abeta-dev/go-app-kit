@@ -12,14 +12,14 @@ Use this umbrella skill when integrating `github.com/abeta-dev/go-app-kit` into 
 | Task / Domain | Subskill to Load | Path |
 | :--- | :--- | :--- |
 | PostgreSQL transactional outbox, `SKIP LOCKED` polling, lease fencing, retry/dead-letter | `go-app-kit-outbox` | `skills/go-app-kit-outbox/SKILL.md` |
-| HTML-to-PDF compilation (`NewChromiumRenderer`, `NewPureGoRenderer`, legacy `NewWkhtmlRenderer`), GST invoice & receipt templates | `go-app-kit-pdf` | `skills/go-app-kit-pdf/SKILL.md` |
-| Multi-channel broker (`SendAsync`), 24h cascade router (`EvaluateCascade`), recipient-timezone `QuietHours`, SMTP, Brevo, Resend (`NewResendSender`), WhatsApp, DLT SMS, Slack, HMAC-SHA256 webhooks | `go-app-kit-notifications` | `skills/go-app-kit-notifications/SKILL.md` |
+| HTML-to-PDF & plain-text compilation (`NewChromiumRenderer`, `NewPureGoRenderer`, `WithPureGoPageNumbers`, `RenderLines`, legacy `NewWkhtmlRenderer`), GST invoice & receipt templates | `go-app-kit-pdf` | `skills/go-app-kit-pdf/SKILL.md` |
+| Multi-channel broker (`Send`, `SendWithFallback`, `SendAsync`), 24h cascade router (`EvaluateCascade`), recipient-timezone `QuietHours`, SMTP, Brevo (HTML-escaped), Resend (`NewResendSender`), WhatsApp (text & templates), DLT SMS, Slack, HMAC-SHA256 webhooks | `go-app-kit-notifications` | `skills/go-app-kit-notifications/SKILL.md` |
 | Range-partitioned PostgreSQL audit logs, append-only triggers, JSON `ComputeDiff` | `go-app-kit-audit` | `skills/go-app-kit-audit/SKILL.md` |
-| Low-memory streaming CSV export (`CSVStreamer[T]`, `StreamHTTP[T]`, `StreamHTTPCompressed[T]`, `NegotiateEncoding`), Brotli/Gzip HTTP compression, Excel UTF-8 BOM, CSV escaping | `go-app-kit-export` | `skills/go-app-kit-export/SKILL.md` |
+| Low-memory streaming CSV export (`CSVStreamer[T]`, `RenderCSVBytes[T]`, `SanitizeCSVRow`, `StreamHTTP[T]`, `StreamHTTPCompressed[T]`, `NegotiateEncoding`), Brotli/Gzip HTTP compression, Excel UTF-8 BOM, hardened CWE-1236 escaping | `go-app-kit-export` | `skills/go-app-kit-export/SKILL.md` |
 | Zero-leak object storage (`Store`, `NewLocalStore` atomic 0600 filesystem, `NewMemoryStore`, dual-scope `NewScopedStore` + `Promote`, `ValidateKey`), SHA-256 content digests, and attachment-safe HMAC-SHA256 presigned `GET`/`PUT` URLs (`PresignGet`, `PresignPut`, `PresignGetWithOptions`, `VerifyPresignedURL`) | `go-app-kit-storage` | `skills/go-app-kit-storage/SKILL.md` |
 | Distributed & local OS `flock`/PID lease-fenced periodic job scheduler (`Scheduler`, `NewScheduler`, `LeaseStore`, `NewFileLeaseStore`, `NewMemoryLeaseStore`, `Register`, `RunOnce`, `Start`) with panic recovery | `go-app-kit-scheduler` | `skills/go-app-kit-scheduler/SKILL.md` |
 | Document, certificate, and license expiry evaluator (`Evaluate`, `Item`, `Report`, `Alert`, `Status`) with soonest-first alerts & compliance score | `go-app-kit-expirywatch` | `skills/go-app-kit-expirywatch/SKILL.md` |
-| Broadcast acknowledgement and DPDP/GDPR digital consent ledger (`NewReceipt`, `HashIP`, `Summarize`, `Decision`) | `go-app-kit-consent` | `skills/go-app-kit-consent/SKILL.md` |
+| Broadcast acknowledgement, DPDP/GDPR digital consent receipts (`NewReceipt`, `HashIP`, `Summarize`, `Decision`), and append-only ledger folding (`FoldLedger`, `IsPurposeAllowed`) | `go-app-kit-consent` | `skills/go-app-kit-consent/SKILL.md` |
 | Indian GSTIN, PAN, Aadhaar Verhoeff D5, IFSC, UPI, exact paise `Money` math | `go-fintech-india` | Companion module `github.com/abeta-dev/go-fintech-india` |
 
 ---

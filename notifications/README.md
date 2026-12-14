@@ -9,8 +9,8 @@ Unified, multi-channel notification broker supporting SMTP Email with multipart 
 - **Transactional Customer Messaging**: Sending transactional emails (order confirmations, password resets, onboarding welcomes) with embedded HTML templates and in-memory PDF attachments.
 - **Ops & Security Alerting**: Pushing operational alerts to internal Slack channels with visual priority coloring (Critical, High, Normal, Low) and structured key-value metadata.
 - **External Webhook Dispatching**: Emitting webhook events to partner systems with cryptographic HMAC-SHA256 signatures and timestamps to prevent tampering and replay attacks.
-- **24-Hour Service-Window Cascade Routing**: Evaluating cost-optimal channel selection across `ChannelWhatsAppSession`, `ChannelWhatsAppTemplate`, `ChannelDLTSMS`, `ChannelInApp`, and `ChannelEmail` via `EvaluateCascade`.
-- **Resend HTTP Email & Quiet-Hours Deferral**: Dispatching transactional email over the Resend REST API (`NewResendSender`) with `Idempotency-Key`, `reply_to`, HTML body, and API-key-redacted error snippets, and deferring non-urgent alerts outside recipient local quiet windows via `NewQuietHours`.
+- **Fallback Chains & 24-Hour Service-Window Cascade Routing**: Ordered channel failover via `Broker.SendWithFallback`, WhatsApp template dispatch (`Metadata["template_name"]`/`["template_lang"]`/`["template_params_json"]`), Brevo HTML escaping, 1 MiB response-body caps across HTTP providers, and cost-optimal channel selection across `ChannelWhatsAppSession`, `ChannelWhatsAppTemplate`, `ChannelDLTSMS`, `ChannelInApp`, and `ChannelEmail` via `EvaluateCascade`.
+- **Resend HTTP Email & Quiet-Hours Deferral**: Dispatching transactional email over the Resend REST API (`NewResendSender`) with `Idempotency-Key`, `reply_to`, HTML body, and API-key-redacted bounded error snippets, and deferring non-urgent alerts outside recipient local quiet windows via `NewQuietHours` (`IsQuiet`, `NextAllowedTime`).
 - **Non-Blocking Background Delivery**: Offloading slow external network calls (SMTP handshakes, third-party webhook latency) away from HTTP request handlers using bounded worker pools.
 
 ---

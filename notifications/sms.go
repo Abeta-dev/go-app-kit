@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -49,7 +50,7 @@ func NewSMSSender(cfg SMSConfig) (Sender, error) {
 	}
 
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 10 * time.Second}
+		cfg.HTTPClient = newNoRedirectHTTPClient(10 * time.Second)
 	}
 
 	return &smsSender{cfg: cfg}, nil
@@ -59,48 +60,71 @@ func (s *smsSender) Channel() Channel {
 	return ChannelSMS
 }
 
+func (s *smsSender) sendOne(ctx context.Context, cleanPhone string, msg Message) error {
+	params := url.Values{}
+	params.Set("apikey", s.cfg.APIKey)
+	params.Set("sender", s.cfg.SenderID)
+	params.Set("numbers", cleanPhone)
+	params.Set("message", msg.Body)
+	if s.cfg.EntityID != "" {
+		params.Set("pe_id", s.cfg.EntityID)
+	}
+	templateID := s.cfg.TemplateID
+	if msg.Metadata != nil {
+		if override := strings.TrimSpace(msg.Metadata["template_id"]); override != "" {
+			templateID = override
+		}
+	}
+	if templateID != "" {
+		params.Set("template_id", templateID)
+	}
+
+	req, err := newValidatedPostRequest(ctx, s.cfg.Endpoint, true, strings.NewReader(params.Encode()))
+	if err != nil {
+		return fmt.Errorf("failed to construct SMS request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := s.cfg.HTTPClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("sms gateway request failed: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if trimmed := readBoundedErrorBody(resp.Body, s.cfg.APIKey, url.QueryEscape(s.cfg.APIKey)); trimmed != "" {
+			return fmt.Errorf("sms gateway returned HTTP %d: %s", resp.StatusCode, trimmed)
+		}
+		return fmt.Errorf("sms gateway returned HTTP %d", resp.StatusCode)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorResponseBytes))
+	return nil
+}
+
 func (s *smsSender) Send(ctx context.Context, msg Message) error {
 	if s.cfg.IsSimulated {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
+	sent := 0
 	for _, recipient := range msg.Recipients {
-		cleanPhone := strings.TrimSpace(strings.TrimPrefix(recipient, "+"))
+		cleanPhone, err := normalizePhoneRecipient(recipient)
+		if err != nil {
+			return err
+		}
 		if cleanPhone == "" {
 			continue
 		}
-
-		params := url.Values{}
-		params.Set("apikey", s.cfg.APIKey)
-		params.Set("sender", s.cfg.SenderID)
-		params.Set("numbers", cleanPhone)
-		params.Set("message", msg.Body)
-		if s.cfg.EntityID != "" {
-			params.Set("pe_id", s.cfg.EntityID)
+		if err := s.sendOne(ctx, cleanPhone, msg); err != nil {
+			return err
 		}
-		templateID := s.cfg.TemplateID
-		if msg.Metadata != nil && msg.Metadata["template_id"] != "" {
-			templateID = msg.Metadata["template_id"]
-		}
-		if templateID != "" {
-			params.Set("template_id", templateID)
-		}
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.Endpoint, strings.NewReader(params.Encode()))
-		if err != nil {
-			return fmt.Errorf("failed to construct SMS request: %w", err)
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-		resp, err := s.cfg.HTTPClient.Do(req)
-		if err != nil {
-			return fmt.Errorf("sms gateway request failed: %w", err)
-		}
-		_ = resp.Body.Close()
-
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("sms gateway returned HTTP %d", resp.StatusCode)
-		}
+		sent++
+	}
+	if sent == 0 {
+		return ErrEmptyRecipients
 	}
 
 	return nil

@@ -57,9 +57,9 @@
       ],
       "rules": [
         "100.0% statement coverage across notifications package (broker, cascade, email, brevo, resend, quiet_hours, whatsapp, sms, slack, webhook)",
-        "Constant-time HMAC-SHA256 signature verification and replay-window enforcement in WebhookVerifier",
+        "Constant-time HMAC-SHA256 signature verification, replay-window enforcement in WebhookVerifier, Brevo HTML escaping, and 1 MiB response-body caps",
         "ResendSender strict HTTP/HTTPS BaseURL validation, non-redirecting default client, API-key redaction, and DST-safe QuietHours wrap-around semantics",
-        "RFC 2047 header encoding, MIME boundary hardening, and Indian DLT SMS / Meta WhatsApp Cloud API payload integrity",
+        "SendWithFallback broker chains, RFC 2047 header encoding, MIME boundary hardening, Indian DLT SMS, and Meta WhatsApp Cloud API text/template payload integrity",
         "Zero data races under go test -race across bounded workerpool SendAsync fan-out, concurrent ResendSender.Send, and graceful Close"
       ]
     },
@@ -77,7 +77,7 @@
       ],
       "rules": [
         "100.0% statement coverage across pdf package (pdf.go, chromium.go, purego.go, templates.go)",
-        "Modern Renderer backends (ChromiumRenderer with loopback SSRF isolation and zero-dep PureGoRenderer PDF 1.4) plus N+2 deprecation window on legacy WkhtmlRenderer",
+        "Modern Renderer backends (ChromiumRenderer with loopback SSRF isolation and zero-dep PureGoRenderer PDF 1.4 with RenderLines, currency transliteration, and page numbers) plus N+2 deprecation window on legacy WkhtmlRenderer",
         "Context cancellation enforcement and html/template auto-escaping across GSTInvoiceTemplate and ReceiptTemplate",
         "Pluggable Renderer abstraction (WithRenderer) allowing 100% deterministic unit tests without host browser binaries"
       ]
@@ -96,9 +96,9 @@
       ],
       "rules": [
         "100.0% statement coverage across export package (csv.go, export.go, http.go)",
-        "Spreadsheet formula-injection escaping (=, +, -, @, \\t, \\r) and Excel UTF-8 BOM support",
+        "CWE-1236 formula-injection escaping (=, +, -, @, \\t, \\r, \\n, |, %) across ASCII control chars, Unicode spaces/zero-width/BOM, strict decimal validation, SanitizeCSVRow, RenderCSVBytes, and Excel UTF-8 BOM",
         "RFC 9110 Accept-Encoding q-value negotiation (NegotiateEncoding) and pooled Brotli/Gzip streaming (StreamHTTPCompressed)",
-        "Constant-memory batched flushing (CSVStreamer[T]) and Content-Disposition header sanitization"
+        "Constant-memory batched flushing (CSVStreamer[T]) and Content-Disposition filename sanitization stripping semicolons, quotes, separators, and ASCII control chars"
       ]
     },
     {
@@ -172,7 +172,7 @@
       "rules": [
         "100.0% statement coverage across consent package (consent.go)",
         "Zero external or sibling dependencies verified by scripts/check_leaf_imports.sh",
-        "Privacy-preserving salted SHA-256 IP hashing (HashIP), strict ValidateDecision enforcement, and deterministic Summarize metrics"
+        "Privacy-preserving salted SHA-256 IP hashing (HashIP), strict ValidateDecision enforcement, Summarize metrics, and append-only ledger folding (FoldLedger, IsPurposeAllowed)"
       ]
     },
     {
@@ -208,7 +208,7 @@
       "rules": [
         "100.0% statement coverage across examples/invoice_service and all 9 core packages (./scripts/check_coverage.sh)",
         "Bash 3.2 static compatibility across all scripts/*.sh (./scripts/test_bash_compat.sh)",
-        "Version, symbol inventory, and dependency truth gates (go-libs v0.8.0, go-fintech-india v0.7.1, zero replace directives in go.mod)",
+        "Version, symbol inventory, and dependency truth gates (go-libs v0.9.0, go-fintech-india v0.8.0, zero replace directives in go.mod)",
         "SHA-pinned GitHub Actions with least-privilege permissions, Node 24 runtime enforcement, and fork-safe GitHub Agents (.github/copilot-instructions.md, .github/instructions/, .github/agents/, copilot-setup-steps.yml, ai-pr-review.yml, issue-triage.yml)"
       ]
     }

@@ -10,7 +10,7 @@ Before generating, modifying, or reviewing code in this repository, follow this 
 2. **`docs/ARCHITECTURE.md`** (and `docs/VERSIONING.md`, `docs/adr/`) — Verify Clean Architecture Ports & Adapters contracts, dependency isolation tiers, and zero cross-sibling imports.
 3. **`docs/FLOWS.md`** — Trace runtime execution flows (outbox lease fencing, Chromium/pure-Go PDF pipelines, atomic `0600` `LocalStore` + HMAC presigning, OS `flock` `FileLeaseStore` scheduling, notifications, audit hash chaining, streaming CSV export).
 4. **`docs/CODEGRAPH.md`** (and package subskills `skills/go-app-kit-*/SKILL.md`) — Pinpoint exact exported symbol `file:line` coordinates, DAG edges, and idiomatic usage patterns.
-5. **`llms.txt`** — Confirm published API inventory, companion module versions (`go-libs v0.8.0`, `go-fintech-india v0.7.1`), and governance gates.
+5. **`llms.txt`** — Confirm published API inventory, companion module versions (`go-libs v0.9.0`, `go-fintech-india v0.8.0`), and governance gates.
 6. **Targeted Source Reads** — Open raw `.go`, `.sql`, or workflow files only to verify exact signatures, edge cases, and tests before editing.
 
 ## 2. Architecture & Quality Invariants

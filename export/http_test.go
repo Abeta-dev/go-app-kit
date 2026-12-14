@@ -95,9 +95,16 @@ func TestStreamHTTP_FilenameSanitizationAndErrors(t *testing.T) {
 		{"../../etc/passwd.csv", `attachment; filename="passwd.csv"`},
 		{"invoices\r\nX-Injected: true.csv", `attachment; filename="invoicesX-Injected: true.csv"`},
 		{`bad"quote\slash.csv`, `attachment; filename="badquoteslash.csv"`},
+		{"report; filename*=UTF-8''evil.csv", `attachment; filename="report filename*=UTF-8evil.csv"`},
+		{"ctrl\x00\x07\x1f\x7fname.csv", `attachment; filename="ctrlname.csv"`},
+		{"invoice_\u202evsc.exe", `attachment; filename="invoice_vsc.exe"`},
+		{"\u2066report\u2069\u0085.csv", `attachment; filename="report.csv"`},
+		{"dir/ .. ", `attachment; filename="export.csv"`},
+		{"dir/ . ", `attachment; filename="export.csv"`},
 		{"", `attachment; filename="export.csv"`},
 		{"   ", `attachment; filename="export.csv"`},
 		{".", `attachment; filename="export.csv"`},
+		{"..", `attachment; filename="export.csv"`},
 		{"/", `attachment; filename="export.csv"`},
 	}
 
@@ -279,5 +286,32 @@ func TestStreamHTTPCompressed_Errors(t *testing.T) {
 	wPlainErr := &failingResponseWriter{writesAllowed: 0}
 	if err := export.StreamHTTPCompressed(wPlainErr, nil, "a.csv", cols, items); err == nil {
 		t.Fatal("expected uncompressed streamCSV error on failing response writer")
+	}
+}
+
+func TestStreamHTTPCompressed_ConcurrentPoolSafety(t *testing.T) {
+	cols := []export.Column[sampleRecord]{
+		{Header: "ID", Extractor: func(r sampleRecord) string { return r.ID }},
+		{Header: "Name", Extractor: func(r sampleRecord) string { return r.Name }},
+	}
+	items := []sampleRecord{{ID: "1", Name: "=cmd"}, {ID: "2", Name: "Safe"}}
+	encodings := []string{"br", "gzip", ""}
+
+	done := make(chan error, 12)
+	for i := range 12 {
+		enc := encodings[i%len(encodings)]
+		go func() {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/export", nil)
+			if enc != "" {
+				req.Header.Set("Accept-Encoding", enc)
+			}
+			done <- export.StreamHTTPCompressed(rec, req, "report.csv", cols, items)
+		}()
+	}
+	for range 12 {
+		if err := <-done; err != nil {
+			t.Fatalf("concurrent StreamHTTPCompressed failed: %v", err)
+		}
 	}
 }

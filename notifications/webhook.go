@@ -58,7 +58,7 @@ type webhookSender struct {
 // NewWebhookSender creates a generic HTTP webhook sender with HMAC signature support.
 func NewWebhookSender(cfg WebhookConfig) Sender {
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 10 * time.Second}
+		cfg.HTTPClient = newNoRedirectHTTPClient(10 * time.Second)
 	}
 	return &webhookSender{cfg: cfg}
 }
@@ -68,19 +68,30 @@ func (s *webhookSender) Channel() Channel {
 }
 
 func (s *webhookSender) Send(ctx context.Context, msg Message) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.cfg.EndpointURL == "" {
 		return fmt.Errorf("webhook endpoint URL cannot be empty")
+	}
+	for k, v := range s.cfg.Headers {
+		if strings.TrimSpace(k) == "" || hasASCIIControl(k) || hasASCIIControl(v) {
+			return fmt.Errorf("webhook custom header contains invalid characters")
+		}
 	}
 
 	payload, _ := json.Marshal(msg)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.EndpointURL, bytes.NewReader(payload))
+	req, err := newValidatedPostRequest(ctx, s.cfg.EndpointURL, true, bytes.NewReader(payload))
 	if err != nil {
 		return fmt.Errorf("failed to create webhook request: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "go-app-kit-webhook/1.0")
+	for k, v := range s.cfg.Headers {
+		req.Header.Set(k, v)
+	}
 
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	req.Header.Set(HeaderWebhookTimestamp, timestamp)
@@ -91,20 +102,16 @@ func (s *webhookSender) Send(ctx context.Context, msg Message) error {
 		req.Header.Set(HeaderSignatureSHA256, sig)
 	}
 
-	for k, v := range s.cfg.Headers {
-		req.Header.Set(k, v)
-	}
-
 	resp, err := s.cfg.HTTPClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("webhook HTTP request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode >= 400 {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("webhook returned status %d: %s", resp.StatusCode, string(bodyBytes))
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("webhook returned status %d: %s", resp.StatusCode, readBoundedErrorBody(resp.Body, s.cfg.Secret))
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorResponseBytes))
 
 	return nil
 }

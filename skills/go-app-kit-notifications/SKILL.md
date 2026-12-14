@@ -28,13 +28,13 @@ defer broker.Close() // drains in-flight async tasks gracefully
 // Register only the channels your service uses:
 broker.RegisterSender(notifications.NewEmailSender(emailCfg)) // RFC 2047 MIME + attachments
 if whatsappSender, err := notifications.NewWhatsAppSender(whatsappCfg); err == nil {
-	broker.RegisterSender(whatsappSender) // Meta Cloud API v20+
+	broker.RegisterSender(whatsappSender) // Meta Cloud API v20+ (text or Metadata["template_name"] templates)
 }
 if smsSender, err := notifications.NewSMSSender(smsCfg); err == nil {
 	broker.RegisterSender(smsSender) // Indian DLT (PEID, TemplateID, or per-message Metadata["template_id"])
 }
 if brevoSender, err := notifications.NewBrevoSender(brevoCfg); err == nil {
-	broker.RegisterSender(brevoSender) // Brevo API v3 transactional email
+	broker.RegisterSender(brevoSender) // Brevo API v3 transactional email (HTML-escaped fallback, 1 MiB response cap)
 }
 if resendSender, err := notifications.NewResendSender(resendCfg); err == nil {
 	broker.RegisterSender(resendSender) // Pure-stdlib Resend HTTP API transactional email
@@ -83,16 +83,22 @@ if err := verifier.Verify(timestampHeader, signatureHeader, payloadBytes); err !
 
 ---
 
-## 4. 24-Hour Customer-Service-Window Cascade Router (`EvaluateCascade`)
+## 4. Fallback Chains & 24-Hour Cascade Router
 
-Use `EvaluateCascade(window, policy, now)` to select zero-cost WhatsApp session (`ChannelWhatsAppSession`), in-app, or email delivery before falling back to paid templates (`ChannelWhatsAppTemplate`) or Indian DLT SMS (`ChannelDLTSMS`) only for urgent messages:
+Use `broker.SendWithFallback(ctx, msg, chain)` for ordered channel failover and `EvaluateCascade(now, window, urgent, policy)` to select zero-cost delivery before urgent paid fallbacks (`ChannelWhatsAppTemplate`, `ChannelDLTSMS`):
 
 ```go
+_, _ = broker.SendWithFallback(ctx, msg, []notifications.Channel{
+	notifications.ChannelWhatsApp,
+	notifications.ChannelSMS,
+	notifications.ChannelEmail,
+})
+
 decision := notifications.EvaluateCascade(
 	time.Now().UTC(),
 	&notifications.ServiceWindow{Recipient: "+919876543210", ExpiresAt: expiresAt},
 	true,
-	notifications.CascadePolicy{PreferFreeSessionWindow: true, FallbackToSMSOnUrgent: false},
+	notifications.CascadePolicy{PreferFreeSessionWindow: true, FallbackToSMSOnUrgent: true},
 )
 ```
 

@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/abeta-dev/go-libs/workerpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -60,8 +62,8 @@ func TestBrevoSender_Send_Success(t *testing.T) {
 
 	sender, err := NewBrevoSender(BrevoConfig{
 		APIKey:      "xkeysib-test-12345",
-		SenderEmail: "noreply@edupro.in",
-		SenderName:  "EduPro Platform",
+		SenderEmail: "noreply@abeta.dev",
+		SenderName:  "Abeta Platform",
 		BaseURL:     ts.URL,
 		HTTPClient:  ts.Client(),
 	})
@@ -69,10 +71,10 @@ func TestBrevoSender_Send_Success(t *testing.T) {
 
 	msg := Message{
 		ID:         "msg-001",
-		Title:      "Welcome to EduPro",
+		Title:      "Welcome to Abeta",
 		Body:       "Your account is ready.",
 		HTMLBody:   "<h3>Welcome</h3><p>Your account is ready.</p>",
-		Recipients: []string{"student@example.com", "parent@example.com"},
+		Recipients: []string{"billing@example.com", "ops@example.com"},
 		Channels:   []Channel{ChannelEmail},
 	}
 
@@ -80,14 +82,14 @@ func TestBrevoSender_Send_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, "xkeysib-test-12345", receivedHeaders.Get("api-key"))
-	assert.Equal(t, "EduPro Platform", receivedBody.Sender.Name)
-	assert.Equal(t, "noreply@edupro.in", receivedBody.Sender.Email)
-	assert.Equal(t, "Welcome to EduPro", receivedBody.Subject)
+	assert.Equal(t, "Abeta Platform", receivedBody.Sender.Name)
+	assert.Equal(t, "noreply@abeta.dev", receivedBody.Sender.Email)
+	assert.Equal(t, "Welcome to Abeta", receivedBody.Subject)
 	assert.Equal(t, "<h3>Welcome</h3><p>Your account is ready.</p>", receivedBody.HTMLContent)
 	assert.Equal(t, "Your account is ready.", receivedBody.TextContent)
 	require.Len(t, receivedBody.To, 2)
-	assert.Equal(t, "student@example.com", receivedBody.To[0].Email)
-	assert.Equal(t, "parent@example.com", receivedBody.To[1].Email)
+	assert.Equal(t, "billing@example.com", receivedBody.To[0].Email)
+	assert.Equal(t, "ops@example.com", receivedBody.To[1].Email)
 }
 
 func TestBrevoSender_Send_WithAttachments(t *testing.T) {
@@ -102,7 +104,7 @@ func TestBrevoSender_Send_WithAttachments(t *testing.T) {
 
 	sender, err := NewBrevoSender(BrevoConfig{
 		APIKey:      "xkeysib-test-key",
-		SenderEmail: "admin@edupro.in",
+		SenderEmail: "admin@abeta.dev",
 		BaseURL:     ts.URL,
 		HTTPClient:  ts.Client(),
 	})
@@ -110,9 +112,9 @@ func TestBrevoSender_Send_WithAttachments(t *testing.T) {
 
 	fileData := []byte("Invoice-PDF-Bytes-12345")
 	msg := Message{
-		Title:      "Fee Invoice",
+		Title:      "Invoice Statement",
 		Body:       "Please find attached receipt.",
-		Recipients: []string{"parent@example.com"},
+		Recipients: []string{"billing@example.com"},
 		Attachments: []Attachment{
 			{
 				Filename:    "receipt.pdf",
@@ -203,7 +205,7 @@ func TestBrevoSender_BrokerIntegration(t *testing.T) {
 
 	brevoSender, err := NewBrevoSender(BrevoConfig{
 		APIKey:      "xkeysib-key",
-		SenderEmail: "info@edupro.in",
+		SenderEmail: "info@abeta.dev",
 		BaseURL:     ts.URL,
 		HTTPClient:  ts.Client(),
 	})
@@ -250,14 +252,14 @@ func TestBrevoSender_EdgeCases(t *testing.T) {
 	_, err = buildBrevoPayload(Message{Recipients: []string{"   ", "\t"}}, "Sender", "sender@example.com")
 	assert.ErrorIs(t, err, ErrEmptyRecipients)
 
-	// 3. buildBrevoPayload with text body only (generates HTML fallback)
+	// 3. buildBrevoPayload with text body only (escapes HTML/XSS before converting newlines)
 	payload, err := buildBrevoPayload(Message{
 		Recipients: []string{"a@b.com"},
-		Body:       "Line 1\nLine 2",
+		Body:       "<script>alert('xss')</script>\nLine 2 & \"quotes\"",
 	}, "Sender", "sender@example.com")
 	require.NoError(t, err)
-	assert.Equal(t, "<div>Line 1<br/>Line 2</div>", payload.HTMLContent)
-	assert.Equal(t, "Line 1\nLine 2", payload.TextContent)
+	assert.Equal(t, "<div>&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;<br/>Line 2 &amp; &#34;quotes&#34;</div>", payload.HTMLContent)
+	assert.Equal(t, "<script>alert('xss')</script>\nLine 2 & \"quotes\"", payload.TextContent)
 
 	// 4. buildBrevoPayload with HTML body only (generates text fallback)
 	payload2, err := buildBrevoPayload(Message{
@@ -298,4 +300,107 @@ func TestBrevoSender_EdgeCases(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to send brevo email")
+}
+
+func TestBrevoSender_SecurityHardening(t *testing.T) {
+	// 1. Reject API key with ASCII control chars (header injection)
+	_, err := NewBrevoSender(BrevoConfig{
+		APIKey:      "xkeysib-bad\r\nX-Injected: 1",
+		SenderEmail: "sender@example.com",
+	})
+	require.Error(t, err)
+
+	// 2. Sanitize CRLF/control chars in sender, recipients, subject, attachment filename & normalize CRLF in text body
+	payload, err := buildBrevoPayload(Message{
+		Title:      "Invoice\r\nBcc: evil@example.com",
+		Body:       "Line 1\r\nLine 2\rLine 3",
+		Recipients: []string{"user@example.com\r\n"},
+		Attachments: []Attachment{
+			{Filename: "doc\r\n.pdf", Data: []byte("pdf")},
+		},
+	}, "Platform", "sender@example.com")
+	require.NoError(t, err)
+	assert.Equal(t, "InvoiceBcc: evil@example.com", payload.Subject)
+	assert.Equal(t, "user@example.com", payload.To[0].Email)
+	assert.Equal(t, "doc.pdf", payload.Attachment[0].Name)
+	assert.Equal(t, "<div>Line 1<br/>Line 2<br/>Line 3</div>", payload.HTMLContent)
+
+	// 3. Reject non-HTTP(S) / query / userinfo BaseURLs in Send
+	for _, badBase := range []string{
+		"file:///etc/passwd",
+		"https://user:pass@api.brevo.com/v3",
+		"https://api.brevo.com/v3?injected=1",
+	} {
+		s, err := NewBrevoSender(BrevoConfig{
+			APIKey:      "xkeysib-mock",
+			SenderEmail: "sender@example.com",
+			BaseURL:     badBase,
+		})
+		require.NoError(t, err)
+		err = s.Send(context.Background(), Message{Recipients: []string{"a@b.com"}, Body: "Hi"})
+		require.Error(t, err, "expected rejection for BaseURL %q", badBase)
+	}
+
+	// 4. Redact APIKey from oversized non-2xx error body
+	secretKey := "xkeysib-redact-me"
+	errServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("rejected key=" + secretKey + " " + strings.Repeat("Z", 8192)))
+	}))
+	defer errServer.Close()
+
+	redactSender, err := NewBrevoSender(BrevoConfig{
+		APIKey:      secretKey,
+		SenderEmail: "sender@example.com",
+		BaseURL:     errServer.URL,
+	})
+	require.NoError(t, err)
+	err = redactSender.Send(context.Background(), Message{Recipients: []string{"a@b.com"}, Body: "Hi"})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), secretKey)
+	assert.Contains(t, err.Error(), "[REDACTED]")
+	assert.LessOrEqual(t, len(err.Error()), maxErrorSnippetBytes+128)
+
+	// 5. Default HTTPClient refuses HTTP redirects (prevents api-key exfiltration & SSRF)
+	targetHit := false
+	targetServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetServer.Close()
+
+	redirectServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetServer.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redirectServer.Close()
+
+	noRedirectSender, err := NewBrevoSender(BrevoConfig{
+		APIKey:      "xkeysib-no-leak",
+		SenderEmail: "sender@example.com",
+		BaseURL:     redirectServer.URL,
+	})
+	require.NoError(t, err)
+	err = noRedirectSender.Send(context.Background(), Message{Recipients: []string{"a@b.com"}, Body: "Hi"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "status 307")
+	assert.False(t, targetHit, "default Brevo HTTP client must not follow redirects")
+}
+
+func TestDefaultBroker_SendAsyncPoolClosedTOCTOU(t *testing.T) {
+	pool := workerpool.New(1, 1)
+	pool.StopWait()
+
+	b := &defaultBroker{
+		senders: make(map[Channel]Sender),
+		pool:    pool,
+		closed:  false, // simulates Close() stopping pool right after RLock check
+	}
+	err := b.SendAsync(context.Background(), Message{
+		ID:         "msg-toctou",
+		Recipients: []string{"a@b.com"},
+		Attachments: []Attachment{
+			{Filename: "a.pdf", Data: []byte("bytes")},
+		},
+	})
+	assert.ErrorIs(t, err, ErrBrokerClosed)
 }

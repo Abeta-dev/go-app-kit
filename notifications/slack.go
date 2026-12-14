@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -30,7 +32,7 @@ type slackSender struct {
 // NewSlackSender creates a Slack notification sender.
 func NewSlackSender(cfg SlackConfig) Sender {
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 10 * time.Second}
+		cfg.HTTPClient = newNoRedirectHTTPClient(10 * time.Second)
 	}
 	return &slackSender{cfg: cfg}
 }
@@ -40,6 +42,9 @@ func (s *slackSender) Channel() Channel {
 }
 
 func (s *slackSender) Send(ctx context.Context, msg Message) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if s.cfg.WebhookURL == "" {
 		return fmt.Errorf("slack webhook URL cannot be empty")
 	}
@@ -76,11 +81,10 @@ func (s *slackSender) Send(ctx context.Context, msg Message) error {
 		Attachments []slackAttachment `json:"attachments"`
 	}
 
-	fields := []slackField{
-		{Title: "Priority", Value: string(msg.Priority), Short: true},
-	}
-	for k, v := range msg.Metadata {
-		fields = append(fields, slackField{Title: k, Value: v, Short: true})
+	fields := make([]slackField, 0, 1+len(msg.Metadata))
+	fields = append(fields, slackField{Title: "Priority", Value: string(msg.Priority), Short: true})
+	for _, k := range slices.Sorted(maps.Keys(msg.Metadata)) {
+		fields = append(fields, slackField{Title: k, Value: msg.Metadata[k], Short: true})
 	}
 
 	payload := slackPayload{
@@ -101,7 +105,7 @@ func (s *slackSender) Send(ctx context.Context, msg Message) error {
 
 	data, _ := json.Marshal(payload)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.WebhookURL, bytes.NewReader(data))
+	req, err := newValidatedPostRequest(ctx, s.cfg.WebhookURL, true, bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("failed to create http request: %w", err)
 	}
@@ -109,14 +113,14 @@ func (s *slackSender) Send(ctx context.Context, msg Message) error {
 
 	resp, err := s.cfg.HTTPClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("slack webhook post failed: %w", err)
+		return fmt.Errorf("slack webhook post failed: %s", redactSecrets(err.Error(), s.cfg.WebhookURL))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode >= 400 {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("slack webhook returned status %d: %s", resp.StatusCode, string(bodyBytes))
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return fmt.Errorf("slack webhook returned status %d: %s", resp.StatusCode, readBoundedErrorBody(resp.Body, s.cfg.WebhookURL))
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorResponseBytes))
 
 	return nil
 }

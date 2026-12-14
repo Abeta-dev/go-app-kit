@@ -8,20 +8,23 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"path/filepath"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/andybalholm/brotli"
 )
 
-var filenameReplacer = strings.NewReplacer(
-	"\r", "",
-	"\n", "",
-	"\"", "",
-	"\\", "",
-)
+func stripUnsafeFilenameChars(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == ';' || r == '"' || r == '\'' || r == '\\' {
+			return -1
+		}
+		return r
+	}, s)
+}
 
 var brotliWriterPool = sync.Pool{
 	New: func() any {
@@ -41,12 +44,12 @@ type pooledCompressor interface {
 }
 
 func sanitizeFilename(filename string) string {
-	cleaned := filenameReplacer.Replace(strings.TrimSpace(filename))
+	cleaned := strings.TrimSpace(stripUnsafeFilenameChars(filename))
 	if cleaned == "" {
 		return "export.csv"
 	}
-	base := filepath.Base(cleaned)
-	if base == "" || base == "." || base == "/" {
+	base := strings.TrimSpace(strings.ReplaceAll(path.Base(cleaned), "/", ""))
+	if base == "" || base == "." || base == ".." {
 		return "export.csv"
 	}
 	return base
@@ -139,18 +142,7 @@ func streamCSV[T any](w io.Writer, columns []Column[T], items []T, opts ...CSVOp
 	allOpts := make([]CSVOption, 0, 2+len(opts))
 	allOpts = append(allOpts, WithBOM(true), WithCRLF(true))
 	allOpts = append(allOpts, opts...)
-
-	streamer := NewCSVStreamer[T](w, columns, allOpts...)
-
-	if err := streamer.WriteHeader(); err != nil {
-		return fmt.Errorf("failed to write CSV headers: %w", err)
-	}
-
-	if err := streamer.WriteRows(items); err != nil {
-		return fmt.Errorf("failed to stream CSV rows: %w", err)
-	}
-
-	return streamer.Flush()
+	return writeCSV(w, columns, items, allOpts...)
 }
 
 func streamWithPooledCompressor[T any](w http.ResponseWriter, pool *sync.Pool, encoding string, columns []Column[T], items []T, opts ...CSVOption) error {

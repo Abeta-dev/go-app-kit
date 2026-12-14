@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Existing immutable tag to verify and release (for example v0.9.3)'
+        description: 'Existing immutable tag to verify and release (for example v0.10.0)'
         required: true
         type: string
 
