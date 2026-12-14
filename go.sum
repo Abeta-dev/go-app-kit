@@ -8,10 +8,10 @@ github.com/Microsoft/go-winio v0.6.2 h1:F2VQgta7ecxGYO8k3ZZz3RS8fVIXVxONVUPlNERo
 github.com/Microsoft/go-winio v0.6.2/go.mod h1:yd8OoFMLzJbo9gZq8j5qaps8bJ9aShtEA8Ipt1oGCvU=
 github.com/SebastiaanKlippert/go-wkhtmltopdf v1.9.4 h1:OLRNjhL6jHWialJCr5NX3fBfy7GooOkdgiHMaJIBYe4=
 github.com/SebastiaanKlippert/go-wkhtmltopdf v1.9.4/go.mod h1:SQq4xfIdvf6WYKSDxAJc+xOJdolt+/bc1jnQKMtPMvQ=
-github.com/abeta-dev/go-fintech-india v0.8.0 h1:sD2G+6pDQvW9R0SeWqv/zyCwfe0kh9j/DIK0a5gQTEk=
-github.com/abeta-dev/go-fintech-india v0.8.0/go.mod h1:P/+KoMiiQBOXAusvtcFyV2cXhONQGt5XiL4ZspE1IPs=
-github.com/abeta-dev/go-libs v0.9.0 h1:iI9IRp3qAVsAEdc5sQBJtUmu/qVfrWCgAGl5VhxbzMQ=
-github.com/abeta-dev/go-libs v0.9.0/go.mod h1:bSSxLQ78dJTwGT34ltIWvWL9aDxjraAze3GEdjofE9U=
+github.com/abeta-dev/go-fintech-india v0.9.0 h1:hINFy1uP2JFM2PH4Cg9Qh3pSpBtm5r9CbKld1cthHIw=
+github.com/abeta-dev/go-fintech-india v0.9.0/go.mod h1:P/+KoMiiQBOXAusvtcFyV2cXhONQGt5XiL4ZspE1IPs=
+github.com/abeta-dev/go-libs v0.10.0 h1:hGLoDD5NF7LLQohV+uY3grcdUN2LZcnGOKO5+oswv50=
+github.com/abeta-dev/go-libs v0.10.0/go.mod h1:bSSxLQ78dJTwGT34ltIWvWL9aDxjraAze3GEdjofE9U=
 github.com/andybalholm/brotli v1.3.0 h1:IdkhjSe/+34U+fP7FSR2Q6Poj1hnHUa2GoWmzXJd6qY=
 github.com/andybalholm/brotli v1.3.0/go.mod h1:rzTDkvFWvIrjDXZHkuS16NPggd91W3kUSvPlQ1pLaKY=
 github.com/cenkalti/backoff/v4 v4.3.0 h1:MyRJ/UdXutAwSAT+s3wNd7MfTIcy71VQueUuFK343L8=
