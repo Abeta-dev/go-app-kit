@@ -8,7 +8,8 @@ Zero-leak object storage abstraction and deterministic HMAC-SHA256 presigned URL
 
 - **Durable Local Atomic Filesystem Archiving (`NewLocalStore`)**: Persisting sensitive local artifacts (desktop BFF state, offline PDFs, audit exports) using sibling temporary files, owner-only `0600` file / `0700` directory permissions, `fsync`, and atomic `os.Rename` with zero partial writes on failure.
 - **Archiving Generated PDF Tax Invoices & Receipts**: Storing compiled `pdf.GenerateFromTemplate` buffers with immutable SHA-256 content digests (`SHA256Hex`), byte-size enforcement (`WithMaxObjectBytes` / `WithLocalMaxObjectBytes`), and defensive metadata cloning.
-- **Time-Bounded Presigned Download & Upload Links**: Generating HMAC-SHA256-authenticated `GET` and `PUT` URLs (`PresignGet`, `PresignPut`, `VerifyPresignedURL`) with strict TTL and MIME `Content-Type` binding.
+- **Dual-Scope Public/Private Isolation & Staged Promotion (`NewScopedStore`, `Promote`)**: Separating public CDN objects (`public/`) from confidential tenant artifacts (`private/`) so private objects can never be written to or exposed via `PublicURL` (`ErrScopeViolation`), with constant-time SHA-256 checksum verification (`ErrChecksumMismatch`) when promoting staged uploads.
+- **Time-Bounded & Attachment-Safe Presigned Download/Upload Links**: Generating HMAC-SHA256-authenticated `GET` and `PUT` URLs (`PresignGet`, `PresignPut`, `PresignGetWithOptions`, `VerifyPresignedURL`) with strict TTL, MIME `Content-Type` binding, and sanitized signed `Content-Disposition` headers.
 - **Deterministic In-Memory Integration Testing**: Testing invoice archiving and presigned download workflows without requiring external S3/MinIO containers or local filesystem temp files.
 
 ---
@@ -19,7 +20,8 @@ Zero-leak object storage abstraction and deterministic HMAC-SHA256 presigned URL
 2. **Path-Traversal & Key Hygiene (`ValidateKey`)**: Rejects empty keys, leading or trailing slashes, empty path segments (`//`), `.` or `..` traversal segments, Windows backslashes, and null bytes (`ErrInvalidKey`).
 3. **Bounded Memory & Size Guard (`WithMaxObjectBytes`)**: Reads upload streams via `io.LimitReader(body, maxObjectBytes+1)` so oversized uploads fail fast with `ErrObjectTooLarge` without exhausting heap memory.
 4. **Cryptographic Content Addressing (`ObjectMeta.SHA256Hex`)**: Automatically computes the hex-encoded SHA-256 digest of every stored object and defensively clones `Metadata` maps on `Put`, `Get`, and `Head`.
-5. **Constant-Time HMAC-SHA256 Presigned URLs (`PresignGet`, `PresignPut`, `VerifyPresignedURL`)**: Binds HTTP method, object key, content type, and Unix expiration timestamp into a deterministic HMAC-SHA256 signature verified with `hmac.Equal`.
+5. **Dual-Scope Prefix Isolation & Checksum-Verified Promotion (`ScopedStore`)**: Enforces non-overlapping `public/` and `private/` prefixes (`WithPublicPrefix`, `WithPrivatePrefix`, `WithPublicBaseURL`), refuses private keys on `PublicURL` with `ErrScopeViolation`, and promotes staged keys via `Promote` after verifying the computed SHA-256 digest (`ErrChecksumMismatch`).
+6. **Constant-Time Attachment-Safe HMAC-SHA256 Presigned URLs (`PresignGet`, `PresignPut`, `PresignGetWithOptions`, `VerifyPresignedURL`)**: Binds HTTP method, object key, content type, Unix expiration timestamp, and sanitized `response-content-disposition` / `response-content-type` overrides into a deterministic HMAC-SHA256 signature verified with `hmac.Equal`.
 
 ---
 

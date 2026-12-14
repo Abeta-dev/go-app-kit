@@ -1,8 +1,8 @@
-# System Architecture & Design Blueprint — `go-app-kit` (`v0.9.3`)
+# System Architecture & Design Blueprint — `go-app-kit` (`v0.10.0`)
 
 > **Step 2 of the Mandatory Grounding Order** (`AGENTS.md` -> **`docs/ARCHITECTURE.md`** -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.9.3`, Go `1.26.0`, `100.0%` statement coverage).
+This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.10.0`, Go `1.26.0`, `100.0%` statement coverage).
 
 ---
 
@@ -30,9 +30,9 @@ flowchart TB
         end
         subgraph "Lightweight Tier (zero pgx, zero gin, zero go-fintech-india)"
             PDF["pdf\n(ChromiumRenderer +\nPureGoRenderer + GST templates)"]
-            Notif["notifications\n(Broker + SMTP/Brevo/Slack/\nWhatsApp/SMS/Webhook)"]
+            Notif["notifications\n(Broker + SMTP/Brevo/Resend/\nQuietHours/WhatsApp/SMS/Webhook)"]
             Export["export\n(CSVStreamer[T] +\nBrotli/Gzip HTTP)"]
-            Storage["storage\n(LocalStore 0600 +\nMemoryStore + HMAC Presign)"]
+            Storage["storage\n(LocalStore 0600 + ScopedStore +\nPromote + HMAC Presign)"]
             Sched["scheduler\n(Scheduler + FileLeaseStore\nflock/PID + MemoryLeaseStore)"]
             Expiry["expirywatch\n(Evaluate + Alerts +\nCompliancePct)"]
             Consent["consent\n(NewReceipt + HashIP +\nSummarize)"]
@@ -69,9 +69,9 @@ flowchart TB
 | **`outbox`** | `Store`, `Publisher`, `DBOperator` | `PGStore`, `Relay`, `PublisherFunc` | `SELECT ... FOR UPDATE SKIP LOCKED` + UUID `lease_token` fencing against stale workers. |
 | **`audit`** | `Recorder`, `DBOperator` | `PGRecorder` | Tamper-evident SHA-256 hash chain (`ComputeHash`, `PrevHash`, `Hash`), JSON diffing (`ComputeDiff`), append-only trigger DDL. |
 | **`pdf`** | `Renderer` | `ChromiumRenderer`, `PureGoRenderer`, legacy `WkhtmlRenderer` | Ephemeral loopback HTTP server for Chromium (SSRF isolation, no `file://` access), bounded concurrency semaphore, `html/template` auto-escaping. |
-| **`notifications`** | `Sender` | `SMTPSender`, `BrevoSender`, `WhatsAppSender`, `SMSSender`, `SlackSender`, `WebhookSender` | Bounded workerpool `SendAsync`, constant-time HMAC-SHA256 `WebhookVerifier` with replay-window enforcement. |
+| **`notifications`** | `Sender` | `SMTPSender`, `BrevoSender`, `ResendSender`, `WhatsAppSender`, `SMSSender`, `SlackSender`, `WebhookSender` | Bounded workerpool `SendAsync`, recipient-timezone `QuietHours` deferral, API-key-redacted bounded Resend error snippets, constant-time HMAC-SHA256 `WebhookVerifier` with replay-window enforcement. |
 | **`export`** | `Exporter[T]`, `Column[T]` | `CSVStreamer[T]`, `StreamHTTP[T]`, `StreamHTTPCompressed[T]` | Constant-memory streaming, Excel UTF-8 BOM, formula-injection escaping (`=,+,-,@,\t,\r`), RFC 9110 `Accept-Encoding` negotiation. |
-| **`storage`** | `Store` | `LocalStore`, `MemoryStore` | Strict `ValidateKey` traversal blocking, atomic sibling temp + `0600` + `fsync` + `os.Rename` writes, constant-time HMAC-SHA256 `PresignGet` / `PresignPut` / `VerifyPresignedURL`. |
+| **`storage`** | `Store` | `LocalStore`, `MemoryStore`, `ScopedStore` | Strict `ValidateKey` traversal blocking, dual-scope `public/` vs. `private/` isolation (`ErrScopeViolation`), checksum-verified staged `Promote`, atomic sibling temp + `0600` + `fsync` + `os.Rename` writes, constant-time HMAC-SHA256 `PresignGet` / `PresignPut` / `PresignGetWithOptions` / `VerifyPresignedURL`. |
 | **`scheduler`** | `LeaseStore` | `FileLeaseStore`, `MemoryLeaseStore` | Cross-process OS `flock` + `0600` PID-file lease fencing (`FileLeaseStore`), panic recovery barrier in `RunOnce`, graceful drain in `Start`. |
 | **`expirywatch`** | Stateless (`Evaluate`) | Standard-library pure evaluator | Zero external dependencies; classifies `Item` expirations into `StatusVerified`, `StatusExpiring`, `StatusExpired`, and `StatusPending` with soonest-first `Alerts` and `CompliancePct`. |
 | **`consent`** | Stateless (`NewReceipt`, `Summarize`) | Standard-library consent ledger | Zero external dependencies; validates `Decision`, records salted SHA-256 `HashIP` digests, and computes audience `ResponseRatePct`. |

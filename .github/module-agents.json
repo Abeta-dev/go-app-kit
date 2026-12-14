@@ -56,10 +56,11 @@
         "./notifications"
       ],
       "rules": [
-        "100.0% statement coverage across notifications package (broker, cascade, email, brevo, whatsapp, sms, slack, webhook)",
+        "100.0% statement coverage across notifications package (broker, cascade, email, brevo, resend, quiet_hours, whatsapp, sms, slack, webhook)",
         "Constant-time HMAC-SHA256 signature verification and replay-window enforcement in WebhookVerifier",
+        "ResendSender strict HTTP/HTTPS BaseURL validation, non-redirecting default client, API-key redaction, and DST-safe QuietHours wrap-around semantics",
         "RFC 2047 header encoding, MIME boundary hardening, and Indian DLT SMS / Meta WhatsApp Cloud API payload integrity",
-        "Zero data races under go test -race across bounded workerpool SendAsync fan-out and graceful Close"
+        "Zero data races under go test -race across bounded workerpool SendAsync fan-out, concurrent ResendSender.Send, and graceful Close"
       ]
     },
     {
@@ -113,10 +114,10 @@
         "./storage"
       ],
       "rules": [
-        "100.0% statement coverage across storage package (storage.go, local.go)",
-        "Strict object key path-traversal defense (ValidateKey rejecting .., leading/trailing slashes, backslashes, and null bytes)",
+        "100.0% statement coverage across storage package (storage.go, local.go, scoped.go)",
+        "Strict object key hygiene (ValidateKey rejecting .., leading/trailing slashes, backslashes, ASCII control chars, and ?/# delimiters) and dual-scope ScopedStore isolation + bounded checksum-verified Promote",
         "LocalStore atomic temp-file + fsync + os.Rename writes with 0600 file / 0700 dir permissions and bounded io.LimitReader size guards",
-        "Constant-time HMAC-SHA256 presigned GET/PUT URL generation and verification (PresignGet, PresignPut, VerifyPresignedURL)"
+        "Constant-time attachment-safe HMAC-SHA256 presigned GET/PUT URL generation and verification (PresignGet, PresignPut, PresignGetWithOptions, VerifyPresignedURL)"
       ]
     },
     {

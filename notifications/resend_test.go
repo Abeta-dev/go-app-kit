@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: MIT
+
+package notifications
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestNewResendSender_ValidationAndDefaults(t *testing.T) {
+	t.Parallel()
+
+	sender, err := NewResendSender(ResendConfig{
+		FromEmail: "noreply@example.com",
+	})
+	assert.ErrorIs(t, err, ErrResendAPIKeyMissing)
+	assert.Nil(t, sender)
+
+	sender, err = NewResendSender(ResendConfig{
+		APIKey:    "re_test_mock\r\nX-Injected: 1",
+		FromEmail: "noreply@example.com",
+	})
+	assert.ErrorIs(t, err, ErrResendInvalidAPIKey)
+	assert.Nil(t, sender)
+
+	sender, err = NewResendSender(ResendConfig{
+		APIKey: "re_test_mock_key",
+	})
+	assert.ErrorIs(t, err, ErrResendFromEmailMissing)
+	assert.Nil(t, sender)
+
+	// Invalid BaseURLs rejected at construction time (SSRF / scheme / control chars / userinfo / query / fragment)
+	for _, badURL := range []string{
+		"file:///etc/passwd",
+		"ftp://api.resend.com",
+		"https://",
+		"http://\x7f",
+		"http://[::1",
+		"https://user:pass@api.resend.com",
+		"https://api.resend.com?foo=1",
+		"https://api.resend.com#frag",
+	} {
+		sender, err = NewResendSender(ResendConfig{
+			APIKey:    "re_test_mock_key",
+			FromEmail: "noreply@example.com",
+			BaseURL:   badURL,
+		})
+		assert.ErrorIs(t, err, ErrResendInvalidBaseURL, "expected ErrResendInvalidBaseURL for %q", badURL)
+		assert.Nil(t, sender)
+	}
+
+	// Valid config with defaults (FromName strips control chars, angle brackets, and quotes)
+	sender, err = NewResendSender(ResendConfig{
+		APIKey:    "re_test_mock_key",
+		FromEmail: "noreply@example.com",
+		FromName:  "Platform \"Alerts\" <spoof@evil.com>\r\n",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, sender)
+	assert.Equal(t, ChannelEmail, sender.Channel())
+	assert.Equal(t, "Platform Alerts spoof@evil.com", sender.cfg.FromName)
+	assert.Equal(t, defaultResendBaseURL, sender.cfg.BaseURL)
+	assert.Equal(t, defaultResendTimeout, sender.cfg.HTTPClient.Timeout)
+	assert.Equal(t, "https://api.resend.com/emails", sender.endpointURL())
+
+	// Valid config with custom Timeout and explicit /emails BaseURL
+	customSender, err := NewResendSender(ResendConfig{
+		APIKey:    "re_test_mock_key",
+		FromEmail: "noreply@example.com",
+		BaseURL:   "https://api.resend.com/emails/",
+		Timeout:   5 * time.Second,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Second, customSender.cfg.HTTPClient.Timeout)
+	assert.Equal(t, "https://api.resend.com/emails", customSender.endpointURL())
+}
+
+func TestResendSender_Send_SuccessAndHeaders(t *testing.T) {
+	t.Parallel()
+
+	var receivedHeaders http.Header
+	var receivedBody resendSendEmailRequest
+	var receivedPath string
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedPath = r.URL.Path
+		receivedHeaders = r.Header.Clone()
+		err := json.NewDecoder(r.Body).Decode(&receivedBody)
+		assert.NoError(t, err)
+
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"email_01J9XYZ"}`))
+	}))
+	defer ts.Close()
+
+	sender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_token_123",
+		FromEmail:  "billing@example.com",
+		FromName:   "Enterprise Billing",
+		BaseURL:    ts.URL,
+		HTTPClient: ts.Client(),
+	})
+	require.NoError(t, err)
+
+	attachmentData := []byte("%PDF-1.4 sample invoice")
+	msg := Message{
+		ID:         "msg-resend-1",
+		Title:      "Monthly Statement Ready",
+		Body:       "Your statement is ready for review.",
+		Recipients: []string{" finance@example.com ", "  ", "ops@example.com"},
+		Channels:   []Channel{ChannelEmail},
+		Metadata: map[string]string{
+			"html":            "<p>Your statement is ready.</p>",
+			"reply_to":        "support@example.com\x00\r\n",
+			"idempotency_key": "stmt-2026-12-001\x00\r\n",
+		},
+		Attachments: []Attachment{
+			{
+				Filename:    "statement.pdf",
+				ContentType: "application/pdf",
+				Data:        attachmentData,
+			},
+		},
+	}
+
+	err = sender.Send(context.Background(), msg)
+	require.NoError(t, err)
+
+	assert.Equal(t, "/emails", receivedPath)
+	assert.Equal(t, "Bearer re_test_token_123", receivedHeaders.Get("Authorization"))
+	assert.Equal(t, "application/json", receivedHeaders.Get("Content-Type"))
+	assert.Equal(t, "application/json", receivedHeaders.Get("Accept"))
+	assert.Equal(t, "stmt-2026-12-001", receivedHeaders.Get("Idempotency-Key"))
+
+	assert.Equal(t, "Enterprise Billing <billing@example.com>", receivedBody.From)
+	assert.Equal(t, []string{"finance@example.com", "ops@example.com"}, receivedBody.To)
+	assert.Equal(t, "Monthly Statement Ready", receivedBody.Subject)
+	assert.Equal(t, "Your statement is ready for review.", receivedBody.Text)
+	assert.Equal(t, "<p>Your statement is ready.</p>", receivedBody.HTML)
+	assert.Equal(t, "support@example.com", receivedBody.ReplyTo)
+	require.Len(t, receivedBody.Attachments, 1)
+	assert.Equal(t, "statement.pdf", receivedBody.Attachments[0].Filename)
+	assert.Equal(t, base64.StdEncoding.EncodeToString(attachmentData), receivedBody.Attachments[0].Content)
+}
+
+func TestResendSender_Send_HTMLBodyAndNoFromName(t *testing.T) {
+	t.Parallel()
+
+	var receivedBody resendSendEmailRequest
+	var receivedIdem string
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedIdem = r.Header.Get("Idempotency-Key")
+		_ = json.NewDecoder(r.Body).Decode(&receivedBody)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"email_02"}`))
+	}))
+	defer ts.Close()
+
+	sender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_token_456",
+		FromEmail:  "alerts@example.com",
+		BaseURL:    ts.URL + "/emails",
+		HTTPClient: ts.Client(),
+	})
+	require.NoError(t, err)
+
+	err = sender.Send(context.Background(), Message{
+		Title:      "System Alert",
+		Body:       "Plain body",
+		HTMLBody:   "<strong>HTML body takes precedence</strong>",
+		Recipients: []string{"admin@example.com"},
+		Metadata: map[string]string{
+			"html": "<p>ignored when HTMLBody is populated</p>",
+		},
+	})
+	require.NoError(t, err)
+
+	assert.Empty(t, receivedIdem)
+	assert.Equal(t, "alerts@example.com", receivedBody.From)
+	assert.Equal(t, "<strong>HTML body takes precedence</strong>", receivedBody.HTML)
+	assert.Empty(t, receivedBody.ReplyTo)
+}
+
+func TestResendSender_Send_ErrorPathsAndKeyRedaction(t *testing.T) {
+	t.Parallel()
+
+	const secretKey = "re_test_super_secret_token"
+
+	// 1. Non-2xx response with large body echoing API key (must be bounded and redacted)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte("rate_limit_exceeded token=" + secretKey + " " + strings.Repeat("x", 2048)))
+	}))
+	defer ts.Close()
+
+	sender, err := NewResendSender(ResendConfig{
+		APIKey:     secretKey,
+		FromEmail:  "noreply@example.com",
+		BaseURL:    ts.URL,
+		HTTPClient: ts.Client(),
+	})
+	require.NoError(t, err)
+
+	err = sender.Send(context.Background(), Message{
+		Title:      "Rate Limit Test",
+		Body:       "Hello",
+		Recipients: []string{"user@example.com"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "resend api error (status 429)")
+	assert.Contains(t, err.Error(), "[REDACTED]")
+	assert.NotContains(t, err.Error(), secretKey)
+	assert.LessOrEqual(t, len(err.Error()), maxResendErrorBodyBytes+128)
+
+	// 2. Context canceled
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = sender.Send(ctx, Message{
+		Title:      "Canceled",
+		Body:       "Hello",
+		Recipients: []string{"user@example.com"},
+	})
+	assert.ErrorIs(t, err, context.Canceled)
+
+	// 3. Empty recipients / blank recipients
+	err = sender.Send(context.Background(), Message{
+		Title:      "Missing Recipients",
+		Body:       "Hello",
+		Recipients: []string{"  ", "\r\n"},
+	})
+	assert.ErrorIs(t, err, ErrEmptyRecipients)
+
+	// 4. Empty subject
+	err = sender.Send(context.Background(), Message{
+		Title:      "  \r\n ",
+		Body:       "Hello",
+		Recipients: []string{"user@example.com"},
+	})
+	assert.ErrorIs(t, err, ErrResendSubjectMissing)
+
+	// 5. Invalid BaseURL -> NewRequestWithContext error (white-box zero-validation guard)
+	badURLSender := &ResendSender{
+		cfg: ResendConfig{
+			APIKey:     "re_test_key",
+			FromEmail:  "noreply@example.com",
+			BaseURL:    "http://\x7f",
+			HTTPClient: http.DefaultClient,
+		},
+	}
+	err = badURLSender.Send(context.Background(), Message{
+		Title:      "Bad URL",
+		Body:       "Hello",
+		Recipients: []string{"user@example.com"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to create resend request")
+
+	// 5b. Default HTTPClient refuses redirects (prevents POST->GET conversion and token forwarding)
+	redirectedTargetCalled := false
+	targetTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectedTargetCalled = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetTS.Close()
+
+	redirectTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetTS.URL, http.StatusFound)
+	}))
+	defer redirectTS.Close()
+
+	noRedirectSender, err := NewResendSender(ResendConfig{
+		APIKey:    "re_test_redirect_key",
+		FromEmail: "noreply@example.com",
+		BaseURL:   redirectTS.URL,
+	})
+	require.NoError(t, err)
+	err = noRedirectSender.Send(context.Background(), Message{
+		Title:      "Redirect Test",
+		Body:       "Hello",
+		Recipients: []string{"user@example.com"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "status 302")
+	assert.False(t, redirectedTargetCalled, "ResendSender default client must never follow redirects")
+
+	// 6. Transport failure
+	closedTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	closedTS.Close()
+	failSender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_key",
+		FromEmail:  "noreply@example.com",
+		BaseURL:    closedTS.URL,
+		HTTPClient: closedTS.Client(),
+	})
+	require.NoError(t, err)
+	err = failSender.Send(context.Background(), Message{
+		Title:      "Transport Error",
+		Body:       "Hello",
+		Recipients: []string{"user@example.com"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to send resend email")
+}
+
+func TestResendSender_BrokerIntegration(t *testing.T) {
+	t.Parallel()
+
+	dispatched := make(chan string, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req resendSendEmailRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		dispatched <- req.Subject
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"email_broker_1"}`))
+	}))
+	defer ts.Close()
+
+	resendSender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_broker",
+		FromEmail:  "noreply@example.com",
+		BaseURL:    ts.URL,
+		HTTPClient: ts.Client(),
+	})
+	require.NoError(t, err)
+
+	broker := NewBroker(Config{Workers: 2, QueueSize: 10})
+	defer broker.Close()
+	broker.RegisterSender(resendSender)
+
+	err = broker.Send(context.Background(), Message{
+		ID:         "brk-resend-1",
+		Title:      "Broker Dispatched via Resend",
+		Body:       "Message payload",
+		Recipients: []string{"ops@example.com"},
+		Channels:   []Channel{ChannelEmail},
+	})
+	require.NoError(t, err)
+
+	select {
+	case subject := <-dispatched:
+		assert.Equal(t, "Broker Dispatched via Resend", subject)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for resend email delivery")
+	}
+}
+
+func TestResendSender_ConcurrentSend(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"email_concurrent"}`))
+	}))
+	defer ts.Close()
+
+	sender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_concurrent",
+		FromEmail:  "noreply@example.com",
+		BaseURL:    ts.URL,
+		HTTPClient: ts.Client(),
+	})
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := sender.Send(context.Background(), Message{
+				Title:      "Concurrent Alert",
+				Body:       "Payload",
+				Recipients: []string{"ops@example.com"},
+			})
+			assert.NoError(t, err)
+		}()
+	}
+	wg.Wait()
+}

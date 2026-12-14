@@ -1,6 +1,6 @@
 ---
 name: go-app-kit-storage
-description: "Store generated PDF tax invoices and streaming CSV export artifacts with SHA-256 content digests, key traversal validation, size limits, and deterministic HMAC-SHA256 presigned GET/PUT URLs using github.com/abeta-dev/go-app-kit/storage. Use when building artifact archiving, document download links, or zero-leak object storage workflows."
+description: "Store generated PDF tax invoices and streaming CSV export artifacts with SHA-256 content digests, key traversal validation, size limits, dual-scope public/private isolation (ScopedStore + checksum-verified Promote), and attachment-safe deterministic HMAC-SHA256 presigned GET/PUT URLs using github.com/abeta-dev/go-app-kit/storage. Use when building artifact archiving, dual-bucket routing, safe upload promotion, or document download links."
 ---
 
 # `go-app-kit/storage` — Object Storage & Presigned URL Subskill
@@ -10,10 +10,12 @@ Use this skill when archiving compiled `pdf` documents, storing `export` CSV rep
 ## 1. Security & Memory Guarantees
 
 - **Local Atomic Filesystem Store (`NewLocalStore`)**: Streams payloads into sibling temporary files with `0600` permissions (`WithFilePerm`), computes SHA-256 digests on the fly while enforcing `WithLocalMaxObjectBytes`, calls `fsync`, and atomically renames both the object payload and JSON metadata sidecar into place with zero partial writes on failure.
-- **Strict Key Traversal Guard (`ValidateKey`)**: Rejects empty keys, leading or trailing slashes, empty path segments (`//`), `.` or `..` path traversal segments, Windows backslashes, and null bytes (`ErrInvalidKey`).
+- **Strict Key Traversal Guard (`ValidateKey`)**: Rejects empty keys, leading or trailing slashes, empty path segments (`//`), `.` or `..` path traversal segments, Windows backslashes, ASCII control characters (including null bytes and CRLF), and URL query/fragment delimiters (`?`, `#`) (`ErrInvalidKey`).
 - **Bounded Memory Stream Reading (`WithMaxObjectBytes` / `WithLocalMaxObjectBytes`)**: Enforces size limits via `io.LimitReader(body, maxObjectBytes+1)` and returns `ErrObjectTooLarge` without unbounded heap allocations.
 - **SHA-256 Content Digest & Defensive Cloning**: Computes `ObjectMeta.SHA256Hex` on `Put` and defensively clones `Metadata` maps on `Put`, `Get`, and `Head`.
-- **Constant-Time HMAC-SHA256 Presigned URLs (`PresignGet`, `PresignPut`, `VerifyPresignedURL`)**: Signs HTTP method, object key, content type (for `PUT`), and Unix expiration timestamp, verifying signatures with `hmac.Equal`.
+- **Dual-Scope Public/Private Isolation (`NewScopedStore`, `ScopePublic`, `ScopePrivate`)**: Enforces strict prefix routing (`public/` -> `publicStore`, `private/` -> `privateStore`, configurable via `WithPublicPrefix`/`WithPrivatePrefix`), rejecting unscoped keys and private `PublicURL` requests with `ErrScopeViolation`.
+- **Checksum-Verified Staged Promotion (`ScopedStore.Promote`)**: Validates both source and destination keys, reads through a bounded `io.LimitReader` capped to the destination store's byte limit (`ErrObjectTooLarge`), verifies the actual read bytes' SHA-256 digest in constant time against non-empty `expectedSHA256` (failing closed on whitespace-only digests with `ErrChecksumMismatch`), writes verified bytes to the destination store, and removes the staging key.
+- **Attachment-Safe Constant-Time HMAC-SHA256 Presigned URLs (`PresignGet`, `PresignPut`, `PresignGetWithOptions`, `VerifyPresignedURL`)**: Percent-encodes key path segments, strips control characters, Unicode bidi overrides, quotes, semicolons, and traversal paths from `Content-Disposition` filenames, signs HTTP method, object key, content type, Unix expiration timestamp, and `response-content-disposition` / `response-content-type` overrides, and verifies signatures with `hmac.Equal` while rejecting encoded slash/traversal smuggling, malformed queries, control characters, and duplicate signed query parameters.
 
 ---
 
@@ -61,5 +63,45 @@ func ArchiveAndPresignInvoice(ctx context.Context, rootDir string, pdfBytes []by
 		return storage.ObjectMeta{}, storage.PresignedURL{}, err
 	}
 	return meta, presigned, nil
+}
+```
+
+---
+
+## 3. Dual-Scope Isolation, Checksum-Verified Promotion & Attachment-Safe Presigned Downloads
+
+```go
+scoped, err := storage.NewScopedStore(
+	publicStore,
+	privateStore,
+	storage.WithPublicBaseURL("https://cdn.example.com"),
+)
+if err != nil {
+	return err
+}
+
+// Promote a staged upload from private/ to public/ after verifying exact SHA-256 digest
+info, err := scoped.Promote(ctx, "private/staging/report.pdf", "public/reports/report.pdf", expectedSHA256)
+if err != nil {
+	return err
+}
+
+// Generate attachment-safe presigned GET URL with signed Content-Disposition and Content-Type
+downloadURL, err := storage.PresignGetWithOptions(
+	"https://files.example.com",
+	info.Key,
+	15*time.Minute,
+	signingSecret,
+	storage.PresignOptions{
+		Filename:    "quarterly-report.pdf",
+		Attachment:  true,
+		ContentType: "application/pdf",
+	},
+)
+if err != nil {
+	return err
+}
+if err := storage.VerifyPresignedURL("https://files.example.com", signingSecret, downloadURL, http.MethodGet, time.Now().UTC()); err != nil {
+	return err
 }
 ```

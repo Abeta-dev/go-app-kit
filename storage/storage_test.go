@@ -45,6 +45,11 @@ func TestValidateKey(t *testing.T) {
 		"invoices/./current.pdf",
 		`invoices\windows\path.pdf`,
 		"invoices/null\x00byte.pdf",
+		"invoices/newline\ninjection.pdf",
+		"invoices/cr\rinjection.pdf",
+		"invoices/del\x7fchar.pdf",
+		"invoices/query?expires=9999999999",
+		"invoices/frag#section",
 	}
 	for _, k := range invalidKeys {
 		if err := storage.ValidateKey(k); !errors.Is(err, storage.ErrInvalidKey) {
@@ -67,6 +72,17 @@ func TestNewMemoryStore_OptionsValidation(t *testing.T) {
 	}
 	if _, err := storage.NewMemoryStore(storage.WithBaseURL("https://")); !errors.Is(err, storage.ErrInvalidBaseURL) {
 		t.Fatalf("expected ErrInvalidBaseURL for missing host, got %v", err)
+	}
+	for _, badBase := range []string{
+		"https://user:pass@files.local",
+		"https://files.local?foo=1",
+		"https://files.local#frag",
+		"https://files.local/a\r\nb",
+		"https://files.local/\x7f",
+	} {
+		if _, err := storage.NewMemoryStore(storage.WithBaseURL(badBase)); !errors.Is(err, storage.ErrInvalidBaseURL) {
+			t.Fatalf("expected ErrInvalidBaseURL for %q, got %v", badBase, err)
+		}
 	}
 	if _, err := storage.NewMemoryStore(storage.WithSigningSecret(nil)); !errors.Is(err, storage.ErrEmptySigningSecret) {
 		t.Fatalf("expected ErrEmptySigningSecret for nil secret, got %v", err)
@@ -265,6 +281,9 @@ func TestMemoryStore_PresignAndVerify(t *testing.T) {
 	if _, err := store.PresignPut(ctx, "invoices/INV-1.pdf", "", time.Minute); !errors.Is(err, storage.ErrEmptyContentType) {
 		t.Fatalf("expected ErrEmptyContentType on PresignPut, got %v", err)
 	}
+	if _, err := store.PresignPut(ctx, "invoices/INV-1.pdf", "application/pdf\n9999999999", time.Minute); !errors.Is(err, storage.ErrEmptyContentType) {
+		t.Fatalf("expected ErrEmptyContentType on PresignPut with control-char contentType, got %v", err)
+	}
 	if _, err := store.PresignPut(ctx, "invoices/INV-1.pdf", "application/pdf", -time.Second); !errors.Is(err, storage.ErrInvalidExpiry) {
 		t.Fatalf("expected ErrInvalidExpiry on PresignPut with negative TTL, got %v", err)
 	}
@@ -300,6 +319,15 @@ func TestMemoryStore_PresignAndVerify(t *testing.T) {
 	}
 	if err := store.VerifyPresignedURL("https://objects.abeta.dev/../bad?expires=1&sig=abc", http.MethodGet, baseTime); !errors.Is(err, storage.ErrInvalidKey) {
 		t.Fatalf("expected ErrInvalidKey for traversal key in URL, got %v", err)
+	}
+	if err := store.VerifyPresignedURL("https://objects.abeta.dev/public%2fsecret.pdf?expires=1&sig=abc", http.MethodGet, baseTime); !errors.Is(err, storage.ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey for encoded slash key smuggling, got %v", err)
+	}
+	if err := store.VerifyPresignedURL("https://objects.abeta.dev/public/%2e%2e/secret.pdf?expires=1&sig=abc", http.MethodGet, baseTime); !errors.Is(err, storage.ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey for encoded traversal key in URL, got %v", err)
+	}
+	if err := store.VerifyPresignedURL("https://objects.abeta.dev/invoices/INV-1.pdf?expires=1&sig=abc&bad=%zz", http.MethodGet, baseTime); !errors.Is(err, storage.ErrEmptySigningSecret) {
+		t.Fatalf("expected ErrEmptySigningSecret for malformed query string, got %v", err)
 	}
 	if err := store.VerifyPresignedURL("https://objects.abeta.dev/invoices/INV-1.pdf", http.MethodGet, baseTime); !errors.Is(err, storage.ErrInvalidExpiry) {
 		t.Fatalf("expected ErrInvalidExpiry for missing query params, got %v", err)

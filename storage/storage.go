@@ -78,12 +78,13 @@ type Store interface {
 
 // ValidateKey enforces strict object key hygiene, rejecting empty keys,
 // leading or trailing slashes, empty segments, "." or ".." path traversal segments,
-// backslashes, and null bytes.
+// backslashes, ASCII control characters (including null bytes and CRLF),
+// and URL query/fragment delimiters ("?" and "#").
 func ValidateKey(key string) error {
 	if key == "" || strings.HasPrefix(key, "/") || strings.HasSuffix(key, "/") {
 		return ErrInvalidKey
 	}
-	if strings.Contains(key, "\\") || strings.ContainsRune(key, '\x00') {
+	if strings.ContainsAny(key, "\\?#") || hasControlChar(key) {
 		return ErrInvalidKey
 	}
 	for _, seg := range strings.Split(key, "/") {
@@ -92,6 +93,15 @@ func ValidateKey(key string) error {
 		}
 	}
 	return nil
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // Option configures a MemoryStore instance.
@@ -296,9 +306,24 @@ func (s *MemoryStore) PresignPut(ctx context.Context, key, contentType string, t
 }
 
 // VerifyPresignedURL validates the base URL origin, object key, expiration timestamp,
-// and constant-time HMAC-SHA256 signature of a presigned URL.
+// optional response header overrides, and constant-time HMAC-SHA256 signature of a presigned URL.
 func (s *MemoryStore) VerifyPresignedURL(rawURL, method string, now time.Time) error {
 	return verifyPresignedURL(s.baseURL, s.signingSecret, rawURL, method, now)
+}
+
+// VerifyPresignedURL validates a presigned URL against baseURL and secret,
+// checking origin prefix, key hygiene, expiration timestamp, optional signed
+// response-content-disposition / response-content-type overrides, and constant-time
+// HMAC-SHA256 signature authenticity.
+func VerifyPresignedURL(baseURL string, secret []byte, rawURL, method string, now time.Time) error {
+	validatedBaseURL, err := validateBaseURL(baseURL)
+	if err != nil {
+		return err
+	}
+	if len(secret) == 0 {
+		return ErrEmptySigningSecret
+	}
+	return verifyPresignedURL(validatedBaseURL, secret, rawURL, method, now)
 }
 
 func presignGet(ctx context.Context, baseURL string, secret []byte, nowFn func() time.Time, key string, ttl time.Duration) (PresignedURL, error) {
@@ -321,7 +346,7 @@ func presignGet(ctx context.Context, baseURL string, secret []byte, nowFn func()
 	q.Set("sig", sig)
 
 	return PresignedURL{
-		URL:       fmt.Sprintf("%s/%s?%s", baseURL, key, q.Encode()),
+		URL:       fmt.Sprintf("%s/%s?%s", baseURL, escapeKeyPath(key), q.Encode()),
 		Method:    http.MethodGet,
 		ExpiresAt: expiresAt,
 		Signature: sig,
@@ -336,7 +361,7 @@ func presignPut(ctx context.Context, baseURL string, secret []byte, nowFn func()
 		return PresignedURL{}, err
 	}
 	trimmedCT := strings.TrimSpace(contentType)
-	if trimmedCT == "" {
+	if trimmedCT == "" || hasControlChar(trimmedCT) {
 		return PresignedURL{}, ErrEmptyContentType
 	}
 	if ttl <= 0 {
@@ -353,30 +378,58 @@ func presignPut(ctx context.Context, baseURL string, secret []byte, nowFn func()
 	q.Set("sig", sig)
 
 	return PresignedURL{
-		URL:       fmt.Sprintf("%s/%s?%s", baseURL, key, q.Encode()),
+		URL:       fmt.Sprintf("%s/%s?%s", baseURL, escapeKeyPath(key), q.Encode()),
 		Method:    http.MethodPut,
 		ExpiresAt: expiresAt,
 		Signature: sig,
 	}, nil
 }
 
-func verifyPresignedURL(baseURL string, secret []byte, rawURL, method string, now time.Time) error {
+func parsePresignedRequest(baseURL, rawURL string) (string, url.Values, error) {
 	prefix := baseURL + "/"
 	if !strings.HasPrefix(rawURL, prefix) {
-		return ErrInvalidBaseURL
+		return "", nil, ErrInvalidBaseURL
 	}
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
-		return ErrInvalidBaseURL
+		return "", nil, ErrInvalidBaseURL
 	}
 
 	rest := strings.TrimPrefix(rawURL, prefix)
-	keyPart, _, _ := strings.Cut(rest, "?")
+	keyRaw, _, _ := strings.Cut(rest, "?")
+	keyPart, err := unescapeKeyPath(keyRaw)
+	if err != nil {
+		return "", nil, err
+	}
 	if err := ValidateKey(keyPart); err != nil {
+		return "", nil, err
+	}
+
+	query, err := url.ParseQuery(parsed.RawQuery)
+	if err != nil || hasDuplicateSignedParams(query) {
+		return "", nil, ErrEmptySigningSecret
+	}
+	return keyPart, query, nil
+}
+
+func unescapeKeyPath(raw string) (string, error) {
+	segments := strings.Split(raw, "/")
+	for i, seg := range segments {
+		unescaped, err := url.PathUnescape(seg)
+		if err != nil || strings.Contains(unescaped, "/") {
+			return "", ErrInvalidKey
+		}
+		segments[i] = unescaped
+	}
+	return strings.Join(segments, "/"), nil
+}
+
+func verifyPresignedURL(baseURL string, secret []byte, rawURL, method string, now time.Time) error {
+	keyPart, query, err := parsePresignedRequest(baseURL, rawURL)
+	if err != nil {
 		return err
 	}
 
-	query := parsed.Query()
 	expiresStr := query.Get("expires")
 	sig := query.Get("sig")
 	if expiresStr == "" || sig == "" {
@@ -393,23 +446,74 @@ func verifyPresignedURL(baseURL string, secret []byte, rawURL, method string, no
 		return ErrEmptyContentType
 	}
 
-	expectedSig := computeHMACSignature(secret, method, keyPart, contentType, expiresStr)
+	responseDisposition := query.Get("response-content-disposition")
+	responseContentType := query.Get("response-content-type")
+	if hasUnsafeQueryValue(method, contentType, responseDisposition, responseContentType) {
+		return ErrEmptySigningSecret
+	}
+
+	expectedSig := computeHMACSignatureWithResponseOpts(
+		secret,
+		method,
+		keyPart,
+		contentType,
+		expiresStr,
+		responseDisposition,
+		responseContentType,
+	)
 	if !hmac.Equal([]byte(sig), []byte(expectedSig)) {
 		return ErrEmptySigningSecret
 	}
 	return nil
 }
 
+func hasDuplicateSignedParams(query url.Values) bool {
+	for _, name := range []string{
+		"expires",
+		"sig",
+		"content_type",
+		"response-content-disposition",
+		"response-content-type",
+	} {
+		if len(query[name]) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnsafeQueryValue(vals ...string) bool {
+	for _, v := range vals {
+		if hasControlChar(v) {
+			return true
+		}
+	}
+	return false
+}
+
 func computeHMACSignature(secret []byte, method, key, contentType, expiresUnix string) string {
+	return computeHMACSignatureWithResponseOpts(secret, method, key, contentType, expiresUnix, "", "")
+}
+
+func computeHMACSignatureWithResponseOpts(
+	secret []byte,
+	method, key, contentType, expiresUnix, responseDisposition, responseContentType string,
+) string {
 	mac := hmac.New(sha256.New, secret)
 	_, _ = io.WriteString(mac, method+"\n"+key+"\n"+contentType+"\n"+expiresUnix)
+	if responseDisposition != "" || responseContentType != "" {
+		_, _ = io.WriteString(mac, "\n"+responseDisposition+"\n"+responseContentType)
+	}
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func validateBaseURL(baseURL string) (string, error) {
 	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if hasControlChar(trimmed) {
+		return "", ErrInvalidBaseURL
+	}
 	parsed, err := url.Parse(trimmed)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return "", ErrInvalidBaseURL
 	}
 	return trimmed, nil
