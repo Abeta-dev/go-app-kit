@@ -1,6 +1,6 @@
 # `notifications`
 
-Unified, multi-channel notification broker supporting SMTP Email with multipart MIME attachments, Brevo Transactional Email API v3, Meta WhatsApp Cloud API v20+, Indian DLT-compliant SMS (`PEID` & `TemplateID`), Slack incoming webhooks with priority color coding, and HMAC-SHA256 signed HTTP webhooks, powered by bounded in-process worker pools.
+Unified, multi-channel notification broker supporting SMTP Email with multipart MIME attachments, Brevo Transactional Email API v3, pure-stdlib Resend HTTP Email API, recipient-timezone quiet-hours deferral (`QuietHours`), Meta WhatsApp Cloud API v20+, Indian DLT-compliant SMS (`PEID` & `TemplateID`), Slack incoming webhooks with priority color coding, 24-hour cascade routing (`EvaluateCascade`), and HMAC-SHA256 signed HTTP webhooks, powered by bounded in-process worker pools.
 
 ---
 
@@ -10,6 +10,7 @@ Unified, multi-channel notification broker supporting SMTP Email with multipart 
 - **Ops & Security Alerting**: Pushing operational alerts to internal Slack channels with visual priority coloring (Critical, High, Normal, Low) and structured key-value metadata.
 - **External Webhook Dispatching**: Emitting webhook events to partner systems with cryptographic HMAC-SHA256 signatures and timestamps to prevent tampering and replay attacks.
 - **24-Hour Service-Window Cascade Routing**: Evaluating cost-optimal channel selection across `ChannelWhatsAppSession`, `ChannelWhatsAppTemplate`, `ChannelDLTSMS`, `ChannelInApp`, and `ChannelEmail` via `EvaluateCascade`.
+- **Resend HTTP Email & Quiet-Hours Deferral**: Dispatching transactional email over the Resend REST API (`NewResendSender`) with `Idempotency-Key`, `reply_to`, HTML body, and API-key-redacted error snippets, and deferring non-urgent alerts outside recipient local quiet windows via `NewQuietHours`.
 - **Non-Blocking Background Delivery**: Offloading slow external network calls (SMTP handshakes, third-party webhook latency) away from HTTP request handlers using bounded worker pools.
 
 ---

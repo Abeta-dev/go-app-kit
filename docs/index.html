@@ -1168,7 +1168,7 @@
       <a href="#" class="brand">
         <div class="brand-logo" aria-hidden="true">G</div>
         <span>go-app-kit</span>
-        <span class="brand-badge">v0.9.3</span>
+        <span class="brand-badge">v0.10.0</span>
       </a>
       <ul class="nav-links">
         <li><a href="#features">Features</a></li>
@@ -1204,13 +1204,13 @@
       <!-- Terminal Install Block -->
       <div class="install-box">
         <span class="install-prompt">$</span>
-        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.9.3</code>
-        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.9.3', this)">Copy</button>
+        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.10.0</code>
+        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.10.0', this)">Copy</button>
       </div>
 
       <!-- Badges Row -->
       <div class="badges-row">
-        <img src="https://img.shields.io/badge/release-v0.9.3-38bdf8.svg?logo=go" alt="Release v0.9.3">
+        <img src="https://img.shields.io/badge/release-v0.10.0-38bdf8.svg?logo=go" alt="Release v0.10.0">
         <img src="https://img.shields.io/badge/CI-passing-10b981.svg?logo=github-actions" alt="CI: Passing">
         <img src="https://img.shields.io/badge/Go-1.26.0-00ADD8.svg?logo=go" alt="Go 1.26.0">
         <img src="https://img.shields.io/badge/govulncheck-0%20vulns-10b981.svg" alt="0 Vulns">
@@ -1303,7 +1303,7 @@
               <span class="module-name">notifications</span>
               <span class="module-cov">100.0%</span>
             </div>
-            <div class="module-summary">Multi-channel broker (SMTP Email, Brevo, WhatsApp, SMS, Slack, HMAC-SHA256 Signed Webhooks) via workerpool.</div>
+            <div class="module-summary">Multi-channel broker (SMTP, Brevo, Resend HTTP API, recipient QuietHours, 24h cascade, WhatsApp, SMS, Slack, HMAC Webhooks) via workerpool.</div>
           </div>
           <div class="module-item">
             <div class="module-item-top">
@@ -1324,7 +1324,7 @@
               <span class="module-name">storage</span>
               <span class="module-cov">100.0%</span>
             </div>
-            <div class="module-summary">In-memory &amp; local atomic 0600 filesystem object storage (temp + fsync + rename) with SHA-256 digests and HMAC-SHA256 presigned URLs.</div>
+            <div class="module-summary">In-memory, local atomic 0600 filesystem, &amp; dual-scope public/private storage with checksum Promote and attachment-safe HMAC-SHA256 presigned URLs.</div>
           </div>
           <div class="module-item">
             <div class="module-item-top">
@@ -1508,9 +1508,9 @@
             Unified multi-channel alert broker supporting synchronous and asynchronous delivery powered by bounded workerpools.
           </p>
           <ul class="feat-highlights">
-            <li><strong>SMTP Email:</strong> RFC 2822 / MIME multipart messaging (text/plain, text/html, attachments, and auth).</li>
-            <li><strong>Slack Integration:</strong> Structured webhook adapter with priority color bars (Critical, High, Normal, Low) and metadata fields.</li>
-            <li><strong>HMAC Webhooks:</strong> <code>X-Signature-SHA256</code> tamper-proofing, timestamp binding, and constant-time signature verification.</li>
+            <li><strong>SMTP, Brevo &amp; Resend Email:</strong> RFC 2822 / MIME multipart messaging, Brevo v3 API, and pure-stdlib Resend <code>POST /emails</code> with <code>Idempotency-Key</code>, <code>reply_to</code>, and key-redacted bounded errors.</li>
+            <li><strong>Quiet-Hours &amp; 24h Cascade:</strong> Recipient-timezone <code>QuietHours</code> deferral (daytime &amp; overnight wrap-around) and cost-aware <code>EvaluateCascade</code> routing.</li>
+            <li><strong>Slack &amp; HMAC Webhooks:</strong> Priority-colored Slack blocks plus <code>X-Signature-SHA256</code> tamper-proofing and constant-time replay-window verification.</li>
             <li><strong>Asynchronous Fan-out:</strong> Non-blocking broker dispatching via bounded worker queues keeping APIs sub-20ms.</li>
           </ul>
         </div>
@@ -1602,9 +1602,9 @@
           </p>
           <ul class="feat-highlights">
             <li><strong>Local Atomic Filesystem Store:</strong> <code>NewLocalStore</code> streams into sibling temp files with <code>0600</code> permissions, calls <code>fsync</code>, and atomically renames payload + metadata sidecar.</li>
-            <li><strong>Path-Traversal Guard:</strong> <code>ValidateKey</code> rejects leading/trailing slashes, <code>..</code> traversal segments, backslashes, and null bytes.</li>
-            <li><strong>SHA-256 Content Addressing:</strong> Automatically computes <code>SHA256Hex</code> digests and enforces <code>WithMaxObjectBytes</code> / <code>WithLocalMaxObjectBytes</code> limits.</li>
-            <li><strong>HMAC-SHA256 Presigned URLs:</strong> <code>PresignGet</code>, <code>PresignPut</code>, and constant-time <code>VerifyPresignedURL</code> verification across both memory and local disk stores.</li>
+            <li><strong>Dual-Scope Isolation &amp; Staged Promotion:</strong> <code>NewScopedStore</code> isolates <code>public/</code> vs. <code>private/</code> stores (<code>ErrScopeViolation</code>) and promotes verified uploads via <code>Promote</code> (<code>ErrChecksumMismatch</code>).</li>
+            <li><strong>Path-Traversal Guard &amp; SHA-256 Digests:</strong> <code>ValidateKey</code> blocks traversal segments, backslashes, and null bytes while computing <code>SHA256Hex</code> under bounded byte limits.</li>
+            <li><strong>Attachment-Safe HMAC Presigned URLs:</strong> <code>PresignGet</code>, <code>PresignPut</code>, and <code>PresignGetWithOptions</code> bind sanitized <code>Content-Disposition</code> &amp; <code>response-content-type</code> inside constant-time <code>VerifyPresignedURL</code>.</li>
           </ul>
         </div>
         <div class="feat-action">
@@ -2262,7 +2262,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>notifications</code></strong></td>
-            <td>Multi-channel notification broker (SMTP Email, Brevo, WhatsApp, SMS, Slack, Webhook HMAC-SHA256)</td>
+            <td>Multi-channel notification broker (SMTP, Brevo, Resend HTTP API, QuietHours, 24h cascade, WhatsApp, SMS, Slack, HMAC Webhooks)</td>
             <td><code>go-libs/workerpool</code></td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
@@ -2286,7 +2286,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>storage</code></strong></td>
-            <td>In-memory &amp; local atomic 0600 filesystem object storage with SHA-256 digests, size limits &amp; HMAC-SHA256 presigned URLs</td>
+            <td>In-memory, local atomic 0600 filesystem, &amp; dual-scope public/private object storage with checksum Promote &amp; attachment-safe HMAC-SHA256 presigned URLs</td>
             <td>Zero external</td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
@@ -2341,7 +2341,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <div class="brand">
             <div class="brand-logo">G</div>
             <span>go-app-kit</span>
-            <span class="brand-badge">v0.9.3</span>
+            <span class="brand-badge">v0.10.0</span>
           </div>
           <p>
             Production-grade enterprise application and business domain accelerator kit for Go. Hardened statutory validations, transactional outbox, multi-channel alerts, zero-disk document compilation, presigned object storage, and lease-fenced job scheduling.
@@ -2369,7 +2369,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <ul>
             <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (46 Packages · v0.8.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (21 Domain Files · v0.7.1)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (9 Packages · v0.9.3)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (9 Packages · v0.10.0)</a></li>
             <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.5.1)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>

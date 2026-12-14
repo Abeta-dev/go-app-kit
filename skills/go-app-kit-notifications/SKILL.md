@@ -1,6 +1,6 @@
 ---
 name: go-app-kit-notifications
-description: "Dispatch synchronous and asynchronous multi-channel notifications (SMTP Email, Brevo Email, Meta WhatsApp Cloud API, Indian DLT SMS, Slack, HMAC-SHA256 Webhooks, and 24h Service-Window Cascade Router) using github.com/abeta-dev/go-app-kit/notifications. Use when wiring notification brokers, cost-aware channel cascades, or verifying webhook signatures."
+description: "Dispatch synchronous and asynchronous multi-channel notifications (SMTP Email, Brevo Email, Resend HTTP API Email, Recipient-Timezone Quiet-Hours Deferrer, Meta WhatsApp Cloud API, Indian DLT SMS, Slack, HMAC-SHA256 Webhooks, and 24h Service-Window Cascade Router) using github.com/abeta-dev/go-app-kit/notifications. Use when wiring notification brokers, Resend/Brevo email delivery, quiet-hours deferral, cost-aware channel cascades, or verifying webhook signatures."
 ---
 
 # `go-app-kit/notifications` — Multi-Channel Notification Broker Subskill
@@ -35,6 +35,9 @@ if smsSender, err := notifications.NewSMSSender(smsCfg); err == nil {
 }
 if brevoSender, err := notifications.NewBrevoSender(brevoCfg); err == nil {
 	broker.RegisterSender(brevoSender) // Brevo API v3 transactional email
+}
+if resendSender, err := notifications.NewResendSender(resendCfg); err == nil {
+	broker.RegisterSender(resendSender) // Pure-stdlib Resend HTTP API transactional email
 }
 broker.RegisterSender(notifications.NewSlackSender(slackCfg))     // Priority color-coded blocks
 broker.RegisterSender(notifications.NewWebhookSender(webhookCfg)) // HMAC-SHA256 signed POST
@@ -86,8 +89,34 @@ Use `EvaluateCascade(window, policy, now)` to select zero-cost WhatsApp session 
 
 ```go
 decision := notifications.EvaluateCascade(
-	notifications.ServiceWindow{LastInboundAt: lastReplyTime},
-	notifications.CascadePolicy{Urgent: true, AllowPaidFallback: true},
 	time.Now().UTC(),
+	&notifications.ServiceWindow{Recipient: "+919876543210", ExpiresAt: expiresAt},
+	true,
+	notifications.CascadePolicy{PreferFreeSessionWindow: true, FallbackToSMSOnUrgent: false},
 )
+```
+
+---
+
+## 5. Resend HTTP API Sender & Recipient-Timezone Quiet-Hours Deferrer
+
+Use `NewResendSender` for pure-stdlib `POST /emails` dispatch (supporting `HTMLBody` or `Metadata["html"]`, `Metadata["reply_to"]`, `Metadata["idempotency_key"]`, attachments, and API-key-redacted bounded error snippets) and `NewQuietHours` to defer non-urgent notifications until the recipient's local quiet window ends:
+
+```go
+resendSender, err := notifications.NewResendSender(notifications.ResendConfig{
+	APIKey:    "re_test_key",
+	FromEmail: "alerts@example.com",
+	FromName:  "Platform Notifications",
+	Timeout:   10 * time.Second,
+})
+if err == nil {
+	broker.RegisterSender(resendSender)
+}
+
+qh, _ := notifications.NewQuietHours(22, 8, "UTC") // 22:00..08:00 overnight local quiet window
+now := time.Now().UTC()
+if qh.IsQuiet(now, "Asia/Kolkata") {
+	deliverAt := qh.NextAllowedTime(now, "Asia/Kolkata") // exact UTC instant at 08:00 local
+	_ = deliverAt
+}
 ```

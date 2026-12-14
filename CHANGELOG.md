@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-14
+
+### Added
+- notifications: Added pure standard-library Resend HTTP API email sender (`ResendConfig`, `ResendSender`, `NewResendSender`, `ErrResendAPIKeyMissing`, `ErrResendFromEmailMissing`, `ErrResendSubjectMissing`) supporting HTML body, reply-to, idempotency key headers, attachments, and API-key-redacted bounded error snippets.
+- notifications: Added recipient-timezone quiet-hours deferrer (`QuietHours`, `NewQuietHours`, `ErrInvalidQuietHours`, `IsQuiet`, `NextAllowedTime`) supporting daytime windows, overnight wrap-around windows, disabled windows, and IANA timezone fallback chains.
+- storage: Added dual-scope public/private isolation router (`Scope`, `ScopePublic`, `ScopePrivate`, `ObjectInfo`, `ScopedOption`, `ScopedStore`, `NewScopedStore`, `WithPublicPrefix`, `WithPrivatePrefix`, `WithPublicBaseURL`, `ScopeForKey`, `PublicURL`, `ErrScopeViolation`, `ErrNilStore`, `ErrInvalidScopePrefix`, `ErrOverlappingScopePrefix`), checksum-verified staged promotion (`Promote`, `ErrChecksumMismatch`), and attachment-safe signed presigned download options (`PresignOptions`, `PresignGetWithOptions`, `VerifyPresignedURL`).
+
+### Documentation
+- docs: Regenerated `docs/CODEGRAPH.md` across all 9 core packages + `examples/invoice_service` (`383` exported `file:line` AST symbols) and synchronized `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md` (`0.10.x` Active / Current), `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/VERSIONING.md`, `docs/index.html`, `llms.txt`, `docs/llms.txt`, package READMEs, and Agent Skills to `v0.10.0`.
+
 ## [0.9.3] - 2026-12-14
 
 ### Changed

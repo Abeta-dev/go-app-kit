@@ -1,8 +1,8 @@
-# End-to-End Execution Flows — `go-app-kit` (`v0.9.3`)
+# End-to-End Execution Flows — `go-app-kit` (`v0.10.0`)
 
 > **Step 3 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> **`docs/FLOWS.md`** -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document traces the runtime flows across all 9 packages in `github.com/abeta-dev/go-app-kit` (`v0.9.3`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
+This document traces the runtime flows across all 9 packages in `github.com/abeta-dev/go-app-kit` (`v0.10.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
 
 ---
 
@@ -58,9 +58,14 @@ sequenceDiagram
 4. Calls `fsync` on temp file, closes, and atomically swaps into place with `os.Rename`.
 5. Atomically writes companion `.meta` JSON sidecar (content type, size, checksum, custom metadata) via the same temp+`0600`+rename sequence.
 
-### Presigned URL Flow (`Store.PresignGet` / `Store.PresignPut`)
-1. `PresignGet` / `PresignPut` signs `(method, key, expiresUnix)` using constant-time HMAC-SHA256 and returns a signed `PresignedURL`.
-2. Inbound HTTP endpoint calls `VerifyPresignedURL(method, key, expires, sig, now)` before streaming directly from `Store.Get` / writing to `Store.Put`.
+### Dual-Scope Isolation & Staged Promotion (`ScopedStore`)
+1. `NewScopedStore(publicStore, privateStore, opts...)` enforces non-overlapping prefix routing (`public/` -> `publicStore`, `private/` -> `privateStore`), rejecting unscoped keys and private `PublicURL` lookups with `ErrScopeViolation`.
+2. `ScopedStore.Promote(ctx, srcKey, dstKey, expectedSHA256)` validates both keys/scopes, streams staged bytes from `srcStore`, verifies the computed SHA-256 hex digest in constant time (`ErrChecksumMismatch` on mismatch), writes verified bytes to `dstStore`, and deletes `srcKey`.
+
+### Presigned URL Flow (`PresignGet`, `PresignPut`, `PresignGetWithOptions`, `VerifyPresignedURL`)
+1. `PresignGet` / `PresignPut` signs `(method, key, contentType, expiresUnix)` using constant-time HMAC-SHA256 and returns a signed `PresignedURL`.
+2. `PresignGetWithOptions(baseURL, key, expiry, secret, opts)` sanitizes `Content-Disposition` filenames (stripping CRLF, quotes, semicolons, and traversal paths) and binds `response-content-disposition` and `response-content-type` inside the canonical HMAC-SHA256 signature.
+3. Inbound HTTP endpoints verify via `storage.VerifyPresignedURL` (or `(*LocalStore).VerifyPresignedURL` / `(*MemoryStore).VerifyPresignedURL`), rejecting tampered headers, CRLF injection, expired timestamps, and duplicate signed query parameters (HPP).
 
 ---
 
@@ -84,11 +89,13 @@ flowchart LR
 
 ## 5. Multi-Channel Notifications (`notifications`)
 
-1. `Broker.RegisterSender(sender)` binds channel implementations (`Email`, `Brevo`, `WhatsApp`, `SMS`, `Slack`, `Webhook`).
+1. `Broker.RegisterSender(sender)` binds channel implementations (`Email`, `Brevo`, `Resend`, `WhatsApp`, `SMS`, `Slack`, `Webhook`).
 2. `Broker.Send(ctx, msg)` dispatches synchronously to the registered channel sender.
 3. `Broker.SendAsync(ctx, msg)` submits work to a bounded internal workerpool; `Broker.Close()` drains queued notifications cleanly.
-4. Outbound webhooks sign `timestamp.payload` with HMAC-SHA256; receivers verify via `WebhookVerifier.Verify` (constant-time signature + configurable replay window).
-5. `EvaluateCascade(window, policy, now)` checks the 24-hour customer-service window to prioritize free WhatsApp session / in-app / email delivery and only falls back to paid `ChannelWhatsAppTemplate` or `ChannelDLTSMS` when policy allows urgent paid delivery.
+4. `NewResendSender(cfg)` posts pure-stdlib JSON requests to `POST /emails` with Bearer auth, optional HTML (`HTMLBody` or `Metadata["html"]`), `reply_to`, `Idempotency-Key` header, attachments, and bounded API-key-redacted error snippets.
+5. `NewQuietHours(start, end, defaultTZ)` evaluates recipient-local quiet windows (`IsQuiet`, `NextAllowedTime`) across daytime or overnight wrap-around ranges, deferring non-urgent alerts to the exact UTC instant when quiet hours end (falling back cleanly to `DefaultTimezone`, then `time.UTC`).
+6. Outbound webhooks sign `timestamp.payload` with HMAC-SHA256; receivers verify via `WebhookVerifier.Verify` (constant-time signature + configurable replay window).
+7. `EvaluateCascade(now, window, urgent, policy)` checks the 24-hour customer-service window to prioritize free WhatsApp session / in-app / email delivery and only falls back to paid `ChannelWhatsAppTemplate` or `ChannelDLTSMS` when policy allows urgent paid delivery.
 
 ---
 

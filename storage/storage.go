@@ -296,9 +296,24 @@ func (s *MemoryStore) PresignPut(ctx context.Context, key, contentType string, t
 }
 
 // VerifyPresignedURL validates the base URL origin, object key, expiration timestamp,
-// and constant-time HMAC-SHA256 signature of a presigned URL.
+// optional response header overrides, and constant-time HMAC-SHA256 signature of a presigned URL.
 func (s *MemoryStore) VerifyPresignedURL(rawURL, method string, now time.Time) error {
 	return verifyPresignedURL(s.baseURL, s.signingSecret, rawURL, method, now)
+}
+
+// VerifyPresignedURL validates a presigned URL against baseURL and secret,
+// checking origin prefix, key hygiene, expiration timestamp, optional signed
+// response-content-disposition / response-content-type overrides, and constant-time
+// HMAC-SHA256 signature authenticity.
+func VerifyPresignedURL(baseURL string, secret []byte, rawURL, method string, now time.Time) error {
+	validatedBaseURL, err := validateBaseURL(baseURL)
+	if err != nil {
+		return err
+	}
+	if len(secret) == 0 {
+		return ErrEmptySigningSecret
+	}
+	return verifyPresignedURL(validatedBaseURL, secret, rawURL, method, now)
 }
 
 func presignGet(ctx context.Context, baseURL string, secret []byte, nowFn func() time.Time, key string, ttl time.Duration) (PresignedURL, error) {
@@ -377,6 +392,10 @@ func verifyPresignedURL(baseURL string, secret []byte, rawURL, method string, no
 	}
 
 	query := parsed.Query()
+	if hasDuplicateSignedParams(query) {
+		return ErrEmptySigningSecret
+	}
+
 	expiresStr := query.Get("expires")
 	sig := query.Get("sig")
 	if expiresStr == "" || sig == "" {
@@ -393,16 +412,64 @@ func verifyPresignedURL(baseURL string, secret []byte, rawURL, method string, no
 		return ErrEmptyContentType
 	}
 
-	expectedSig := computeHMACSignature(secret, method, keyPart, contentType, expiresStr)
+	responseDisposition := query.Get("response-content-disposition")
+	responseContentType := query.Get("response-content-type")
+	if hasUnsafeQueryValue(responseDisposition, responseContentType) {
+		return ErrEmptySigningSecret
+	}
+
+	expectedSig := computeHMACSignatureWithResponseOpts(
+		secret,
+		method,
+		keyPart,
+		contentType,
+		expiresStr,
+		responseDisposition,
+		responseContentType,
+	)
 	if !hmac.Equal([]byte(sig), []byte(expectedSig)) {
 		return ErrEmptySigningSecret
 	}
 	return nil
 }
 
+func hasDuplicateSignedParams(query url.Values) bool {
+	for _, name := range []string{
+		"expires",
+		"sig",
+		"content_type",
+		"response-content-disposition",
+		"response-content-type",
+	} {
+		if len(query[name]) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnsafeQueryValue(vals ...string) bool {
+	for _, v := range vals {
+		if strings.ContainsAny(v, "\r\n") {
+			return true
+		}
+	}
+	return false
+}
+
 func computeHMACSignature(secret []byte, method, key, contentType, expiresUnix string) string {
+	return computeHMACSignatureWithResponseOpts(secret, method, key, contentType, expiresUnix, "", "")
+}
+
+func computeHMACSignatureWithResponseOpts(
+	secret []byte,
+	method, key, contentType, expiresUnix, responseDisposition, responseContentType string,
+) string {
 	mac := hmac.New(sha256.New, secret)
 	_, _ = io.WriteString(mac, method+"\n"+key+"\n"+contentType+"\n"+expiresUnix)
+	if responseDisposition != "" || responseContentType != "" {
+		_, _ = io.WriteString(mac, "\n"+responseDisposition+"\n"+responseContentType)
+	}
 	return hex.EncodeToString(mac.Sum(nil))
 }
 

@@ -1,6 +1,6 @@
 # go-app-kit
 
-> Current main-line published release: `v0.9.3`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
+> Current main-line published release: `v0.10.0`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
 
 [![CI](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/abeta-dev/go-app-kit.svg)](https://pkg.go.dev/github.com/abeta-dev/go-app-kit)
@@ -61,7 +61,7 @@ While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero
 ### Standalone Import
 When consuming `go-app-kit` in your microservice:
 ```bash
-go get github.com/abeta-dev/go-app-kit@v0.9.3
+go get github.com/abeta-dev/go-app-kit@v0.10.0
 ```
 
 ### Multi-Module Local Development (`go.work`)
@@ -148,7 +148,8 @@ pureGoBuf, err := pdf.GenerateFromTemplate(pdf.ReceiptTemplate, receiptData,
 
 ### 3. `notifications` - Multi-Channel Notification Dispatcher
 Central broker powered by bounded workerpools (adhering to the [`go-libs/workerpool`](https://github.com/abeta-dev/go-libs/tree/main/workerpool) concurrency architecture) supporting sync and async delivery:
-- **SMTP Email** (`NewEmailSender`) & **Brevo Transactional Email** (`NewBrevoSender`): RFC 2822 / MIME multipart messaging (text/plain, text/html, attachments, and authentication) and Brevo v3 REST API.
+- **SMTP Email** (`NewEmailSender`), **Brevo Transactional Email** (`NewBrevoSender`), & **Resend HTTP Email** (`NewResendSender`): RFC 2822 / MIME multipart messaging (text/plain, text/html, attachments, and auth), Brevo v3 REST API, and pure-stdlib Resend POST `/emails` API with `Idempotency-Key`, `reply_to`, HTML body, and API-key-redacted bounded error snippets.
+- **Recipient-Timezone Quiet-Hours Deferrer** (`NewQuietHours`, `QuietHours.IsQuiet`, `QuietHours.NextAllowedTime`): Defers non-urgent notifications across daytime or overnight wrap-around windows in the recipient's IANA timezone with clean fallback to `DefaultTimezone` and `time.UTC`.
 - **WhatsApp** (`NewWhatsAppSender`): Meta WhatsApp Cloud API v20+ with Bearer authorization, structured payload dispatch, and simulated testing mode.
 - **SMS** (`NewSMSSender`): Indian DLT-compliant transactional SMS gateway with Principal Entity ID (`pe_id`), DLT Template ID (`template_id` via `SMSConfig.TemplateID` or `Message.Metadata["template_id"]`), and approved sender headers.
 - **Slack** (`NewSlackSender`): Structured Slack Webhook adapter with priority color bars (Red for Critical, Orange for High, Blue for Normal, Green for Low) and metadata fields.
@@ -233,7 +234,8 @@ Content-addressed artifact archiving (both in-memory via `NewMemoryStore` and du
 - **Local Atomic Filesystem Store (`NewLocalStore`)**: Streams payloads into sibling temporary files with strict owner-only permissions (`0600` files, `0700` directories by default), calls `fsync`, and atomically renames both the object payload and JSON metadata sidecar into place with zero partial writes on failure.
 - **Path-Traversal Guard (`ValidateKey`)**: Rejects empty keys, leading/trailing slashes, empty segments (`//`), `.` or `..` traversal segments, Windows backslashes, and null bytes (`ErrInvalidKey`).
 - **Bounded Stream Reading (`WithMaxObjectBytes` / `WithLocalMaxObjectBytes`)**: Enforces upload size limits via `io.LimitReader` (`ErrObjectTooLarge`), computes SHA-256 content digests (`ObjectMeta.SHA256Hex`), and defensively clones metadata maps.
-- **Deterministic Presigned URLs (`PresignGet`, `PresignPut`, `VerifyPresignedURL`)**: Generates and verifies constant-time HMAC-SHA256 signed download and upload URLs bound to HTTP method, object key, content type, and expiration timestamp.
+- **Dual-Scope Public/Private Isolation & Staged Promotion (`NewScopedStore`, `ScopedStore.PublicURL`, `ScopedStore.Promote`)**: Enforces strict prefix routing (`public/` vs. `private/`, rejecting unscoped or private public-URL requests with `ErrScopeViolation`) and safely promotes staged uploads after constant-time SHA-256 verification (`ErrChecksumMismatch`).
+- **Deterministic & Attachment-Safe Presigned URLs (`PresignGet`, `PresignPut`, `PresignGetWithOptions`, `VerifyPresignedURL`)**: Generates and verifies constant-time HMAC-SHA256 signed download and upload URLs bound to HTTP method, object key, content type, expiration timestamp, and sanitized `Content-Disposition` / `response-content-type` overrides.
 
 ```go
 import "github.com/abeta-dev/go-app-kit/storage"
@@ -380,11 +382,11 @@ Coverage across packages in `go-app-kit` is measured using Go's statement-level 
 | Package | Purpose | Statement Coverage |
 |---|---|---|
 | `export` | Low-memory streaming CSV exporter with Excel UTF-8 BOM & formula injection protection | **100.0%** |
-| `notifications` | Multi-channel notification broker (SMTP Email, Brevo, WhatsApp, SMS, Slack, Webhook HMAC-SHA256) | **100.0%** |
+| `notifications` | Multi-channel notification broker (SMTP, Brevo, Resend, WhatsApp, SMS, Slack, HMAC Webhooks, 24h cascade & quiet-hours deferrer) | **100.0%** |
 | `outbox` | PostgreSQL transactional outbox engine with row-level locked poller & lease fencing | **100.0%** |
 | `audit` | Partitioned PostgreSQL audit logging with automated JSON diffing, hash-chaining & append-only triggers | **100.0%** |
 | `pdf` | In-memory HTML-to-PDF compilation & embedded GST invoice templates | **100.0%** |
-| `storage` | Zero-leak object storage with SHA-256 content digests, size limits & HMAC-SHA256 presigned URLs | **100.0%** |
+| `storage` | Zero-leak object storage (memory, atomic 0600 local, dual-scope router, checksum Promote & attachment-safe HMAC presigned URLs) | **100.0%** |
 | `scheduler` | Distributed lease-fenced periodic job scheduler with panic recovery & graceful draining | **100.0%** |
 | `expirywatch` | Document, certificate, and license expiry evaluator with soonest-first alerts & compliance score | **100.0%** |
 | `consent` | Broadcast acknowledgement and digital consent receipts with salted IP hashing & summaries | **100.0%** |
@@ -402,10 +404,10 @@ Coverage across packages in `go-app-kit` is measured using Go's statement-level 
 | **`go-app-kit` (Umbrella)** | [`skills/go-app-kit/SKILL.md`](skills/go-app-kit/SKILL.md) | Package selection, cross-package transactional wiring, and truth gates |
 | **`go-app-kit-outbox`** | [`skills/go-app-kit-outbox/SKILL.md`](skills/go-app-kit-outbox/SKILL.md) | PostgreSQL `SELECT FOR UPDATE SKIP LOCKED`, lease fencing, relay worker, dead-letter handling |
 | **`go-app-kit-pdf`** | [`skills/go-app-kit-pdf/SKILL.md`](skills/go-app-kit-pdf/SKILL.md) | Pluggable `Renderer` (`NewChromiumRenderer`, `NewPureGoRenderer`, legacy `NewWkhtmlRenderer`), SSRF defense, GST invoice templates |
-| **`go-app-kit-notifications`** | [`skills/go-app-kit-notifications/SKILL.md`](skills/go-app-kit-notifications/SKILL.md) | `Broker` routing across `Email`, `Slack`, `Webhook`, `WhatsApp` (`NewWhatsAppSender`), and Indian DLT `SMS` (`NewSMSSender`) |
+| **`go-app-kit-notifications`** | [`skills/go-app-kit-notifications/SKILL.md`](skills/go-app-kit-notifications/SKILL.md) | `Broker` routing across SMTP, Brevo, Resend (`NewResendSender`), `QuietHours`, `EvaluateCascade`, `Slack`, `Webhook`, `WhatsApp`, and Indian DLT `SMS` |
 | **`go-app-kit-audit`** | [`skills/go-app-kit-audit/SKILL.md`](skills/go-app-kit-audit/SKILL.md) | Partitioned PostgreSQL append-only audit trail (`Recorder`, `Event`) and JSON diffing |
 | **`go-app-kit-export`** | [`skills/go-app-kit-export/SKILL.md`](skills/go-app-kit-export/SKILL.md) | Constant-memory CSV streaming (`StreamHTTP`, `CSVStreamer`), UTF-8 BOM, and formula-injection escaping |
-| **`go-app-kit-storage`** | [`skills/go-app-kit-storage/SKILL.md`](skills/go-app-kit-storage/SKILL.md) | Zero-leak object storage (`Store`, `NewLocalStore` atomic 0600 filesystem, `NewMemoryStore`, `ValidateKey`), SHA-256 digests, and HMAC-SHA256 presigned URLs |
+| **`go-app-kit-storage`** | [`skills/go-app-kit-storage/SKILL.md`](skills/go-app-kit-storage/SKILL.md) | Zero-leak object storage (`Store`, `NewLocalStore` atomic 0600 filesystem, `NewMemoryStore`, `NewScopedStore` + `Promote`, `ValidateKey`), SHA-256 digests, and attachment-safe HMAC-SHA256 presigned URLs (`PresignGetWithOptions`, `VerifyPresignedURL`) |
 | **`go-app-kit-scheduler`** | [`skills/go-app-kit-scheduler/SKILL.md`](skills/go-app-kit-scheduler/SKILL.md) | Lease-fenced periodic job scheduler (`Scheduler`, `NewScheduler`, `LeaseStore`, `NewFileLeaseStore` OS flock/PID, `NewMemoryLeaseStore`) |
 | **`go-app-kit-expirywatch`** | [`skills/go-app-kit-expirywatch/SKILL.md`](skills/go-app-kit-expirywatch/SKILL.md) | Zero-dependency document/license expiry evaluator (`Evaluate`, `Item`, `Report`, `Alert`, `Status`) |
 | **`go-app-kit-consent`** | [`skills/go-app-kit-consent/SKILL.md`](skills/go-app-kit-consent/SKILL.md) | Broadcast acknowledgement & digital consent ledger (`NewReceipt`, `HashIP`, `Summarize`, `Decision`) |
@@ -420,7 +422,7 @@ Machine-readable LLM context index: [`llms.txt`](llms.txt) (published at [`https
 | :--- | :--- | :--- | :--- |
 | **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.8.0`) | Low-level microservice systems engineering (46 foundational packages: `workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `etag`, `sse`, `loopbackguard`, `tenantguard`, `piimask`, `ginmw`, `httpmw`, `httpclient`, `db`, `sqlite`, `rbac`, `jwks`, `telemetry`, `logger`) | [`abeta-dev.github.io/go-libs`](https://abeta-dev.github.io/go-libs/) | [`pkg.go.dev/github.com/abeta-dev/go-libs`](https://pkg.go.dev/github.com/abeta-dev/go-libs) |
 | **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.7.1`) | Zero-dependency Indian FinTech & statutory compliance engine (21 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff $D_5$, IFSC, VPA/UPI, `Money` paise math, GST/TDS, EPF/ESIC, Form 24Q, Tally Prime XML, PII redaction, FY & AP/AR aging) | [`abeta-dev.github.io/go-fintech-india`](https://abeta-dev.github.io/go-fintech-india/) | [`pkg.go.dev/github.com/abeta-dev/go-fintech-india`](https://pkg.go.dev/github.com/abeta-dev/go-fintech-india) |
-| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.9.3`) | Enterprise application infrastructure (9 core packages: PostgreSQL transactional `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with 24h cascade router, compliance `audit`, streaming CSV `export`, local atomic/presigned `storage`, OS flock/distributed `scheduler`, `expirywatch`, and `consent` ledger) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
+| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.10.0`) | Enterprise application infrastructure (9 core packages: PostgreSQL transactional `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Resend/Brevo/24h cascade/quiet hours, compliance `audit`, streaming CSV `export`, local atomic/dual-scope/presigned `storage`, OS flock/distributed `scheduler`, `expirywatch`, and `consent` ledger) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
 | **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.5.1`) | Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices | [`abeta-dev.github.io/cloud-native-observability`](https://abeta-dev.github.io/cloud-native-observability/) | [`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability) |
 
 ---
