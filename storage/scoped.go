@@ -382,12 +382,12 @@ func buildContentDisposition(filename string, attachment bool) string {
 	cleanName := sanitizeDispositionFilename(filename)
 	if attachment {
 		if cleanName != "" {
-			return fmt.Sprintf("attachment; filename=\"%s\"", cleanName)
+			return fmt.Sprintf("attachment; filename=%q", cleanName)
 		}
 		return "attachment"
 	}
 	if cleanName != "" {
-		return fmt.Sprintf("inline; filename=\"%s\"", cleanName)
+		return fmt.Sprintf("inline; filename=%q", cleanName)
 	}
 	return ""
 }
