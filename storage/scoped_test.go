@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -281,12 +282,31 @@ func TestScopedStore_Promote(t *testing.T) {
 		t.Fatalf("Put staged failed: %v", err)
 	}
 
-	// Checksum mismatch aborts promotion and leaves source intact
+	// Checksum mismatch (including whitespace-only string) aborts promotion and leaves source intact
 	if _, err := scoped.Promote(ctx, srcKey, dstKey, strings.Repeat("0", 64)); !errors.Is(err, storage.ErrChecksumMismatch) {
 		t.Fatalf("expected ErrChecksumMismatch, got %v", err)
 	}
+	if _, err := scoped.Promote(ctx, srcKey, dstKey, "   "); !errors.Is(err, storage.ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch for whitespace-only checksum, got %v", err)
+	}
 	if _, err := scoped.Head(ctx, dstKey); !errors.Is(err, storage.ErrObjectNotFound) {
 		t.Fatalf("destination must not exist after failed checksum verification, got %v", err)
+	}
+
+	// Bounded memory read: destination store maxObjectBytes prevents OOM and leaves source intact
+	smallLocalPub, err := storage.NewLocalStore(t.TempDir(), storage.WithLocalMaxObjectBytes(8))
+	if err != nil {
+		t.Fatalf("NewLocalStore(small) failed: %v", err)
+	}
+	boundedScoped, err := storage.NewScopedStore(smallLocalPub, priv)
+	if err != nil {
+		t.Fatalf("NewScopedStore(bounded) failed: %v", err)
+	}
+	if _, err := boundedScoped.Promote(ctx, srcKey, dstKey, ""); !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge when source exceeds destination maxObjectBytes, got %v", err)
+	}
+	if _, err := priv.Head(ctx, srcKey); err != nil {
+		t.Fatalf("source key must remain intact after ErrObjectTooLarge, got %v", err)
 	}
 
 	// Successful cross-scope promotion with uppercase expected SHA-256
@@ -388,11 +408,11 @@ func TestPresignGetWithOptions_AndVerifyPresignedURL(t *testing.T) {
 		t.Fatalf("expected ErrEmptySigningSecret, got %v", err)
 	}
 
-	// Attachment with malicious filename (CRLF, quotes, semicolons, path traversal, Windows backslashes) + response content type
+	// Attachment with malicious filename (CRLF, quotes, semicolons, Unicode bidi override, path traversal, Windows backslashes) + response content type
 	signedURL, err := storage.PresignGetWithOptions(baseURL, key, 15*time.Minute, secret, storage.PresignOptions{
-		Filename:    "..\\..\\dir/\"report\";\r\nX-Evil: 1.pdf",
+		Filename:    "..\\..\\dir/\"report\";\u202e\r\nX-Evil: 1.pdf",
 		Attachment:  true,
-		ContentType: "application/pdf\r\nX-Injected: bad",
+		ContentType: "application/pdf\u0085\r\nX-Injected: bad",
 	})
 	if err != nil {
 		t.Fatalf("PresignGetWithOptions failed: %v", err)
@@ -422,6 +442,29 @@ func TestPresignGetWithOptions_AndVerifyPresignedURL(t *testing.T) {
 	memStore, _ := storage.NewMemoryStore(storage.WithBaseURL(baseURL), storage.WithSigningSecret(secret))
 	if err := memStore.VerifyPresignedURL(signedURL, http.MethodGet, now); err != nil {
 		t.Fatalf("MemoryStore.VerifyPresignedURL failed: %v", err)
+	}
+	localStore, err := storage.NewLocalStore(t.TempDir(), storage.WithLocalBaseURL(baseURL), storage.WithLocalSigningSecret(secret))
+	if err != nil {
+		t.Fatalf("NewLocalStore failed: %v", err)
+	}
+	if err := localStore.VerifyPresignedURL(signedURL, http.MethodGet, now); err != nil {
+		t.Fatalf("LocalStore.VerifyPresignedURL failed: %v", err)
+	}
+
+	// Keys containing spaces are properly percent-encoded and verified end-to-end
+	spacedKey := "public/assets/annual report 2026.pdf"
+	spacedURL, err := storage.PresignGetWithOptions(baseURL, spacedKey, 15*time.Minute, secret, storage.PresignOptions{
+		Filename:   "annual report 2026.pdf",
+		Attachment: true,
+	})
+	if err != nil {
+		t.Fatalf("PresignGetWithOptions(spacedKey) failed: %v", err)
+	}
+	if !strings.Contains(spacedURL, "/public/assets/annual%20report%202026.pdf?") {
+		t.Fatalf("expected percent-encoded key path in presigned URL, got %q", spacedURL)
+	}
+	if err := storage.VerifyPresignedURL(baseURL, secret, spacedURL, http.MethodGet, now); err != nil {
+		t.Fatalf("VerifyPresignedURL(spacedKey) failed: %v", err)
 	}
 
 	// Tampering with response-content-disposition MUST fail verification
@@ -496,4 +539,42 @@ func TestPresignGetWithOptions_AndVerifyPresignedURL(t *testing.T) {
 	if err := storage.VerifyPresignedURL(baseURL, secret, plainURL, http.MethodGet, now); err != nil {
 		t.Fatalf("VerifyPresignedURL(empty opts) failed: %v", err)
 	}
+}
+
+func TestScopedStore_ConcurrentAccess(t *testing.T) {
+	t.Parallel()
+
+	pub, err := storage.NewMemoryStore(storage.WithBaseURL("https://cdn.example.com"))
+	if err != nil {
+		t.Fatalf("NewMemoryStore(pub) failed: %v", err)
+	}
+	priv, err := storage.NewMemoryStore(storage.WithBaseURL("https://private.example.com"))
+	if err != nil {
+		t.Fatalf("NewMemoryStore(priv) failed: %v", err)
+	}
+	scoped, err := storage.NewScopedStore(pub, priv)
+	if err != nil {
+		t.Fatalf("NewScopedStore failed: %v", err)
+	}
+
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = scoped.Put(ctx, storage.PutInput{
+				Key:         "public/concurrent/doc.pdf",
+				ContentType: "application/pdf",
+				Body:        strings.NewReader("%PDF-1.4"),
+			})
+			_, _ = scoped.Head(ctx, "public/concurrent/doc.pdf")
+			_, _ = scoped.PublicURL("public/concurrent/doc.pdf")
+			if rc, _, err := scoped.Get(ctx, "public/concurrent/doc.pdf"); err == nil {
+				_, _ = io.ReadAll(rc)
+				_ = rc.Close()
+			}
+		}()
+	}
+	wg.Wait()
 }

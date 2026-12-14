@@ -105,6 +105,35 @@ func TestQuietHours_DaytimeWindowAndDST(t *testing.T) {
 	preDST := time.Date(2026, 3, 8, 4, 0, 0, 0, time.UTC) // 2026-03-07 23:00 EST
 	assert.True(t, overnightNY.IsQuiet(preDST, "America/New_York"))
 	assert.Equal(t, time.Date(2026, 3, 8, 12, 0, 0, 0, time.UTC), overnightNY.NextAllowedTime(preDST, "America/New_York"))
+
+	// DST spring-forward gap where EndHour (02:00) does not exist in America/New_York (jumps 01:59:59 EST -> 03:00:00 EDT)
+	gapEndNY, err := NewQuietHours(22, 2, "America/New_York")
+	require.NoError(t, err)
+	inGapHour := time.Date(2026, 3, 8, 6, 30, 0, 0, time.UTC) // 2026-03-08 01:30 EST
+	assert.True(t, gapEndNY.IsQuiet(inGapHour, "America/New_York"))
+	nextAfterGap := gapEndNY.NextAllowedTime(inGapHour, "America/New_York")
+	assert.Equal(t, time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC), nextAfterGap) // 2026-03-08 03:00 EDT
+	assert.True(t, nextAfterGap.After(inGapHour))
+	assert.False(t, gapEndNY.IsQuiet(nextAfterGap, "America/New_York"))
+
+	// DST spring-forward where the sole allowed hour (02:00..02:59) is completely skipped ([3, 2))
+	skippedOnlyAllowed, err := NewQuietHours(3, 2, "America/New_York")
+	require.NoError(t, err)
+	nextAfterSkippedDay := skippedOnlyAllowed.NextAllowedTime(inGapHour, "America/New_York")
+	assert.Equal(t, time.Date(2026, 3, 9, 6, 0, 0, 0, time.UTC), nextAfterSkippedDay) // 2026-03-09 02:00 EDT
+	assert.True(t, nextAfterSkippedDay.After(inGapHour))
+	assert.False(t, skippedOnlyAllowed.IsQuiet(nextAfterSkippedDay, "America/New_York"))
+
+	// DST fall-back ambiguous hour (2026-11-01 01:00..01:59 happens twice in America/New_York)
+	fallBackNY, err := NewQuietHours(1, 2, "America/New_York")
+	require.NoError(t, err)
+	firstAmbiguous := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)  // 01:30 EDT
+	secondAmbiguous := time.Date(2026, 11, 1, 6, 30, 0, 0, time.UTC) // 01:30 EST
+	expectedFallBackEnd := time.Date(2026, 11, 1, 7, 0, 0, 0, time.UTC)
+	assert.True(t, fallBackNY.IsQuiet(firstAmbiguous, "America/New_York"))
+	assert.True(t, fallBackNY.IsQuiet(secondAmbiguous, "America/New_York"))
+	assert.Equal(t, expectedFallBackEnd, fallBackNY.NextAllowedTime(firstAmbiguous, "America/New_York"))
+	assert.Equal(t, expectedFallBackEnd, fallBackNY.NextAllowedTime(secondAmbiguous, "America/New_York"))
 }
 
 func TestQuietHours_DisabledAndTimezoneFallback(t *testing.T) {

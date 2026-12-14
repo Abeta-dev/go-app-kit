@@ -87,6 +87,9 @@ func (q QuietHours) IsQuiet(now time.Time, tz string) bool {
 // NextAllowedTime returns now unchanged when now is outside quiet hours.
 // When now falls inside quiet hours, it returns the exact UTC instant when
 // quiet hours end (EndHour:00:00) in the recipient's resolved IANA timezone.
+// Across DST spring-forward transitions where EndHour:00 does not exist in
+// local wall-clock time, it advances to the exact transition instant (or the
+// next day's EndHour:00 when the entire allowed window is skipped).
 func (q QuietHours) NextAllowedTime(now time.Time, tz string) time.Time {
 	if !q.isActive() {
 		return now
@@ -102,5 +105,14 @@ func (q QuietHours) NextAllowedTime(now time.Time, tz string) time.Time {
 	if q.StartHour > q.EndHour && hour >= q.StartHour {
 		day++
 	}
-	return time.Date(year, month, day, q.EndHour, 0, 0, 0, loc).UTC()
+	candidate := time.Date(year, month, day, q.EndHour, 0, 0, 0, loc)
+	if !candidate.After(now) || q.isLocalHourQuiet(candidate.Hour()) {
+		if _, zoneEnd := candidate.ZoneBounds(); !zoneEnd.IsZero() {
+			candidate = zoneEnd.In(loc)
+		}
+		if q.isLocalHourQuiet(candidate.Hour()) {
+			candidate = time.Date(year, month, day+1, q.EndHour, 0, 0, 0, loc)
+		}
+	}
+	return candidate.UTC()
 }

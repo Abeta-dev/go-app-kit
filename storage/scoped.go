@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -163,6 +164,17 @@ func inferStoreBaseURL(store Store) string {
 	}
 }
 
+func inferStoreMaxObjectBytes(store Store) int64 {
+	switch concrete := store.(type) {
+	case *MemoryStore:
+		return concrete.maxObjectBytes
+	case *LocalStore:
+		return concrete.maxObjectBytes
+	default:
+		return defaultMaxObjectBytes
+	}
+}
+
 // ScopeForKey validates key and returns the owning Scope (ScopePublic or ScopePrivate),
 // or ErrScopeViolation if key falls outside both configured prefixes.
 func (s *ScopedStore) ScopeForKey(key string) (Scope, error) {
@@ -292,13 +304,18 @@ func (s *ScopedStore) Promote(ctx context.Context, srcKey, dstKey, expectedSHA25
 	if err != nil {
 		return ObjectInfo{}, err
 	}
-	data, readErr := io.ReadAll(rc)
+	maxBytes := inferStoreMaxObjectBytes(dstStore)
+	data, readErr := io.ReadAll(io.LimitReader(rc, maxBytes+1))
 	_ = rc.Close()
 	if readErr != nil {
 		return ObjectInfo{}, readErr
 	}
+	if int64(len(data)) > maxBytes {
+		return ObjectInfo{}, ErrObjectTooLarge
+	}
 
-	if expected := strings.ToLower(strings.TrimSpace(expectedSHA256)); expected != "" {
+	if expectedSHA256 != "" {
+		expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
 		sum := sha256.Sum256(data)
 		actualHex := hex.EncodeToString(sum[:])
 		if !hmac.Equal([]byte(actualHex), []byte(expected)) {
@@ -375,7 +392,7 @@ func PresignGetWithOptions(baseURL, key string, expiry time.Duration, secret []b
 	}
 	q.Set("sig", sig)
 
-	return fmt.Sprintf("%s/%s?%s", validatedBaseURL, key, q.Encode()), nil
+	return fmt.Sprintf("%s/%s?%s", validatedBaseURL, escapeKeyPath(key), q.Encode()), nil
 }
 
 func buildContentDisposition(filename string, attachment bool) string {
@@ -392,11 +409,17 @@ func buildContentDisposition(filename string, attachment bool) string {
 	return ""
 }
 
+func isUnsafeHeaderRune(r rune) bool {
+	return unicode.IsControl(r) ||
+		(r >= 0x202a && r <= 0x202e) ||
+		(r >= 0x2066 && r <= 0x2069)
+}
+
 func sanitizeDispositionFilename(raw string) string {
 	var b strings.Builder
 	b.Grow(len(raw))
 	for _, r := range raw {
-		if r < 0x20 || r == 0x7f || r == '"' || r == ';' {
+		if isUnsafeHeaderRune(r) || r == '"' || r == ';' {
 			continue
 		}
 		if r == '\\' {
@@ -420,7 +443,7 @@ func sanitizeHeaderValue(raw string) string {
 	var b strings.Builder
 	b.Grow(len(raw))
 	for _, r := range raw {
-		if r < 0x20 || r == 0x7f {
+		if isUnsafeHeaderRune(r) {
 			continue
 		}
 		b.WriteRune(r)

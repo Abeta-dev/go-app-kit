@@ -63,8 +63,8 @@ npx skills add abeta-dev/go-app-kit
   - `Message`, `Attachment`, `Channel` (`ChannelEmail`, `ChannelSlack`, `ChannelSMS`, `ChannelWhatsApp`, `ChannelWebhook`), `Priority` (`PriorityLow`, `PriorityNormal`, `PriorityHigh`, `PriorityCritical`)
   - `EmailSender`, `EmailConfig`, `NewEmailSender(cfg EmailConfig) *EmailSender`
   - `BrevoSender`, `BrevoConfig`, `NewBrevoSender(cfg BrevoConfig) (*BrevoSender, error)`
-  - `ResendSender`, `ResendConfig`, `NewResendSender(cfg ResendConfig) (*ResendSender, error)` (pure-stdlib Resend POST `/emails` API with `HTMLBody`/`Metadata["html"]`, `reply_to`, `Idempotency-Key`, and API-key-redacted bounded error snippets)
-  - `QuietHours`, `NewQuietHours(startHour, endHour int, defaultTimezone string) (QuietHours, error)`, `QuietHours.IsQuiet(now time.Time, tz string) bool`, `QuietHours.NextAllowedTime(now time.Time, tz string) time.Time`, `ErrInvalidQuietHours`
+  - `ResendSender`, `ResendConfig`, `NewResendSender(cfg ResendConfig) (*ResendSender, error)`, `ErrResendAPIKeyMissing`, `ErrResendInvalidAPIKey`, `ErrResendFromEmailMissing`, `ErrResendSubjectMissing`, `ErrResendInvalidBaseURL` (pure-stdlib Resend POST `/emails` API with strict HTTP/HTTPS origin validation, non-redirecting default client, `HTMLBody`/`Metadata["html"]`, `reply_to`, `Idempotency-Key`, and API-key-redacted bounded error snippets)
+  - `QuietHours`, `NewQuietHours(startHour, endHour int, defaultTimezone string) (QuietHours, error)`, `QuietHours.IsQuiet(now time.Time, tz string) bool`, `QuietHours.NextAllowedTime(now time.Time, tz string) time.Time`, `ErrInvalidQuietHours` (DST spring-forward/fall-back safe)
   - `WhatsAppSender`, `WhatsAppConfig`, `NewWhatsAppSender(cfg WhatsAppConfig) (*WhatsAppSender, error)`
   - `SMSSender`, `SMSConfig`, `NewSMSSender(cfg SMSConfig) (*SMSSender, error)` (Indian TRAI DLT `pe_id` and `template_id`)
   - `SlackSender`, `SlackConfig`, `NewSlackSender(cfg SlackConfig) *SlackSender`

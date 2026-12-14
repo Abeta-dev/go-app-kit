@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,20 +27,48 @@ func TestNewResendSender_ValidationAndDefaults(t *testing.T) {
 	assert.Nil(t, sender)
 
 	sender, err = NewResendSender(ResendConfig{
+		APIKey:    "re_test_mock\r\nX-Injected: 1",
+		FromEmail: "noreply@example.com",
+	})
+	assert.ErrorIs(t, err, ErrResendInvalidAPIKey)
+	assert.Nil(t, sender)
+
+	sender, err = NewResendSender(ResendConfig{
 		APIKey: "re_test_mock_key",
 	})
 	assert.ErrorIs(t, err, ErrResendFromEmailMissing)
 	assert.Nil(t, sender)
 
-	// Valid config with defaults
+	// Invalid BaseURLs rejected at construction time (SSRF / scheme / control chars / userinfo / query / fragment)
+	for _, badURL := range []string{
+		"file:///etc/passwd",
+		"ftp://api.resend.com",
+		"https://",
+		"http://\x7f",
+		"http://[::1",
+		"https://user:pass@api.resend.com",
+		"https://api.resend.com?foo=1",
+		"https://api.resend.com#frag",
+	} {
+		sender, err = NewResendSender(ResendConfig{
+			APIKey:    "re_test_mock_key",
+			FromEmail: "noreply@example.com",
+			BaseURL:   badURL,
+		})
+		assert.ErrorIs(t, err, ErrResendInvalidBaseURL, "expected ErrResendInvalidBaseURL for %q", badURL)
+		assert.Nil(t, sender)
+	}
+
+	// Valid config with defaults (FromName strips control chars, angle brackets, and quotes)
 	sender, err = NewResendSender(ResendConfig{
 		APIKey:    "re_test_mock_key",
 		FromEmail: "noreply@example.com",
-		FromName:  "Platform Alerts",
+		FromName:  "Platform \"Alerts\" <spoof@evil.com>\r\n",
 	})
 	require.NoError(t, err)
 	require.NotNil(t, sender)
 	assert.Equal(t, ChannelEmail, sender.Channel())
+	assert.Equal(t, "Platform Alerts spoof@evil.com", sender.cfg.FromName)
 	assert.Equal(t, defaultResendBaseURL, sender.cfg.BaseURL)
 	assert.Equal(t, defaultResendTimeout, sender.cfg.HTTPClient.Timeout)
 	assert.Equal(t, "https://api.resend.com/emails", sender.endpointURL())
@@ -92,8 +121,8 @@ func TestResendSender_Send_SuccessAndHeaders(t *testing.T) {
 		Channels:   []Channel{ChannelEmail},
 		Metadata: map[string]string{
 			"html":            "<p>Your statement is ready.</p>",
-			"reply_to":        "support@example.com",
-			"idempotency_key": "stmt-2026-12-001",
+			"reply_to":        "support@example.com\x00\r\n",
+			"idempotency_key": "stmt-2026-12-001\x00\r\n",
 		},
 		Attachments: []Attachment{
 			{
@@ -220,13 +249,15 @@ func TestResendSender_Send_ErrorPathsAndKeyRedaction(t *testing.T) {
 	})
 	assert.ErrorIs(t, err, ErrResendSubjectMissing)
 
-	// 5. Invalid BaseURL -> NewRequestWithContext error
-	badURLSender, err := NewResendSender(ResendConfig{
-		APIKey:    "re_test_key",
-		FromEmail: "noreply@example.com",
-		BaseURL:   "http://\x7f",
-	})
-	require.NoError(t, err)
+	// 5. Invalid BaseURL -> NewRequestWithContext error (white-box zero-validation guard)
+	badURLSender := &ResendSender{
+		cfg: ResendConfig{
+			APIKey:     "re_test_key",
+			FromEmail:  "noreply@example.com",
+			BaseURL:    "http://\x7f",
+			HTTPClient: http.DefaultClient,
+		},
+	}
 	err = badURLSender.Send(context.Background(), Message{
 		Title:      "Bad URL",
 		Body:       "Hello",
@@ -234,6 +265,34 @@ func TestResendSender_Send_ErrorPathsAndKeyRedaction(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to create resend request")
+
+	// 5b. Default HTTPClient refuses redirects (prevents POST->GET conversion and token forwarding)
+	redirectedTargetCalled := false
+	targetTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectedTargetCalled = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetTS.Close()
+
+	redirectTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, targetTS.URL, http.StatusFound)
+	}))
+	defer redirectTS.Close()
+
+	noRedirectSender, err := NewResendSender(ResendConfig{
+		APIKey:    "re_test_redirect_key",
+		FromEmail: "noreply@example.com",
+		BaseURL:   redirectTS.URL,
+	})
+	require.NoError(t, err)
+	err = noRedirectSender.Send(context.Background(), Message{
+		Title:      "Redirect Test",
+		Body:       "Hello",
+		Recipients: []string{"user@example.com"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "status 302")
+	assert.False(t, redirectedTargetCalled, "ResendSender default client must never follow redirects")
 
 	// 6. Transport failure
 	closedTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
@@ -294,4 +353,37 @@ func TestResendSender_BrokerIntegration(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for resend email delivery")
 	}
+}
+
+func TestResendSender_ConcurrentSend(t *testing.T) {
+	t.Parallel()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"email_concurrent"}`))
+	}))
+	defer ts.Close()
+
+	sender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_concurrent",
+		FromEmail:  "noreply@example.com",
+		BaseURL:    ts.URL,
+		HTTPClient: ts.Client(),
+	})
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := sender.Send(context.Background(), Message{
+				Title:      "Concurrent Alert",
+				Body:       "Payload",
+				Recipients: []string{"ops@example.com"},
+			})
+			assert.NoError(t, err)
+		}()
+	}
+	wg.Wait()
 }

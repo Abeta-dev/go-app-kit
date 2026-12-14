@@ -26,7 +26,8 @@
 # ------------------------------------------------------------------------------
 # 3. @go-app-kit-notifications-agent (skills/go-app-kit-notifications/SKILL.md)
 #    Multi-channel notification broker (SendAsync, SMTP Email, Brevo Email,
-#    Meta WhatsApp Cloud API, Indian DLT SMS, Slack, and HMAC-SHA256 Webhooks).
+#    Resend HTTP API Email, QuietHours, 24h Cascade, Meta WhatsApp Cloud API,
+#    Indian DLT SMS, Slack, and HMAC-SHA256 Webhooks).
 # ------------------------------------------------------------------------------
 /notifications/         @umesh0492
 
@@ -47,8 +48,9 @@
 
 # ------------------------------------------------------------------------------
 # 6. @go-app-kit-storage-agent (skills/go-app-kit-storage/SKILL.md)
-#    Zero-leak object storage (Store, NewMemoryStore, ValidateKey), SHA-256
-#    content digests, max-size guards, and HMAC-SHA256 presigned GET/PUT URLs.
+#    Zero-leak object storage (Store, NewLocalStore, NewMemoryStore, NewScopedStore,
+#    Promote, ValidateKey), SHA-256 content digests, max-size guards, and
+#    attachment-safe HMAC-SHA256 presigned GET/PUT URLs (PresignGetWithOptions).
 # ------------------------------------------------------------------------------
 /storage/               @umesh0492
 

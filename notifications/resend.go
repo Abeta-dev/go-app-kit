@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -25,10 +26,14 @@ const (
 var (
 	// ErrResendAPIKeyMissing is returned when ResendConfig.APIKey is empty.
 	ErrResendAPIKeyMissing = errors.New("notifications: resend api key is required")
+	// ErrResendInvalidAPIKey is returned when ResendConfig.APIKey contains control characters.
+	ErrResendInvalidAPIKey = errors.New("notifications: resend api key contains invalid characters")
 	// ErrResendFromEmailMissing is returned when ResendConfig.FromEmail is empty.
 	ErrResendFromEmailMissing = errors.New("notifications: resend from email is required")
 	// ErrResendSubjectMissing is returned when Message.Title (email subject) is empty.
 	ErrResendSubjectMissing = errors.New("notifications: resend subject is required")
+	// ErrResendInvalidBaseURL is returned when ResendConfig.BaseURL is not a valid HTTP/HTTPS origin.
+	ErrResendInvalidBaseURL = errors.New("notifications: resend base url is invalid")
 )
 
 // ResendConfig configures the Resend HTTP API transactional email sender.
@@ -55,27 +60,84 @@ func NewResendSender(cfg ResendConfig) (*ResendSender, error) {
 	if cfg.APIKey == "" {
 		return nil, ErrResendAPIKeyMissing
 	}
+	if hasASCIIControl(cfg.APIKey) {
+		return nil, ErrResendInvalidAPIKey
+	}
 
-	cfg.FromEmail = strings.TrimSpace(sanitizeCRLF(cfg.FromEmail))
+	cfg.FromEmail = strings.TrimSpace(sanitizeControlChars(cfg.FromEmail))
 	if cfg.FromEmail == "" {
 		return nil, ErrResendFromEmailMissing
 	}
 
-	cfg.FromName = strings.TrimSpace(sanitizeCRLF(cfg.FromName))
-	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
-	if cfg.BaseURL == "" {
-		cfg.BaseURL = defaultResendBaseURL
+	cfg.FromName = strings.TrimSpace(sanitizeResendDisplayName(cfg.FromName))
+	validatedBaseURL, err := validateResendBaseURL(cfg.BaseURL)
+	if err != nil {
+		return nil, err
 	}
+	cfg.BaseURL = validatedBaseURL
 
 	if cfg.HTTPClient == nil {
 		timeout := cfg.Timeout
 		if timeout <= 0 {
 			timeout = defaultResendTimeout
 		}
-		cfg.HTTPClient = &http.Client{Timeout: timeout}
+		cfg.HTTPClient = &http.Client{
+			Timeout: timeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 
 	return &ResendSender{cfg: cfg}, nil
+}
+
+func hasASCIIControl(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeControlChars(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func sanitizeResendDisplayName(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || r == '<' || r == '>' || r == '"' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func validateResendBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" {
+		return defaultResendBaseURL, nil
+	}
+	if hasASCIIControl(trimmed) {
+		return "", ErrResendInvalidBaseURL
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", ErrResendInvalidBaseURL
+	}
+	return trimmed, nil
 }
 
 // Channel returns ChannelEmail so ResendSender can be registered directly with Broker.
@@ -101,7 +163,7 @@ type resendSendEmailRequest struct {
 func buildResendPayload(msg Message, fromName, fromEmail string) (resendSendEmailRequest, error) {
 	toRecipients := make([]string, 0, len(msg.Recipients))
 	for _, r := range msg.Recipients {
-		clean := strings.TrimSpace(sanitizeCRLF(r))
+		clean := strings.TrimSpace(sanitizeControlChars(r))
 		if clean != "" {
 			toRecipients = append(toRecipients, clean)
 		}
@@ -110,7 +172,7 @@ func buildResendPayload(msg Message, fromName, fromEmail string) (resendSendEmai
 		return resendSendEmailRequest{}, ErrEmptyRecipients
 	}
 
-	subject := strings.TrimSpace(sanitizeCRLF(msg.Title))
+	subject := strings.TrimSpace(sanitizeControlChars(msg.Title))
 	if subject == "" {
 		return resendSendEmailRequest{}, ErrResendSubjectMissing
 	}
@@ -126,7 +188,7 @@ func buildResendPayload(msg Message, fromName, fromEmail string) (resendSendEmai
 		if htmlBody == "" {
 			htmlBody = msg.Metadata["html"]
 		}
-		replyTo = strings.TrimSpace(sanitizeCRLF(msg.Metadata["reply_to"]))
+		replyTo = strings.TrimSpace(sanitizeControlChars(msg.Metadata["reply_to"]))
 	}
 
 	reqPayload := resendSendEmailRequest{
@@ -142,7 +204,7 @@ func buildResendPayload(msg Message, fromName, fromEmail string) (resendSendEmai
 		reqPayload.Attachments = make([]resendAttachment, 0, len(msg.Attachments))
 		for _, att := range msg.Attachments {
 			reqPayload.Attachments = append(reqPayload.Attachments, resendAttachment{
-				Filename: sanitizeCRLF(att.Filename),
+				Filename: strings.TrimSpace(sanitizeControlChars(att.Filename)),
 				Content:  base64.StdEncoding.EncodeToString(att.Data),
 			})
 		}
@@ -189,7 +251,7 @@ func (s *ResendSender) Send(ctx context.Context, msg Message) error {
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
 	if msg.Metadata != nil {
-		if idemKey := strings.TrimSpace(sanitizeCRLF(msg.Metadata["idempotency_key"])); idemKey != "" {
+		if idemKey := strings.TrimSpace(sanitizeControlChars(msg.Metadata["idempotency_key"])); idemKey != "" {
 			httpReq.Header.Set("Idempotency-Key", idemKey)
 		}
 	}

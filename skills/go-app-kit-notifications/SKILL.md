@@ -100,7 +100,7 @@ decision := notifications.EvaluateCascade(
 
 ## 5. Resend HTTP API Sender & Recipient-Timezone Quiet-Hours Deferrer
 
-Use `NewResendSender` for pure-stdlib `POST /emails` dispatch (supporting `HTMLBody` or `Metadata["html"]`, `Metadata["reply_to"]`, `Metadata["idempotency_key"]`, attachments, and API-key-redacted bounded error snippets) and `NewQuietHours` to defer non-urgent notifications until the recipient's local quiet window ends:
+Use `NewResendSender` for pure-stdlib `POST /emails` dispatch (validating strict HTTP/HTTPS `BaseURL` via `ErrResendInvalidBaseURL`, rejecting control characters in `APIKey` via `ErrResendInvalidAPIKey`, refusing HTTP redirects on the default client, supporting `HTMLBody` or `Metadata["html"]`, `Metadata["reply_to"]`, `Metadata["idempotency_key"]`, attachments, and API-key-redacted bounded error snippets) and `NewQuietHours` to defer non-urgent notifications across daytime, overnight, and DST spring-forward/fall-back transitions until the recipient's local quiet window ends:
 
 ```go
 resendSender, err := notifications.NewResendSender(notifications.ResendConfig{
