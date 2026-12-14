@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-14
+
+### Changed
+- dependencies: Upgraded `github.com/abeta-dev/go-libs` from `v0.7.1` to `v0.8.0` in `go.mod` (inheriting `httpclient` body-close timeout deferral, `cache` singleflight panic recovery, `hmacauth`, `deltasync`, `reverseproxy`, and expanded `loopbackguard`/`piimask`/`sse` primitives) and bumped SHA-pinned `github/codeql-action` workflows to `v4.39.6`.
+- governance: Updated `scripts/check_version.sh` and `.github/module-agents.json` dependency truth pins to `github.com/abeta-dev/go-libs v0.8.0`.
+
+### Documentation
+- docs: Synchronized `README.md`, `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/CODEGRAPH.md`, `docs/VERSIONING.md`, `docs/index.html`, `llms.txt`, and `docs/llms.txt` to `v0.9.3`.
+
 ## [0.9.2] - 2026-12-10
 
 ### Changed
