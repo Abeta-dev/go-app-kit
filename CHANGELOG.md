@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-16
+
+### Added
+- notifications: Added pure standard-library direct Apple Push Notification service (APNs HTTP/2 `.p8`) sender (`APNSProductionBaseURL`, `APNSSandboxBaseURL`, `APNSConfig`, `APNSSender`, `NewAPNSSender`, `SendToToken`, `ErrInvalidAPNSConfig`) with stateless ES256 `.p8` provider JWT caching and automatic 45-minute rotation, sandbox/production routing, strict hex device-token validation, 4,096-byte APNs envelope guard (`ErrPushPayloadTooLarge`), collapse-id / expiration / priority headers, secret-redacted bounded error snippets, and automatic dead-token classification (`ErrDeviceUnregistered` on HTTP 410 or HTTP 400 invalid/unregistered device-token responses).
+- notifications: Added `WithPushAPNS` option on `PushDispatcher` so `PushTransportAPNSIOS` devices fan out directly to `APNSSender` alongside `WebPushSender` and `FCMSender` with quiet-hours deferral and automatic dead-token pruning.
+
+### Documentation
+- docs: Regenerated `docs/CODEGRAPH.md` across all 9 core packages + `examples/invoice_service` (`475` exported `file:line` AST symbols) and synchronized `README.md`, `AGENTS.md`, `SECURITY.md` (`0.12.x` Active / Current), `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/VERSIONING.md`, `docs/index.html`, `llms.txt`, `docs/llms.txt`, `notifications/README.md`, `skills/go-app-kit/SKILL.md`, `skills/go-app-kit-notifications/SKILL.md`, and Copilot agent instructions to `v0.12.0`.
+
 ## [0.11.0] - 2026-12-16
 
 ### Added
