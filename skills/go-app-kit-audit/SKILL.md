@@ -1,6 +1,6 @@
 ---
 name: go-app-kit-audit
-description: "Record tamper-evident compliance audit trails and field-level JSON state diffs using github.com/abeta-dev/go-app-kit/audit and PostgreSQL range partitioning. Use when tracking entity mutations, computing before/after state diffs, or applying append-only PostgreSQL audit DDL."
+description: "Record and cryptographically verify tamper-evident compliance audit trails and field-level JSON state diffs using github.com/abeta-dev/go-app-kit/audit and PostgreSQL range partitioning. Use when tracking entity mutations, computing before/after state diffs, verifying SHA-256 audit hash chains, or applying append-only PostgreSQL audit DDL."
 ---
 
 # `go-app-kit/audit` — Partitioned Compliance Audit Trail Subskill
@@ -62,7 +62,17 @@ if err := recorder.RecordAsync(evt); err != nil {
 
 ---
 
-## 3. Standalone Field-Level Diffing (`ComputeDiff`) & Hash Chaining (`ComputeHash`)
+## 3. Standalone Field-Level Diffing (`ComputeDiff`), Hash Chaining (`ComputeHash`) & Tamper Verification (`VerifyChain`)
 
 - Call `audit.ComputeDiff(oldState, newState)` directly to inspect property changes (`map[string]audit.FieldDiff{Old, New}`) for custom validation or change-log UI views.
-- `NewPGRecorder` automatically computes a tamper-evident SHA-256 hash chain across sequential events (`Event.PrevHash`, `Event.Hash`, and `audit.ComputeHash(evt, prevHash)`), persisting `prev_hash` and `hash` inside the `metadata` JSONB column.
+- `NewPGRecorder` automatically computes a tamper-evident SHA-256 hash chain across sequential events (`Event.PrevHash`, `Event.Hash`, and `audit.ComputeHash(prevHash, evt)`), persisting `prev_hash` and `hash` inside the `metadata` JSONB column.
+- Call `audit.VerifyChain(events, initialPrevHash)` to verify chronological audit trails or paginated slices (pass `""` for genesis, or the previous page's tail hash for continuation). It resolves hashes via `audit.ResolveEventHashes(event)` (preferring `Event.PrevHash`/`Event.Hash` and falling back to `Event.Metadata["prev_hash"]`/`Event.Metadata["hash"]`) and performs constant-time checks, returning a `ChainVerification` with `ErrEmptyHash`, `ErrPrevHashMismatch`, or `ErrHashMismatch` on tampering:
+
+```go
+// Rehydrated rows from audit_logs (ordered chronologically)
+res := audit.VerifyChain(events, "")
+if !res.Valid {
+	// Inspect res.FailedIndex, res.FailedEventID, res.ExpectedHash, res.ActualHash, and res.Err
+	return fmt.Errorf("audit chain failed at index %d (%s): %w", res.FailedIndex, res.FailedEventID, res.Err)
+}
+```

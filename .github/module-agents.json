@@ -18,8 +18,8 @@
         "./audit"
       ],
       "rules": [
-        "100.0% statement coverage across audit package (audit.go, doc.go)",
-        "Tamper-evident SHA-256 hash chaining (ComputeHash, Event.PrevHash, Event.Hash) and field-level JSON state diffing (ComputeDiff)",
+        "100.0% statement coverage across audit package (audit.go, verify.go, doc.go)",
+        "Tamper-evident SHA-256 hash chaining (ComputeHash, Event.PrevHash, Event.Hash), constant-time chain verification (VerifyChain, ResolveEventHashes, ChainVerification), and field-level JSON state diffing (ComputeDiff)",
         "PostgreSQL range-partitioned schema and append-only immutability trigger preservation (audit/ddl/001_audit_logs.sql)",
         "Zero data races under go test -race across async workerpool recording (NewPGRecorder, RecordAsync)"
       ]
@@ -208,7 +208,7 @@
       "rules": [
         "100.0% statement coverage across examples/invoice_service and all 9 core packages (./scripts/check_coverage.sh)",
         "Bash 3.2 static compatibility across all scripts/*.sh (./scripts/test_bash_compat.sh)",
-        "Version, symbol inventory, and dependency truth gates (go-libs v0.10.0, go-fintech-india v0.9.0, zero replace directives in go.mod)",
+        "Version, symbol inventory, and dependency truth gates (go-libs v0.11.0, go-fintech-india v0.9.0, zero replace directives in go.mod)",
         "SHA-pinned GitHub Actions with least-privilege permissions, Node 24 runtime enforcement, and fork-safe GitHub Agents (.github/copilot-instructions.md, .github/instructions/, .github/agents/, copilot-setup-steps.yml, ai-pr-review.yml, issue-triage.yml)"
       ]
     }

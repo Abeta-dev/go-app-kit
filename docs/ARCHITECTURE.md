@@ -1,8 +1,8 @@
-# System Architecture & Design Blueprint — `go-app-kit` (`v0.12.0`)
+# System Architecture & Design Blueprint — `go-app-kit` (`v0.13.0`)
 
 > **Step 2 of the Mandatory Grounding Order** (`AGENTS.md` -> **`docs/ARCHITECTURE.md`** -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.12.0`, Go `1.26.0`, `100.0%` statement coverage).
+This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.13.0`, Go `1.26.0`, `100.0%` statement coverage).
 
 ---
 
@@ -13,7 +13,7 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 - **9 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
 - **Strict Dependency Isolation**: Enforced on every PR by `./scripts/check_leaf_imports.sh` via `go list -deps` and isolated temporary consumer `go.mod` sandboxes.
 - **Ports & Adapters**: Every external boundary (`outbox.Store`, `outbox.Publisher`, `audit.Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`, `scheduler.LeaseStore`) is defined as a minimal Go interface with production and zero-dependency in-memory/local implementations.
-- **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.10.0`, `github.com/abeta-dev/go-fintech-india v0.9.0`); local multi-module work uses a caller-owned `go.work`.
+- **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.11.0`, `github.com/abeta-dev/go-fintech-india v0.9.0`); local multi-module work uses a caller-owned `go.work`.
 - **Strict `N + 2` Deprecation Contract**: Legacy `pdf.WkhtmlRenderer` / `pdf.NewWkhtmlRenderer` are deprecated since `v0.8.0` and scheduled for removal in `>= v0.10.0` (verified by `./scripts/check_deprecation.sh` and [`docs/VERSIONING.md`](VERSIONING.md)).
 
 ---
@@ -26,7 +26,7 @@ flowchart TB
         direction LR
         subgraph "Database-Backed Tier (pgx/v5 allowed; zero gin / zero go-fintech-india)"
             Outbox["outbox\n(PGStore + Relay +\nSKIP LOCKED DDL)"]
-            Audit["audit\n(PGRecorder + SHA-256\nhash chain + partition DDL)"]
+            Audit["audit\n(PGRecorder + SHA-256\nhash chain/VerifyChain + partition DDL)"]
         end
         subgraph "Lightweight Tier (zero pgx, zero gin, zero go-fintech-india)"
             PDF["pdf\n(ChromiumRenderer +\nPureGoRenderer + GST templates)"]
@@ -67,7 +67,7 @@ flowchart TB
 | Package | Primary Port Interface | Built-In Adapters | Security / Reliability Invariant |
 | :--- | :--- | :--- | :--- |
 | **`outbox`** | `Store`, `Publisher`, `DBOperator` | `PGStore`, `Relay`, `PublisherFunc` | `SELECT ... FOR UPDATE SKIP LOCKED` + UUID `lease_token` fencing against stale workers. |
-| **`audit`** | `Recorder`, `DBOperator` | `PGRecorder` | Tamper-evident SHA-256 hash chain (`ComputeHash`, `PrevHash`, `Hash`), JSON diffing (`ComputeDiff`), append-only trigger DDL. |
+| **`audit`** | `Recorder`, `DBOperator` | `PGRecorder` | Tamper-evident SHA-256 hash chain (`ComputeHash`, `PrevHash`, `Hash`), constant-time chain verification (`VerifyChain`, `ResolveEventHashes`, `ChainVerification`, `ErrEmptyHash`, `ErrPrevHashMismatch`, `ErrHashMismatch`), JSON diffing (`ComputeDiff`), append-only trigger DDL. |
 | **`pdf`** | `Renderer` | `ChromiumRenderer`, `PureGoRenderer`, legacy `WkhtmlRenderer` | Ephemeral loopback HTTP server for Chromium (SSRF isolation, no `file://` access), pure-Go HTML/`RenderLines` with linear `O(N)` tag-boundary stripping, currency transliteration, `"Page N of M"` footers, and input/page DoS bounds (`ErrPureGoLimitExceeded`), bounded concurrency semaphore, `html/template` auto-escaping. |
 | **`notifications`** | `Sender`, `PushDeviceStore`, `FCMTokenProvider` | `SMTPSender`, `BrevoSender`, `ResendSender`, `WebPushSender`, `FCMSender`, `APNSSender`, `PushDispatcher`, `MemoryPushDeviceStore`, `WhatsAppSender`, `SMSSender`, `SlackSender`, `WebhookSender` | Bounded workerpool `SendAsync` (deep-cloned messages), priority fallback `SendWithFallback`, pure-stdlib RFC 8291/8292 Web Push (`aes128gcm` + ES256 VAPID), FCM HTTP v1, and direct APNs HTTP/2 (`.p8` ES256 JWT with 45m rotation) with `go-libs/urlguard` SSRF endpoint allowlisting, `ValidateClickPath` open-redirect defense, 4 KiB bounded payloads, automatic dead-token revocation (`ErrDeviceUnregistered`), recipient-timezone `QuietHours` deferral, Brevo `html.EscapeString` XSS defense, strict HTTP/HTTPS URL validation, non-redirecting default HTTP clients, secret-redacted bounded error snippets with 1 MiB drain caps, E.164 phone & strict WhatsApp template validation, constant-time HMAC-SHA256 `WebhookVerifier` with replay-window enforcement. |
 | **`export`** | `Exporter[T]`, `Column[T]` | `CSVStreamer[T]`, `RenderCSVBytes[T]`, `StreamHTTP[T]`, `StreamHTTPCompressed[T]` | Constant-memory streaming, Excel UTF-8 BOM, hardened CWE-1236 formula-injection escaping (`=,+,-,@,\t,\r,\n,|,%` across ASCII/Unicode controls, Unicode spaces, all `unicode.Cf` format/BiDi/zero-width/BOM chars, strict decimal validation), BiDi/C1-safe `Content-Disposition` filenames, `SanitizeCSVRow`, RFC 9110 `Accept-Encoding` negotiation. |
