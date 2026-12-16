@@ -98,3 +98,18 @@ func EvaluateCascade(now time.Time, window *ServiceWindow, urgent bool, policy C
 		Reason:                  "non-urgent delivery without active messaging recipient; routing via zero-cost email fallback",
 	}
 }
+
+// EvaluateCascadeWithPush extends EvaluateCascade by prioritizing zero-cost push delivery
+// whenever the recipient has at least one active Web/Mobile push registration.
+// When hasActivePush is false, it falls back identically to EvaluateCascade.
+func EvaluateCascadeWithPush(now time.Time, window *ServiceWindow, hasActivePush, urgent bool, policy CascadePolicy) CascadeDecision {
+	if hasActivePush {
+		return CascadeDecision{
+			Channel:                 ChannelPush,
+			IsZeroCost:              true,
+			EstimatedCostMinorUnits: 0,
+			Reason:                  "active push device registered; routing via zero-cost push channel",
+		}
+	}
+	return EvaluateCascade(now, window, urgent, policy)
+}

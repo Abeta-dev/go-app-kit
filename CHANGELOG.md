@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-16
+
+### Added
+- notifications: Added zero-dependency RFC 8291/8292 Web Push sender (`ChannelPush`, `MaxPushPayloadBytes`, `PushTransport`, `PushTransportWebVAPID`, `PushTransportFCMWeb`, `PushTransportFCMAndroid`, `PushTransportFCMIOS`, `PushTransportAPNSIOS`, `PushPlatform`, `PushPlatformWebDesktop`, `PushPlatformWebAndroid`, `PushPlatformWebIOSPWA`, `PushPlatformAndroid`, `PushPlatformIOS`, `PushPlatformDesktop`, `WebPushKeys`, `WebPushSubscription`, `PushDevice`, `PushAction`, `PushPayload`, `MarshalBounded`, `DefaultWebPushAllowedHosts`, `ValidateClickPath`, `ValidateWebPushEndpoint`, `GenerateVAPIDKeys`, `WebPushConfig`, `WebPushSender`, `NewWebPushSender`, `SendToSubscription`, `EncryptWebPushPayload`, `SignVAPIDHeader`, `ErrDeviceUnregistered`, `ErrPushPayloadTooLarge`, `ErrInvalidPushEndpoint`, `ErrInvalidPushSubscription`, `ErrInvalidVAPIDConfig`, `ErrInvalidClickPath`) using pure Go 1.26 standard-library ECDH P-256, HKDF SHA-256, AES-128-GCM, and ES256 VAPID signing with SSRF-guarded push endpoint validation.
+- notifications: Added pure standard-library FCM HTTP v1 sender and OAuth2 service-account token provider (`FCMTokenProvider`, `FCMConfig`, `FCMSender`, `NewFCMSender`, `SendToToken`, `ServiceAccountTokenConfig`, `NewServiceAccountTokenProvider`, `ErrInvalidFCMConfig`) supporting platform-specific Android notification channels, APNs headers, webpush links, and automatic dead-token classification.
+- notifications: Added multi-device push registry, dispatcher, and push-first cascade routing (`PushDeviceStore`, `MemoryPushDeviceStore`, `NewMemoryPushDeviceStore`, `UpsertDevice`, `RevokeDevice`, `ListActiveDevices`, `PushDispatchResult`, `PushDispatcher`, `PushDispatcherOption`, `WithPushQuietHours`, `WithPushClock`, `NewPushDispatcher`, `Dispatch`, `EvaluateCascadeWithPush`) supporting shared-device ownership rebinding, recipient-timezone quiet-hours deferral with high-priority bypass, and automatic dead-token revocation on permanent failure.
+
+### Documentation
+- docs: Regenerated `docs/CODEGRAPH.md` across all 9 core packages + `examples/invoice_service` (`465` exported `file:line` AST symbols) and synchronized `README.md`, `AGENTS.md`, `SECURITY.md` (`0.11.x` Active / Current), `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/VERSIONING.md`, `docs/index.html`, `llms.txt`, `docs/llms.txt`, `notifications/README.md`, `skills/go-app-kit/SKILL.md`, `skills/go-app-kit-notifications/SKILL.md`, and Copilot agent instructions to `v0.11.0`.
+
 ## [0.10.0] - 2026-12-14
 
 ### Added

@@ -1,6 +1,6 @@
 # `go-app-kit` — GitHub Copilot Repository Instructions
 
-`github.com/abeta-dev/go-app-kit` (`v0.10.0`, Go `1.26.0`, **100.0% statement coverage**) is a production enterprise Go application infrastructure kit with **9 independent core packages** (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) plus `examples/invoice_service`.
+`github.com/abeta-dev/go-app-kit` (`v0.11.0`, Go `1.26.0`, **100.0% statement coverage**) is a production enterprise Go application infrastructure kit with **9 independent core packages** (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) plus `examples/invoice_service`.
 
 ## 1. Mandatory 6-Step Grounding Order
 
