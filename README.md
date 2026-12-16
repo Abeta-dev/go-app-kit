@@ -1,6 +1,6 @@
 # go-app-kit
 
-> Current main-line published release: `v0.10.0`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
+> Current main-line published release: `v0.11.0`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
 
 [![CI](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/abeta-dev/go-app-kit.svg)](https://pkg.go.dev/github.com/abeta-dev/go-app-kit)
@@ -61,7 +61,7 @@ While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero
 ### Standalone Import
 When consuming `go-app-kit` in your microservice:
 ```bash
-go get github.com/abeta-dev/go-app-kit@v0.10.0
+go get github.com/abeta-dev/go-app-kit@v0.11.0
 ```
 
 ### Multi-Module Local Development (`go.work`)
@@ -154,7 +154,8 @@ Central broker powered by bounded workerpools (adhering to the [`go-libs/workerp
 - **SMS** (`NewSMSSender`): Indian DLT-compliant transactional SMS gateway with Principal Entity ID (`pe_id`), DLT Template ID (`template_id` via `SMSConfig.TemplateID` or `Message.Metadata["template_id"]`), 1 MiB response caps, and approved sender headers.
 - **Slack** (`NewSlackSender`): Structured Slack Webhook adapter with priority color bars (Red for Critical, Orange for High, Blue for Normal, Green for Low) and metadata fields.
 - **Webhook** (`NewWebhookSender`, `VerifyWebhook`, `WebhookVerifier`): HTTP POST webhook with `X-Signature-SHA256` HMAC tamper-proofing, replay prevention via timestamp binding, and constant-time signature verification.
-- **Fallback Chain & 24-Hour Cascade Router** (`SendWithFallback`, `EvaluateCascade`, `ServiceWindow`, `CascadePolicy`, `CascadeDecision`): Priority fallback delivery across channels and cost-optimal routing across zero-cost session/in-app/email or urgent paid channels (`ChannelWhatsAppSession`, `ChannelWhatsAppTemplate`, `ChannelDLTSMS`).
+- **Web Push & FCM Multi-Platform Push Engine** (`NewWebPushSender`, `EncryptWebPushPayload`, `SignVAPIDHeader`, `GenerateVAPIDKeys`, `NewFCMSender`, `NewServiceAccountTokenProvider`, `NewMemoryPushDeviceStore`, `NewPushDispatcher`, `EvaluateCascadeWithPush`): Pure Go 1.26 stdlib RFC 8291 (`aes128gcm`) & RFC 8292 (ES256 VAPID) Web Push plus FCM HTTP v1 (Android channels, APNs, webpush) with `go-libs/urlguard` SSRF endpoint allowlisting, open-redirect `ValidateClickPath` enforcement, 4 KiB `MarshalBounded` payloads, recipient quiet-hours deferral, and automatic HTTP `404`/`410`/FCM `UNREGISTERED` dead-token pruning.
+- **Fallback Chain & 24-Hour Cascade Router** (`SendWithFallback`, `EvaluateCascade`, `EvaluateCascadeWithPush`, `ServiceWindow`, `CascadePolicy`, `CascadeDecision`): Priority fallback delivery across channels and cost-optimal routing across zero-cost push/session/in-app/email or urgent paid channels (`ChannelPush`, `ChannelWhatsAppSession`, `ChannelWhatsAppTemplate`, `ChannelDLTSMS`).
 
 ```go
 import "github.com/abeta-dev/go-app-kit/notifications"
@@ -384,7 +385,7 @@ Coverage across packages in `go-app-kit` is measured using Go's statement-level 
 | Package | Purpose | Statement Coverage |
 |---|---|---|
 | `export` | Low-memory streaming CSV exporter with Excel UTF-8 BOM & formula injection protection | **100.0%** |
-| `notifications` | Multi-channel notification broker (SMTP, Brevo, Resend, WhatsApp, SMS, Slack, HMAC Webhooks, 24h cascade & quiet-hours deferrer) | **100.0%** |
+| `notifications` | Multi-channel notification broker (SMTP, Brevo, Resend, Web Push VAPID, FCM HTTP v1, WhatsApp, SMS, Slack, HMAC Webhooks, 24h cascade & quiet-hours deferrer) | **100.0%** |
 | `outbox` | PostgreSQL transactional outbox engine with row-level locked poller & lease fencing | **100.0%** |
 | `audit` | Partitioned PostgreSQL audit logging with automated JSON diffing, hash-chaining & append-only triggers | **100.0%** |
 | `pdf` | In-memory HTML-to-PDF compilation & embedded GST invoice templates | **100.0%** |
@@ -406,7 +407,7 @@ Coverage across packages in `go-app-kit` is measured using Go's statement-level 
 | **`go-app-kit` (Umbrella)** | [`skills/go-app-kit/SKILL.md`](skills/go-app-kit/SKILL.md) | Package selection, cross-package transactional wiring, and truth gates |
 | **`go-app-kit-outbox`** | [`skills/go-app-kit-outbox/SKILL.md`](skills/go-app-kit-outbox/SKILL.md) | PostgreSQL `SELECT FOR UPDATE SKIP LOCKED`, lease fencing, relay worker, dead-letter handling |
 | **`go-app-kit-pdf`** | [`skills/go-app-kit-pdf/SKILL.md`](skills/go-app-kit-pdf/SKILL.md) | Pluggable `Renderer` (`NewChromiumRenderer`, `NewPureGoRenderer`, legacy `NewWkhtmlRenderer`), SSRF defense, GST invoice templates |
-| **`go-app-kit-notifications`** | [`skills/go-app-kit-notifications/SKILL.md`](skills/go-app-kit-notifications/SKILL.md) | `Broker` routing across SMTP, Brevo, Resend (`NewResendSender`), `QuietHours`, `EvaluateCascade`, `Slack`, `Webhook`, `WhatsApp`, and Indian DLT `SMS` |
+| **`go-app-kit-notifications`** | [`skills/go-app-kit-notifications/SKILL.md`](skills/go-app-kit-notifications/SKILL.md) | `Broker` routing across SMTP, Brevo, Resend (`NewResendSender`), Web Push (`NewWebPushSender`), FCM HTTP v1 (`NewFCMSender`), `PushDispatcher`, `QuietHours`, `EvaluateCascade` / `EvaluateCascadeWithPush`, `Slack`, `Webhook`, `WhatsApp`, and Indian DLT `SMS` |
 | **`go-app-kit-audit`** | [`skills/go-app-kit-audit/SKILL.md`](skills/go-app-kit-audit/SKILL.md) | Partitioned PostgreSQL append-only audit trail (`Recorder`, `Event`) and JSON diffing |
 | **`go-app-kit-export`** | [`skills/go-app-kit-export/SKILL.md`](skills/go-app-kit-export/SKILL.md) | Constant-memory CSV streaming (`StreamHTTP`, `CSVStreamer`), UTF-8 BOM, and formula-injection escaping |
 | **`go-app-kit-storage`** | [`skills/go-app-kit-storage/SKILL.md`](skills/go-app-kit-storage/SKILL.md) | Zero-leak object storage (`Store`, `NewLocalStore` atomic 0600 filesystem, `NewMemoryStore`, `NewScopedStore` + `Promote`, `ValidateKey`), SHA-256 digests, and attachment-safe HMAC-SHA256 presigned URLs (`PresignGetWithOptions`, `VerifyPresignedURL`) |
@@ -424,7 +425,7 @@ Machine-readable LLM context index: [`llms.txt`](llms.txt) (published at [`https
 | :--- | :--- | :--- | :--- |
 | **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.10.0`) | Low-level microservice systems engineering (50 foundational packages: `workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `etag`, `sse`, `loopbackguard`, `tenantguard`, `piimask`, `cryptoutil`, `fieldcrypto`, `configlayer`, `markdownutil`, `ginmw`, `httpmw`, `httpclient`, `db`, `sqlite`, `rbac`, `jwks`, `telemetry`, `logger`) | [`abeta-dev.github.io/go-libs`](https://abeta-dev.github.io/go-libs/) | [`pkg.go.dev/github.com/abeta-dev/go-libs`](https://pkg.go.dev/github.com/abeta-dev/go-libs) |
 | **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.9.0`) | Zero-dependency Indian FinTech & statutory compliance engine (23 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff $D_5$, IFSC, VPA/UPI, `Money` paise math, GST/TDS incl. Section 194R & FY-aware thresholds, EPF/ESIC, Form 24Q, Tally Prime XML, PII redaction, FY & AP/AR aging) | [`abeta-dev.github.io/go-fintech-india`](https://abeta-dev.github.io/go-fintech-india/) | [`pkg.go.dev/github.com/abeta-dev/go-fintech-india`](https://pkg.go.dev/github.com/abeta-dev/go-fintech-india) |
-| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.10.0`) | Enterprise application infrastructure (9 core packages: PostgreSQL transactional `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Resend/Brevo/24h cascade/quiet hours/fallback chain, compliance `audit`, streaming CSV `export`, local atomic/dual-scope/presigned `storage`, OS flock/distributed `scheduler`, `expirywatch`, and `consent` ledger) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
+| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.11.0`) | Enterprise application infrastructure (9 core packages: PostgreSQL transactional `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Web Push VAPID/FCM HTTP v1/Resend/Brevo/24h cascade/quiet hours/fallback chain, compliance `audit`, streaming CSV `export`, local atomic/dual-scope/presigned `storage`, OS flock/distributed `scheduler`, `expirywatch`, and `consent` ledger) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
 | **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.6.0`) | Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices | [`abeta-dev.github.io/cloud-native-observability`](https://abeta-dev.github.io/cloud-native-observability/) | [`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability) |
 
 ---

@@ -6,9 +6,9 @@
 
 | Version Series | Security Updates        | Status                                    |
 | -------------- | ----------------------- | ----------------------------------------- |
-| 0.10.x         | :white_check_mark: Yes  | **Active / Current** (currently v0.10.0)  |
-| 0.9.x          | :white_check_mark: Yes  | Maintenance                               |
-| < 0.9.0        | :x: No                  | End-of-Life                               |
+| 0.11.x         | :white_check_mark: Yes  | **Active / Current** (currently v0.11.0)  |
+| 0.10.x         | :white_check_mark: Yes  | Maintenance                               |
+| < 0.10.0       | :x: No                  | End-of-Life                               |
 
 ---
 
@@ -64,6 +64,7 @@ As a focused engineering team, we commit to the following response timeline:
 - **Strict Timestamp Freshness (Anti-Replay Window)**: Webhook payloads must bind the dispatch timestamp (`X-Webhook-Timestamp` or `t=<ts>,v1=<sig>`). The verifier strictly enforces a configurable freshness window (`DefaultWebhookTolerance = 5 minutes`) to reject expired or replayed requests.
 - **Credential Redaction, Origin Validation, No-Redirect Clients & Bounded Error Snippets**: `NewResendSender`, `NewBrevoSender`, `NewWhatsAppSender`, `NewSMSSender`, `NewSlackSender`, and `NewWebhookSender` validate strict HTTP/HTTPS endpoints (blocking non-HTTP schemes, userinfo, fragments, and control characters), reject ASCII control characters in API keys/tokens and path-traversal segments in WhatsApp `PhoneNumberID`, disable automatic redirects on default `http.Client` instances (`http.ErrUseLastResponse`) with strict `2xx`-only status checks, redact configured API keys/tokens/secrets/webhook URLs from error outputs, and cap response reads (`io.LimitReader(resp.Body, 1<<20)` drain with 4 KiB error snippets; 1 KiB error snippet + 4 KiB drain on Resend).
 - **Transactional Email HTML Escaping & Recipient/Template Hardening**: `NewBrevoSender` normalizes CRLF and escapes plain-text fallback content with `html.EscapeString` prior to converting newlines into `<br/>`, strips control characters from email fields, WhatsApp strictly validates template JSON arrays (`ErrInvalidTemplateParams`) and E.164 phone digits (`7..15` digits, returning `ErrEmptyRecipients` on blank-only lists), and `Broker.SendAsync` deep-clones messages before enqueueing to prevent caller-mutation data races.
+- **Web Push & FCM SSRF, Encryption & Click-Path Hardening (`WebPushSender`, `FCMSender`, `PushDispatcher`)**: `ValidateWebPushEndpoint` combines `go-libs/urlguard.Validate` (blocking loopback, RFC 1918 private networks, link-local/cloud metadata, and non-HTTPS schemes) with an explicit push-service host allowlist (`DefaultWebPushAllowedHosts`), while `NewWebPushSender` binds `urlguard.SafeDialContext` and disables HTTP redirects (`http.ErrUseLastResponse`). Payloads are encrypted end-to-end with pure-stdlib RFC 8291 `aes128gcm` (ECDH P-256 + HKDF SHA-256 + AES-128-GCM) signed via RFC 8292 ES256 VAPID JWTs, capped at `MaxPushPayloadBytes` (`4096`), and `ValidateClickPath` rejects absolute URLs, protocol-relative (`//`), backslash, and control-character click paths to block open redirects. `NewServiceAccountTokenProvider` signs RS256 OAuth2 assertions using Go stdlib without exposing bearer tokens or private keys in error snippets, and `PushDispatcher` automatically revokes dead tokens on HTTP `404`/`410` or FCM `UNREGISTERED` (`ErrDeviceUnregistered`).
 
 ### 4. Object Storage & Presigned URLs (`storage`)
 - **Dual-Scope Public/Private Isolation (`ScopedStore`)**: `NewScopedStore` enforces strict non-overlapping key prefix routing (`public/` vs. `private/`), rejecting unscoped keys and preventing `PublicURL` from ever exposing private object keys (`ErrScopeViolation`).

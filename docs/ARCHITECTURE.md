@@ -1,8 +1,8 @@
-# System Architecture & Design Blueprint — `go-app-kit` (`v0.10.0`)
+# System Architecture & Design Blueprint — `go-app-kit` (`v0.11.0`)
 
 > **Step 2 of the Mandatory Grounding Order** (`AGENTS.md` -> **`docs/ARCHITECTURE.md`** -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.10.0`, Go `1.26.0`, `100.0%` statement coverage).
+This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.11.0`, Go `1.26.0`, `100.0%` statement coverage).
 
 ---
 
@@ -30,7 +30,7 @@ flowchart TB
         end
         subgraph "Lightweight Tier (zero pgx, zero gin, zero go-fintech-india)"
             PDF["pdf\n(ChromiumRenderer +\nPureGoRenderer + GST templates)"]
-            Notif["notifications\n(Broker + SMTP/Brevo/Resend/\nQuietHours/WhatsApp/SMS/Webhook)"]
+            Notif["notifications\n(Broker + WebPush/FCM +\nSMTP/Brevo/Resend/QuietHours/Webhook)"]
             Export["export\n(CSVStreamer[T] +\nBrotli/Gzip HTTP)"]
             Storage["storage\n(LocalStore 0600 + ScopedStore +\nPromote + HMAC Presign)"]
             Sched["scheduler\n(Scheduler + FileLeaseStore\nflock/PID + MemoryLeaseStore)"]
@@ -69,7 +69,7 @@ flowchart TB
 | **`outbox`** | `Store`, `Publisher`, `DBOperator` | `PGStore`, `Relay`, `PublisherFunc` | `SELECT ... FOR UPDATE SKIP LOCKED` + UUID `lease_token` fencing against stale workers. |
 | **`audit`** | `Recorder`, `DBOperator` | `PGRecorder` | Tamper-evident SHA-256 hash chain (`ComputeHash`, `PrevHash`, `Hash`), JSON diffing (`ComputeDiff`), append-only trigger DDL. |
 | **`pdf`** | `Renderer` | `ChromiumRenderer`, `PureGoRenderer`, legacy `WkhtmlRenderer` | Ephemeral loopback HTTP server for Chromium (SSRF isolation, no `file://` access), pure-Go HTML/`RenderLines` with linear `O(N)` tag-boundary stripping, currency transliteration, `"Page N of M"` footers, and input/page DoS bounds (`ErrPureGoLimitExceeded`), bounded concurrency semaphore, `html/template` auto-escaping. |
-| **`notifications`** | `Sender` | `SMTPSender`, `BrevoSender`, `ResendSender`, `WhatsAppSender`, `SMSSender`, `SlackSender`, `WebhookSender` | Bounded workerpool `SendAsync` (deep-cloned messages), priority fallback `SendWithFallback`, recipient-timezone `QuietHours` deferral, Brevo `html.EscapeString` XSS defense, strict HTTP/HTTPS URL validation, non-redirecting default HTTP clients, secret-redacted bounded error snippets with 1 MiB drain caps, E.164 phone & strict WhatsApp template validation, constant-time HMAC-SHA256 `WebhookVerifier` with replay-window enforcement. |
+| **`notifications`** | `Sender`, `PushDeviceStore`, `FCMTokenProvider` | `SMTPSender`, `BrevoSender`, `ResendSender`, `WebPushSender`, `FCMSender`, `PushDispatcher`, `MemoryPushDeviceStore`, `WhatsAppSender`, `SMSSender`, `SlackSender`, `WebhookSender` | Bounded workerpool `SendAsync` (deep-cloned messages), priority fallback `SendWithFallback`, pure-stdlib RFC 8291/8292 Web Push (`aes128gcm` + ES256 VAPID) and FCM HTTP v1 with `go-libs/urlguard` SSRF endpoint allowlisting, `ValidateClickPath` open-redirect defense, 4 KiB bounded payloads, automatic dead-token revocation (`ErrDeviceUnregistered`), recipient-timezone `QuietHours` deferral, Brevo `html.EscapeString` XSS defense, strict HTTP/HTTPS URL validation, non-redirecting default HTTP clients, secret-redacted bounded error snippets with 1 MiB drain caps, E.164 phone & strict WhatsApp template validation, constant-time HMAC-SHA256 `WebhookVerifier` with replay-window enforcement. |
 | **`export`** | `Exporter[T]`, `Column[T]` | `CSVStreamer[T]`, `RenderCSVBytes[T]`, `StreamHTTP[T]`, `StreamHTTPCompressed[T]` | Constant-memory streaming, Excel UTF-8 BOM, hardened CWE-1236 formula-injection escaping (`=,+,-,@,\t,\r,\n,|,%` across ASCII/Unicode controls, Unicode spaces, all `unicode.Cf` format/BiDi/zero-width/BOM chars, strict decimal validation), BiDi/C1-safe `Content-Disposition` filenames, `SanitizeCSVRow`, RFC 9110 `Accept-Encoding` negotiation. |
 | **`storage`** | `Store` | `LocalStore`, `MemoryStore`, `ScopedStore` | Strict `ValidateKey` traversal blocking, dual-scope `public/` vs. `private/` isolation (`ErrScopeViolation`), checksum-verified staged `Promote`, atomic sibling temp + `0600` + `fsync` + `os.Rename` writes, constant-time HMAC-SHA256 `PresignGet` / `PresignPut` / `PresignGetWithOptions` / `VerifyPresignedURL`. |
 | **`scheduler`** | `LeaseStore` | `FileLeaseStore`, `MemoryLeaseStore` | Cross-process OS `flock` + `0600` PID-file lease fencing (`FileLeaseStore`), panic recovery barrier in `RunOnce`, graceful drain in `Start`. |

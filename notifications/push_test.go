@@ -1,0 +1,731 @@
+// SPDX-License-Identifier: MIT
+
+package notifications
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/hkdf"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/abeta-dev/go-libs/urlguard"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) {
+	return 0, errors.New("entropy unavailable")
+}
+
+type pushMockHTTPClient struct {
+	err error
+}
+
+func (c *pushMockHTTPClient) Do(*http.Request) (*http.Response, error) {
+	return nil, c.err
+}
+
+type limitedReader struct {
+	remaining int
+}
+
+func (r *limitedReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 {
+		return 0, errors.New("short entropy")
+	}
+	n := min(len(p), r.remaining)
+	for i := 0; i < n; i++ {
+		p[i] = byte(i + 1)
+	}
+	r.remaining -= n
+	return n, nil
+}
+
+type failingDeviceStore struct {
+	listErr error
+}
+
+func (f failingDeviceStore) UpsertDevice(context.Context, PushDevice) (PushDevice, error) {
+	return PushDevice{}, f.listErr
+}
+
+func (f failingDeviceStore) RevokeDevice(context.Context, string, string, string) error {
+	return f.listErr
+}
+
+func (f failingDeviceStore) ListActiveDevices(context.Context, string, string) ([]PushDevice, error) {
+	return nil, f.listErr
+}
+
+// decryptRFC8291 verifies interoperability by decrypting an aes128gcm Web Push payload
+// using the user-agent's P-256 private key and 16-byte auth secret.
+func decryptRFC8291(t *testing.T, body []byte, uaPriv *ecdh.PrivateKey, authSecret []byte) []byte {
+	t.Helper()
+	require.Greater(t, len(body), 86)
+	salt := body[:16]
+	rs := binary.BigEndian.Uint32(body[16:20])
+	require.Equal(t, uint32(4096), rs)
+	idLen := int(body[20])
+	require.Equal(t, 65, idLen)
+	asPubBytes := body[21 : 21+idLen]
+	ciphertext := body[21+idLen:]
+
+	asPub, err := ecdh.P256().NewPublicKey(asPubBytes)
+	require.NoError(t, err)
+	sharedSecret, err := uaPriv.ECDH(asPub)
+	require.NoError(t, err)
+
+	uaPubBytes := uaPriv.PublicKey().Bytes()
+	keyInfo := append([]byte("WebPush: info\x00"), uaPubBytes...)
+	keyInfo = append(keyInfo, asPubBytes...)
+
+	prkKey, err := hkdf.Extract(sha256.New, sharedSecret, authSecret)
+	require.NoError(t, err)
+	ikm, err := hkdf.Expand(sha256.New, prkKey, string(keyInfo), 32)
+	require.NoError(t, err)
+
+	prk, err := hkdf.Extract(sha256.New, ikm, salt)
+	require.NoError(t, err)
+	cek, err := hkdf.Expand(sha256.New, prk, "Content-Encoding: aes128gcm\x00", 16)
+	require.NoError(t, err)
+	nonce, err := hkdf.Expand(sha256.New, prk, "Content-Encoding: nonce\x00", 12)
+	require.NoError(t, err)
+
+	block, err := aes.NewCipher(cek)
+	require.NoError(t, err)
+	gcm, err := cipher.NewGCM(block)
+	require.NoError(t, err)
+
+	plainWithDelim, err := gcm.Open(nil, nonce, ciphertext, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, plainWithDelim)
+	require.Equal(t, byte(0x02), plainWithDelim[len(plainWithDelim)-1])
+	return plainWithDelim[:len(plainWithDelim)-1]
+}
+
+func makeTestSubscription(t *testing.T, endpoint string) (WebPushSubscription, *ecdh.PrivateKey, []byte) {
+	t.Helper()
+	uaPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	authSecret := make([]byte, 16)
+	_, err = io.ReadFull(rand.Reader, authSecret)
+	require.NoError(t, err)
+	sub := WebPushSubscription{
+		Endpoint: endpoint,
+		Keys: WebPushKeys{
+			P256DH: base64.RawURLEncoding.EncodeToString(uaPriv.PublicKey().Bytes()),
+			Auth:   base64.RawURLEncoding.EncodeToString(authSecret),
+		},
+	}
+	return sub, uaPriv, authSecret
+}
+
+func TestPushTypesValidationAndPayloadBounds(t *testing.T) {
+	assert.Contains(t, DefaultWebPushAllowedHosts(), "web.push.apple.com")
+	assert.Contains(t, DefaultWebPushAllowedHosts(), "fcm.googleapis.com")
+	assert.Contains(t, DefaultWebPushAllowedHosts(), "updates.push.services.mozilla.com")
+
+	// ClickPath validation
+	assert.NoError(t, ValidateClickPath("/orders/PO-4821?tab=items"))
+	assert.ErrorIs(t, ValidateClickPath(""), ErrInvalidClickPath)
+	assert.ErrorIs(t, ValidateClickPath("https://evil.example.com"), ErrInvalidClickPath)
+	assert.ErrorIs(t, ValidateClickPath("//evil.example.com"), ErrInvalidClickPath)
+	assert.ErrorIs(t, ValidateClickPath("/orders\\evil"), ErrInvalidClickPath)
+	assert.ErrorIs(t, ValidateClickPath("/orders\nheader"), ErrInvalidClickPath)
+
+	// Endpoint SSRF & allowlist validation
+	_, err := ValidateWebPushEndpoint("https://fcm.googleapis.com/fcm/send/abc", nil)
+	assert.NoError(t, err)
+	_, err = ValidateWebPushEndpoint("https://uk.push.apple.com/3/device/abc", nil)
+	assert.NoError(t, err)
+	_, err = ValidateWebPushEndpoint("https://evil.example.com/push", nil)
+	assert.ErrorIs(t, err, ErrInvalidPushEndpoint)
+	_, err = ValidateWebPushEndpoint("http://169.254.169.254/latest/meta-data", nil)
+	assert.ErrorIs(t, err, ErrInvalidPushEndpoint)
+	_, err = ValidateWebPushEndpoint("https://custom.relay.test/send", []string{"", " ", "*"})
+	assert.NoError(t, err)
+
+	// Payload normalization & bounds
+	badge := 3
+	raw, err := (PushPayload{
+		NotificationID: "n-1",
+		Category:       "approvals",
+		Title:          "PO Approved",
+		Body:           "Purchase order PO-4821 has been approved.",
+		BadgeCount:     &badge,
+		Actions:        []PushAction{{Action: "open", Title: "Open", ClickPath: "/orders/PO-4821"}},
+	}).MarshalBounded()
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"v":1`)
+	assert.Contains(t, string(raw), `"clickPath":"/"`)
+
+	_, err = (PushPayload{Title: "   "}).MarshalBounded()
+	assert.ErrorIs(t, err, ErrInvalidPushSubscription)
+
+	_, err = (PushPayload{Title: "Bad", ClickPath: "//evil.com"}).MarshalBounded()
+	assert.ErrorIs(t, err, ErrInvalidClickPath)
+
+	_, err = (PushPayload{
+		Title:   "Bad action",
+		Actions: []PushAction{{Action: "x", Title: "X", ClickPath: "javascript:alert(1)"}},
+	}).MarshalBounded()
+	assert.ErrorIs(t, err, ErrInvalidClickPath)
+
+	_, err = (PushPayload{
+		Title: "Too large",
+		Body:  strings.Repeat("a", MaxPushPayloadBytes+100),
+	}).MarshalBounded()
+	assert.ErrorIs(t, err, ErrPushPayloadTooLarge)
+
+	assert.Equal(t, "high", pushUrgencyHeader(PriorityCritical))
+	assert.Equal(t, "high", pushUrgencyHeader(PriorityHigh))
+	assert.Equal(t, "low", pushUrgencyHeader(PriorityLow))
+	assert.Equal(t, "normal", pushUrgencyHeader(PriorityNormal))
+}
+
+func TestWebPushEncryptionVAPIDAndDelivery(t *testing.T) {
+	pub, priv, err := GenerateVAPIDKeys()
+	require.NoError(t, err)
+	pub2, _, err := GenerateVAPIDKeys()
+	require.NoError(t, err)
+
+	// Verify default AllowedHosts & Timeout construction path
+	defaultSender, err := NewWebPushSender(WebPushConfig{
+		Subject:    "mailto:push@abeta.dev",
+		PublicKey:  pub,
+		PrivateKey: priv,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, DefaultWebPushAllowedHosts(), defaultSender.cfg.AllowedHosts)
+
+	// Invalid VAPID config branches
+	_, err = NewWebPushSender(WebPushConfig{Subject: "http://insecure.example.com", PublicKey: pub, PrivateKey: priv})
+	assert.ErrorIs(t, err, ErrInvalidVAPIDConfig)
+	_, err = NewWebPushSender(WebPushConfig{Subject: "mailto:ops@example.com\n", PublicKey: pub, PrivateKey: priv})
+	assert.ErrorIs(t, err, ErrInvalidVAPIDConfig)
+	_, err = NewWebPushSender(WebPushConfig{Subject: "mailto:ops@example.com", PublicKey: "bad", PrivateKey: priv})
+	assert.ErrorIs(t, err, ErrInvalidVAPIDConfig)
+	_, err = NewWebPushSender(WebPushConfig{Subject: "mailto:ops@example.com", PublicKey: pub, PrivateKey: "bad"})
+	assert.ErrorIs(t, err, ErrInvalidVAPIDConfig)
+	zeroPriv := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	_, err = NewWebPushSender(WebPushConfig{Subject: "mailto:ops@example.com", PublicKey: pub, PrivateKey: zeroPriv})
+	assert.ErrorIs(t, err, ErrInvalidVAPIDConfig)
+	_, err = NewWebPushSender(WebPushConfig{Subject: "mailto:ops@example.com", PublicKey: pub2, PrivateKey: priv})
+	assert.ErrorIs(t, err, ErrInvalidVAPIDConfig)
+
+	// SignVAPIDHeader validation & signature verification
+	_, err = SignVAPIDHeader("https://fcm.googleapis.com", "invalid", pub, priv, time.Now(), time.Hour)
+	assert.ErrorIs(t, err, ErrInvalidVAPIDConfig)
+	_, err = SignVAPIDHeader("https://fcm.googleapis.com", "https://app.example.com", "bad", priv, time.Now(), time.Hour)
+	assert.ErrorIs(t, err, ErrInvalidVAPIDConfig)
+
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	header, err := SignVAPIDHeader("https://fcm.googleapis.com", "mailto:push@abeta.dev", pub, priv, now, 12*time.Hour)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(header, "vapid t="))
+	parts := strings.Split(strings.TrimPrefix(header, "vapid t="), ", k=")
+	require.Len(t, parts, 2)
+	assert.Equal(t, pub, parts[1])
+	jwtParts := strings.Split(parts[0], ".")
+	require.Len(t, jwtParts, 3)
+	sigBytes, err := base64.RawURLEncoding.DecodeString(jwtParts[2])
+	require.NoError(t, err)
+	require.Len(t, sigBytes, 64)
+	pubBytes, err := base64.RawURLEncoding.DecodeString(pub)
+	require.NoError(t, err)
+	ecdsaPub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), pubBytes)
+	require.NoError(t, err)
+	digest := sha256.Sum256([]byte(jwtParts[0] + "." + jwtParts[1]))
+	assert.True(t, ecdsa.Verify(ecdsaPub, digest[:], new(big.Int).SetBytes(sigBytes[:32]), new(big.Int).SetBytes(sigBytes[32:])))
+
+	// EncryptWebPushPayload error paths
+	_, err = EncryptWebPushPayload([]byte("hi"), WebPushSubscription{Keys: WebPushKeys{P256DH: "bad", Auth: "bad"}})
+	assert.ErrorIs(t, err, ErrInvalidPushSubscription)
+	_, err = EncryptWebPushPayload([]byte("hi"), WebPushSubscription{Keys: WebPushKeys{P256DH: pub, Auth: "bad"}})
+	assert.ErrorIs(t, err, ErrInvalidPushSubscription)
+	badPoint := make([]byte, 65)
+	badPoint[0] = 0x04
+	_, err = EncryptWebPushPayload([]byte("hi"), WebPushSubscription{Keys: WebPushKeys{
+		P256DH: base64.RawURLEncoding.EncodeToString(badPoint),
+		Auth:   base64.RawURLEncoding.EncodeToString(make([]byte, 16)),
+	}})
+	assert.ErrorIs(t, err, ErrInvalidPushSubscription)
+	validSub, _, _ := makeTestSubscription(t, "https://fcm.googleapis.com/send/1")
+	_, err = encryptWebPushPayloadWithRand([]byte("hi"), validSub, failingReader{})
+	assert.Error(t, err)
+	_, err = encryptWebPushPayloadWithRand([]byte("hi"), validSub, &limitedReader{remaining: 4})
+	assert.Error(t, err)
+
+	// Live httptest relay verifying decryption, headers, 410 pruning, 500 redaction, and Broker.Send
+	var relayStatus atomic.Int32
+	relayStatus.Store(http.StatusCreated)
+	var receivedBody []byte
+	var receivedHeaders http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedHeaders = r.Header.Clone()
+		receivedBody, _ = io.ReadAll(r.Body)
+		status := int(relayStatus.Load())
+		w.WriteHeader(status)
+		if status >= 500 {
+			_, _ = w.Write([]byte("relay error leaking " + priv))
+		}
+	}))
+	defer srv.Close()
+
+	sender, err := NewWebPushSender(WebPushConfig{
+		Subject:         "mailto:push@abeta.dev",
+		PublicKey:       pub,
+		PrivateKey:      priv,
+		AllowedHosts:    []string{"*"},
+		URLGuardOptions: []urlguard.Option{urlguard.WithAllowHTTP(), urlguard.WithAllowPrivateIPs()},
+		Now:             func() time.Time { return now },
+	})
+	require.NoError(t, err)
+	assert.Equal(t, ChannelPush, sender.Channel())
+
+	sub, uaPriv, authSecret := makeTestSubscription(t, srv.URL+"/push/dev-1")
+	err = sender.SendToSubscription(context.Background(), sub, PushPayload{
+		NotificationID: "notif-1",
+		Category:       "approvals",
+		Title:          "Invoice Ready",
+		Body:           "Invoice #1042 approved.",
+		ClickPath:      "/invoices/1042",
+		Tag:            "invoice-1042-very-long-topic-tag-name-exceeding-32-chars",
+		Priority:       PriorityHigh,
+	}, 10*time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, "aes128gcm", receivedHeaders.Get("Content-Encoding"))
+	assert.Equal(t, "600", receivedHeaders.Get("TTL"))
+	assert.Equal(t, "high", receivedHeaders.Get("Urgency"))
+	assert.Len(t, receivedHeaders.Get("Topic"), maxWebPushTopicLen)
+
+	decrypted := decryptRFC8291(t, receivedBody, uaPriv, authSecret)
+	assert.Contains(t, string(decrypted), "Invoice #1042 approved.")
+
+	// 410 Gone -> ErrDeviceUnregistered
+	relayStatus.Store(http.StatusGone)
+	err = sender.SendToSubscription(context.Background(), sub, PushPayload{Title: "Gone"}, 0)
+	assert.ErrorIs(t, err, ErrDeviceUnregistered)
+
+	// 500 error redacts private key
+	relayStatus.Store(http.StatusInternalServerError)
+	err = sender.SendToSubscription(context.Background(), sub, PushPayload{Title: "Err"}, 0)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), priv)
+	assert.Contains(t, err.Error(), "[REDACTED]")
+
+	// Context canceled, invalid endpoint, bad payload, bad sub, network error
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assert.ErrorIs(t, sender.SendToSubscription(canceledCtx, sub, PushPayload{Title: "Hi"}, 0), context.Canceled)
+	assert.ErrorIs(t, sender.Send(canceledCtx, Message{Title: "Hi", Recipients: []string{"{}"}}), context.Canceled)
+	assert.ErrorIs(t, sender.Send(context.Background(), Message{Title: "Hi"}), ErrEmptyRecipients)
+	assert.ErrorIs(t, sender.Send(context.Background(), Message{Title: "Hi", Recipients: []string{"not-json"}}), ErrInvalidPushSubscription)
+	assert.ErrorIs(t, sender.SendToSubscription(context.Background(), WebPushSubscription{Endpoint: "://bad"}, PushPayload{Title: "Hi"}, 0), ErrInvalidPushEndpoint)
+	assert.ErrorIs(t, sender.SendToSubscription(context.Background(), sub, PushPayload{Title: ""}, 0), ErrInvalidPushSubscription)
+	assert.ErrorIs(t, sender.SendToSubscription(context.Background(), WebPushSubscription{Endpoint: srv.URL + "/p"}, PushPayload{Title: "Hi"}, 0), ErrInvalidPushSubscription)
+
+	// Send via Broker.Send path (success & error propagation)
+	relayStatus.Store(http.StatusCreated)
+	subJSON, err := json.Marshal(sub)
+	require.NoError(t, err)
+	require.NoError(t, sender.Send(context.Background(), Message{
+		ID:         "m-1",
+		Title:      "Via Broker",
+		Body:       "Works",
+		Priority:   PriorityNormal,
+		Recipients: []string{string(subJSON)},
+		Metadata:   map[string]string{"category": "billing", "click_path": "/billing", "tag": "b1"},
+	}))
+	relayStatus.Store(http.StatusNotFound)
+	assert.ErrorIs(t, sender.Send(context.Background(), Message{
+		ID:         "m-2",
+		Title:      "Via Broker",
+		Recipients: []string{string(subJSON)},
+	}), ErrDeviceUnregistered)
+
+	// Network failure path
+	failSender, err := NewWebPushSender(WebPushConfig{
+		Subject:         "https://abeta.dev",
+		PublicKey:       pub,
+		PrivateKey:      priv,
+		AllowedHosts:    []string{"*"},
+		URLGuardOptions: []urlguard.Option{urlguard.WithAllowHTTP(), urlguard.WithAllowPrivateIPs()},
+		HTTPClient:      &pushMockHTTPClient{err: errors.New("dial tcp failed")},
+	})
+	require.NoError(t, err)
+	assert.ErrorContains(t, failSender.SendToSubscription(context.Background(), sub, PushPayload{Title: "Net"}, 0), "web push request failed")
+
+	// Default redirect refusal exercised
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/other", http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+	redirSub, _, _ := makeTestSubscription(t, redirectSrv.URL+"/push")
+	err = sender.SendToSubscription(context.Background(), redirSub, PushPayload{Title: "Redir"}, 0)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "HTTP 302")
+}
+
+func TestFCMSenderAndServiceAccountTokenProvider(t *testing.T) {
+	// Config validation
+	_, err := NewFCMSender(FCMConfig{ProjectID: "", TokenProvider: func(context.Context) (string, error) { return "tok", nil }})
+	assert.ErrorIs(t, err, ErrInvalidFCMConfig)
+	_, err = NewFCMSender(FCMConfig{ProjectID: "bad/proj", TokenProvider: func(context.Context) (string, error) { return "tok", nil }})
+	assert.ErrorIs(t, err, ErrInvalidFCMConfig)
+	_, err = NewFCMSender(FCMConfig{ProjectID: "proj-1"})
+	assert.ErrorIs(t, err, ErrInvalidFCMConfig)
+	_, err = NewFCMSender(FCMConfig{ProjectID: "proj-1", BaseURL: "ftp://bad", TokenProvider: func(context.Context) (string, error) { return "tok", nil }})
+	assert.ErrorIs(t, err, ErrInvalidFCMConfig)
+
+	// RSA keys for ServiceAccountTokenProvider (PKCS8 + PKCS1 + non-RSA error)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	pkcs8Bytes, err := x509.MarshalPKCS8PrivateKey(rsaKey)
+	require.NoError(t, err)
+	pkcs8PEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8Bytes}))
+	pkcs1PEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)}))
+
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	ecPKCS8, err := x509.MarshalPKCS8PrivateKey(ecKey)
+	require.NoError(t, err)
+	ecPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: ecPKCS8}))
+	badKeyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("corrupt")}))
+
+	_, err = NewServiceAccountTokenProvider(ServiceAccountTokenConfig{PrivateKeyPEM: pkcs8PEM})
+	assert.ErrorIs(t, err, ErrInvalidFCMConfig)
+	_, err = NewServiceAccountTokenProvider(ServiceAccountTokenConfig{ClientEmail: "sa@proj.iam.gserviceaccount.com", PrivateKeyPEM: "not-pem"})
+	assert.ErrorIs(t, err, ErrInvalidFCMConfig)
+	_, err = NewServiceAccountTokenProvider(ServiceAccountTokenConfig{ClientEmail: "sa@proj.iam.gserviceaccount.com", PrivateKeyPEM: ecPEM})
+	assert.ErrorIs(t, err, ErrInvalidFCMConfig)
+	_, err = NewServiceAccountTokenProvider(ServiceAccountTokenConfig{ClientEmail: "sa@proj.iam.gserviceaccount.com", PrivateKeyPEM: badKeyPEM})
+	assert.ErrorIs(t, err, ErrInvalidFCMConfig)
+	_, err = NewServiceAccountTokenProvider(ServiceAccountTokenConfig{ClientEmail: "sa@proj.iam.gserviceaccount.com", PrivateKeyPEM: pkcs1PEM, TokenURL: "ftp://bad"})
+	assert.ErrorIs(t, err, ErrInvalidFCMConfig)
+
+	var oauthCalls atomic.Int32
+	var oauthMode atomic.Int32 // 0=ok, 1=500, 2=badjson, 3=empty-token, 4=zero-expiry
+	oauthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		oauthCalls.Add(1)
+		switch oauthMode.Load() {
+		case 1:
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte("invalid_grant"))
+		case 2:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("{bad"))
+		case 3:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"access_token":""}`))
+		case 4:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"access_token":"ya29.zero","expires_in":0}`))
+		default:
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"access_token":"ya29.test-token","expires_in":3600}`))
+		}
+	}))
+	defer oauthSrv.Close()
+
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	tokProvider, err := NewServiceAccountTokenProvider(ServiceAccountTokenConfig{
+		ClientEmail:   "sa@proj.iam.gserviceaccount.com",
+		PrivateKeyPEM: pkcs8PEM,
+		TokenURL:      oauthSrv.URL,
+		Now:           func() time.Time { return now },
+	})
+	require.NoError(t, err)
+	tok1, err := tokProvider(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "ya29.test-token", tok1)
+	// Second call hits cache
+	tok2, err := tokProvider(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, tok1, tok2)
+	assert.Equal(t, int32(1), oauthCalls.Load())
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = tokProvider(canceledCtx)
+	assert.ErrorIs(t, err, context.Canceled)
+
+	// Exercise OAuth error modes + PKCS1 key + default expiry
+	for _, mode := range []int32{1, 2, 3, 4} {
+		oauthMode.Store(mode)
+		tp, err := NewServiceAccountTokenProvider(ServiceAccountTokenConfig{
+			ClientEmail:   "sa@proj.iam.gserviceaccount.com",
+			PrivateKeyPEM: pkcs1PEM,
+			TokenURL:      oauthSrv.URL,
+		})
+		require.NoError(t, err)
+		tok, err := tp(context.Background())
+		if mode == 4 {
+			require.NoError(t, err)
+			assert.Equal(t, "ya29.zero", tok)
+		} else {
+			assert.Error(t, err)
+		}
+	}
+	failTP, err := NewServiceAccountTokenProvider(ServiceAccountTokenConfig{
+		ClientEmail:   "sa@proj.iam.gserviceaccount.com",
+		PrivateKeyPEM: pkcs8PEM,
+		HTTPClient:    &pushMockHTTPClient{err: errors.New("oauth unreachable")},
+	})
+	require.NoError(t, err)
+	_, err = failTP(context.Background())
+	assert.ErrorContains(t, err, "oauth unreachable")
+
+	// Live FCM HTTP v1 httptest server
+	var fcmStatus atomic.Int32
+	var fcmBody atomic.Value
+	fcmStatus.Store(http.StatusOK)
+	fcmBody.Store(`{"name":"projects/abeta-prod/messages/1"}`)
+	var capturedFCMReq []byte
+	fcmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/projects/abeta-prod/messages:send", r.URL.Path)
+		assert.Equal(t, "Bearer ya29.live", r.Header.Get("Authorization"))
+		capturedFCMReq, _ = io.ReadAll(r.Body)
+		w.WriteHeader(int(fcmStatus.Load()))
+		_, _ = w.Write([]byte(fcmBody.Load().(string)))
+	}))
+	defer fcmSrv.Close()
+
+	fcmSender, err := NewFCMSender(FCMConfig{
+		ProjectID:     "abeta-prod",
+		BaseURL:       fcmSrv.URL,
+		TokenProvider: func(context.Context) (string, error) { return "ya29.live", nil },
+	})
+	require.NoError(t, err)
+	assert.Equal(t, ChannelPush, fcmSender.Channel())
+
+	badge := 5
+	require.NoError(t, fcmSender.SendToToken(context.Background(), "fcm-tok-1", PushPayload{
+		NotificationID: "n-fcm-1",
+		Title:          "Order Dispatched",
+		Body:           "Your order is on the way.",
+		Tag:            "ord-1",
+		BadgeCount:     &badge,
+		Priority:       PriorityHigh,
+		ReceiptToken:   "rcpt-1",
+	}))
+	assert.Contains(t, string(capturedFCMReq), `"channel_id":"system"`)
+	assert.Contains(t, string(capturedFCMReq), `"priority":"HIGH"`)
+	assert.Contains(t, string(capturedFCMReq), `"badge":5`)
+
+	// Broker.Send path
+	require.NoError(t, fcmSender.Send(context.Background(), Message{
+		ID:         "m-fcm",
+		Title:      "Hello",
+		Body:       "World",
+		Recipients: []string{"fcm-tok-2"},
+		Metadata:   map[string]string{"category": "approvals", "click_path": "/approvals"},
+	}))
+
+	// 404 UNREGISTERED & 400 registration token -> ErrDeviceUnregistered
+	fcmStatus.Store(http.StatusNotFound)
+	fcmBody.Store(`{"error":{"status":"NOT_FOUND","details":[{"errorCode":"UNREGISTERED"}]}}`)
+	assert.ErrorIs(t, fcmSender.SendToToken(context.Background(), "fcm-dead", PushPayload{Title: "Hi"}), ErrDeviceUnregistered)
+
+	fcmStatus.Store(http.StatusBadRequest)
+	fcmBody.Store(`{"error":{"message":"The registration token is not a valid FCM registration token"}}`)
+	assert.ErrorIs(t, fcmSender.SendToToken(context.Background(), "fcm-bad", PushPayload{Title: "Hi"}), ErrDeviceUnregistered)
+
+	// 500 error redacts bearer & token
+	fcmStatus.Store(http.StatusInternalServerError)
+	fcmBody.Store(`internal error ya29.live fcm-secret`)
+	err = fcmSender.SendToToken(context.Background(), "fcm-secret", PushPayload{Title: "Hi"})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "ya29.live")
+	assert.NotContains(t, err.Error(), "fcm-secret")
+
+	// Error edge cases
+	assert.ErrorIs(t, fcmSender.Send(canceledCtx, Message{Title: "Hi", Recipients: []string{"t"}}), context.Canceled)
+	assert.ErrorIs(t, fcmSender.Send(context.Background(), Message{Title: "Hi"}), ErrEmptyRecipients)
+	assert.ErrorIs(t, fcmSender.Send(context.Background(), Message{Title: "Hi", Recipients: []string{" "}}), ErrInvalidPushSubscription)
+	assert.ErrorIs(t, fcmSender.SendToToken(canceledCtx, "tok", PushPayload{Title: "Hi"}), context.Canceled)
+	assert.ErrorIs(t, fcmSender.SendToToken(context.Background(), "tok", PushPayload{Title: ""}), ErrInvalidPushSubscription)
+
+	errTokSender, err := NewFCMSender(FCMConfig{
+		ProjectID:     "p",
+		BaseURL:       fcmSrv.URL,
+		TokenProvider: func(context.Context) (string, error) { return "", errors.New("token fail") },
+	})
+	require.NoError(t, err)
+	assert.ErrorContains(t, errTokSender.SendToToken(context.Background(), "tok", PushPayload{Title: "Hi"}), "token provider failed")
+
+	emptyTokSender, err := NewFCMSender(FCMConfig{
+		ProjectID:     "p",
+		BaseURL:       fcmSrv.URL,
+		TokenProvider: func(context.Context) (string, error) { return "  ", nil },
+	})
+	require.NoError(t, err)
+	assert.ErrorIs(t, emptyTokSender.SendToToken(context.Background(), "tok", PushPayload{Title: "Hi"}), ErrInvalidFCMConfig)
+
+	netFailFCM, err := NewFCMSender(FCMConfig{
+		ProjectID:     "p",
+		TokenProvider: func(context.Context) (string, error) { return "tok", nil },
+		HTTPClient:    &pushMockHTTPClient{err: errors.New("network down")},
+	})
+	require.NoError(t, err)
+	assert.ErrorContains(t, netFailFCM.SendToToken(context.Background(), "tok", PushPayload{Title: "Hi"}), "fcm request failed")
+}
+
+func TestPushRegistryDispatcherAndCascadeWithPush(t *testing.T) {
+	store := NewMemoryPushDeviceStore()
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// Validation & canceled context checks
+	_, err := store.UpsertDevice(canceledCtx, PushDevice{})
+	assert.ErrorIs(t, err, context.Canceled)
+	_, err = store.UpsertDevice(context.Background(), PushDevice{})
+	assert.ErrorIs(t, err, ErrInvalidPushSubscription)
+	_, err = store.UpsertDevice(context.Background(), PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportWebVAPID})
+	assert.ErrorIs(t, err, ErrInvalidPushSubscription)
+	_, err = store.UpsertDevice(context.Background(), PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid})
+	assert.ErrorIs(t, err, ErrInvalidPushSubscription)
+	assert.ErrorIs(t, store.RevokeDevice(canceledCtx, "t1", "u1", "d1"), context.Canceled)
+	_, err = store.ListActiveDevices(canceledCtx, "t1", "u1")
+	assert.ErrorIs(t, err, context.Canceled)
+
+	// Shared-device ownership rebinding: User A -> User B on same deviceId
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "user-a", DeviceID: "shared-dev", Transport: PushTransportFCMAndroid, Token: "tok-a", Timezone: "UTC",
+	})
+	require.NoError(t, err)
+	// Revoking with wrong user is a no-op
+	require.NoError(t, store.RevokeDevice(context.Background(), "t1", "user-other", "shared-dev"))
+	// Re-registering same deviceId under user-b revokes user-a's access
+	rebound, err := store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "user-b", DeviceID: "shared-dev", Transport: PushTransportFCMAndroid, Token: "tok-b", Timezone: "UTC",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "user-b", rebound.UserID)
+	listA, err := store.ListActiveDevices(context.Background(), "t1", "user-a")
+	require.NoError(t, err)
+	assert.Empty(t, listA)
+	listB, err := store.ListActiveDevices(context.Background(), "t1", "user-b")
+	require.NoError(t, err)
+	assert.Len(t, listB, 1)
+
+	// Setup live WebPush + FCM servers for multi-device fan-out, dead-token pruning & quiet hours
+	pub, priv, err := GenerateVAPIDKeys()
+	require.NoError(t, err)
+	wpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/gone") {
+			w.WriteHeader(http.StatusGone)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer wpSrv.Close()
+
+	fcmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"name":"ok"}`))
+	}))
+	defer fcmSrv.Close()
+
+	wpSender, err := NewWebPushSender(WebPushConfig{
+		Subject:         "mailto:push@abeta.dev",
+		PublicKey:       pub,
+		PrivateKey:      priv,
+		AllowedHosts:    []string{"*"},
+		URLGuardOptions: []urlguard.Option{urlguard.WithAllowHTTP(), urlguard.WithAllowPrivateIPs()},
+	})
+	require.NoError(t, err)
+	fcmSender, err := NewFCMSender(FCMConfig{
+		ProjectID:     "abeta",
+		BaseURL:       fcmSrv.URL,
+		TokenProvider: func(context.Context) (string, error) { return "tok", nil },
+	})
+	require.NoError(t, err)
+
+	okSub, _, _ := makeTestSubscription(t, wpSrv.URL+"/ok")
+	goneSub, _, _ := makeTestSubscription(t, wpSrv.URL+"/gone")
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "u-fan", DeviceID: "dev-1-wp-ok", Transport: PushTransportWebVAPID, WebPush: &okSub, Timezone: "Asia/Kolkata",
+	})
+	require.NoError(t, err)
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "u-fan", DeviceID: "dev-2-wp-gone", Transport: PushTransportWebVAPID, WebPush: &goneSub, Timezone: "Asia/Kolkata",
+	})
+	require.NoError(t, err)
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "u-fan", DeviceID: "dev-3-fcm", Transport: PushTransportFCMWeb, Token: "fcm-ok", Timezone: "Asia/Kolkata",
+	})
+	require.NoError(t, err)
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "u-fan", DeviceID: "dev-4-apns", Transport: PushTransportAPNSIOS, Token: "apns-unsupported", Timezone: "Asia/Kolkata",
+	})
+	require.NoError(t, err)
+
+	qh, err := NewQuietHours(22, 8, "Asia/Kolkata")
+	require.NoError(t, err)
+	// 23:00 IST = 17:30 UTC (quiet)
+	quietNow := time.Date(2026, 12, 16, 17, 30, 0, 0, time.UTC)
+	dispatcher := NewPushDispatcher(store, wpSender, fcmSender, WithPushQuietHours(qh), WithPushClock(func() time.Time { return quietNow }), nil)
+
+	// Non-urgent push during quiet hours -> deferred
+	defRes, err := dispatcher.Dispatch(context.Background(), "t1", "u-fan", PushPayload{Title: "Promo", Priority: PriorityNormal, Category: "billing"})
+	require.NoError(t, err)
+	assert.True(t, defRes.Deferred)
+	assert.False(t, defRes.DeferredUntil.IsZero())
+
+	// Security / High priority bypasses quiet hours -> 2 sent, 1 pruned (410), 1 failed (unsupported APNS transport)
+	res, err := dispatcher.Dispatch(context.Background(), "t1", "u-fan", PushPayload{Title: "New Sign-In", Priority: PriorityNormal, Category: "security"})
+	require.ErrorIs(t, err, ErrNoSenderRegistered)
+	assert.Equal(t, 2, res.Sent)
+	assert.Equal(t, 1, res.Pruned)
+	assert.Equal(t, 1, res.Failed)
+
+	// Verify dead device dev-2-wp-gone was pruned from active list
+	remaining, err := store.ListActiveDevices(context.Background(), "t1", "u-fan")
+	require.NoError(t, err)
+	assert.Len(t, remaining, 3)
+
+	// Empty devices & nil senders & store error & canceled ctx
+	emptyRes, err := dispatcher.Dispatch(context.Background(), "t1", "no-devices", PushPayload{Title: "Hi"})
+	require.NoError(t, err)
+	assert.Equal(t, PushDispatchResult{}, emptyRes)
+	_, err = dispatcher.Dispatch(canceledCtx, "t1", "u-fan", PushPayload{Title: "Hi"})
+	assert.ErrorIs(t, err, context.Canceled)
+
+	errDisp := NewPushDispatcher(failingDeviceStore{listErr: errors.New("db down")}, nil, nil)
+	_, err = errDisp.Dispatch(context.Background(), "t1", "u-fan", PushPayload{Title: "Hi"})
+	assert.ErrorContains(t, err, "db down")
+
+	nilSenderDisp := NewPushDispatcher(store, nil, nil)
+	_, err = nilSenderDisp.Dispatch(context.Background(), "t1", "u-fan", PushPayload{Title: "Hi"})
+	assert.ErrorIs(t, err, ErrNoSenderRegistered)
+
+	// Cascade integration: active push wins zero-cost first; inactive falls back to EvaluateCascade
+	pushDec := EvaluateCascadeWithPush(quietNow, nil, true, true, CascadePolicy{})
+	assert.Equal(t, ChannelPush, pushDec.Channel)
+	assert.True(t, pushDec.IsZeroCost)
+	fallbackDec := EvaluateCascadeWithPush(quietNow, nil, false, false, CascadePolicy{})
+	assert.Equal(t, ChannelEmail, fallbackDec.Channel)
+}

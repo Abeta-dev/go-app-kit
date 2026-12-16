@@ -1,8 +1,8 @@
-# End-to-End Execution Flows — `go-app-kit` (`v0.10.0`)
+# End-to-End Execution Flows — `go-app-kit` (`v0.11.0`)
 
 > **Step 3 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> **`docs/FLOWS.md`** -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document traces the runtime flows across all 9 packages in `github.com/abeta-dev/go-app-kit` (`v0.10.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
+This document traces the runtime flows across all 9 packages in `github.com/abeta-dev/go-app-kit` (`v0.11.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
 
 ---
 
@@ -89,13 +89,15 @@ flowchart LR
 
 ## 5. Multi-Channel Notifications (`notifications`)
 
-1. `Broker.RegisterSender(sender)` binds channel implementations (`Email`, `Brevo`, `Resend`, `WhatsApp`, `SMS`, `Slack`, `Webhook`).
+1. `Broker.RegisterSender(sender)` binds channel implementations (`Email`, `Brevo`, `Resend`, `WebPush`, `FCM`, `WhatsApp`, `SMS`, `Slack`, `Webhook`).
 2. `Broker.Send(ctx, msg)` dispatches synchronously to all selected channel senders; `Broker.SendWithFallback(ctx, msg, chain)` attempts candidate channels in priority order and returns the first channel that succeeds.
 3. `Broker.SendAsync(ctx, msg)` deep-clones message slices/maps/attachments and submits work to a bounded internal workerpool (mapping closed-pool races to `ErrBrokerClosed`); `Broker.Close()` drains queued notifications cleanly.
-4. `NewResendSender(cfg)` posts pure-stdlib JSON requests to `POST /emails` with Bearer auth, optional HTML (`HTMLBody` or `Metadata["html"]`), `reply_to`, `Idempotency-Key` header, attachments, and API-key-redacted bounded error snippets; Brevo normalizes CRLF and escapes plain-text fallback bodies with `html.EscapeString` before inserting `<br/>`, WhatsApp supports optional strict JSON Meta template payloads via `Metadata["template_name"]`/`["template_lang"]`/`["template_params_json"]` and E.164 phone normalization, and all HTTP senders enforce strict HTTP/HTTPS URL validation, non-redirecting default HTTP clients (`http.ErrUseLastResponse`), strict `2xx`-only checks, secret-redacted bounded error snippets, and 1 MiB response-body caps (`io.LimitReader`).
-5. `NewQuietHours(start, end, defaultTZ)` evaluates recipient-local quiet windows (`IsQuiet`, `NextAllowedTime`) across daytime, overnight wrap-around, and DST spring-forward/fall-back transitions, deferring non-urgent alerts to the exact UTC instant when quiet hours end (falling back cleanly to `DefaultTimezone`, then `time.UTC`).
-6. Outbound webhooks sign `timestamp.payload` with HMAC-SHA256; receivers verify via `WebhookVerifier.Verify` (constant-time signature + configurable replay window).
-7. `EvaluateCascade(now, window, urgent, policy)` checks the 24-hour customer-service window to prioritize free WhatsApp session / in-app / email delivery and only falls back to paid `ChannelWhatsAppTemplate` or `ChannelDLTSMS` when policy allows urgent paid delivery.
+4. `NewWebPushSender(cfg)` validates every browser push endpoint via `ValidateWebPushEndpoint` (`go-libs/urlguard` + `DefaultWebPushAllowedHosts`), encrypts bounded `PushPayload` JSON (`<= 4096` bytes via `MarshalBounded`) using pure-stdlib RFC 8291 `aes128gcm` (`EncryptWebPushPayload`), signs RFC 8292 ES256 VAPID headers (`SignVAPIDHeader`), dials through `urlguard.SafeDialContext` with redirects disabled, and translates HTTP `404`/`410` responses into `ErrDeviceUnregistered`. `NewFCMSender(cfg)` dispatches to FCM HTTP v1 using pure-stdlib RS256 OAuth2 bearer tokens (`NewServiceAccountTokenProvider`) with Android channel, APNs, and webpush options, mapping `UNREGISTERED` responses to `ErrDeviceUnregistered`.
+5. `NewPushDispatcher(store, webPush, fcm, opts...)` lists active tenant/user devices, defers non-urgent pushes when `QuietHours.IsQuiet` is true (bypassing for `PriorityHigh`/`PriorityCritical` or `"security"` category), fans out across `web_vapid` and FCM transports, and automatically calls `store.RevokeDevice` whenever a delivery fails with `ErrDeviceUnregistered`.
+6. `NewResendSender(cfg)` posts pure-stdlib JSON requests to `POST /emails` with Bearer auth, optional HTML (`HTMLBody` or `Metadata["html"]`), `reply_to`, `Idempotency-Key` header, attachments, and API-key-redacted bounded error snippets; Brevo normalizes CRLF and escapes plain-text fallback bodies with `html.EscapeString` before inserting `<br/>`, WhatsApp supports optional strict JSON Meta template payloads via `Metadata["template_name"]`/`["template_lang"]`/`["template_params_json"]` and E.164 phone normalization, and all HTTP senders enforce strict HTTP/HTTPS URL validation, non-redirecting default HTTP clients (`http.ErrUseLastResponse`), strict `2xx`-only checks, secret-redacted bounded error snippets, and 1 MiB response-body caps (`io.LimitReader`).
+7. `NewQuietHours(start, end, defaultTZ)` evaluates recipient-local quiet windows (`IsQuiet`, `NextAllowedTime`) across daytime, overnight wrap-around, and DST spring-forward/fall-back transitions, deferring non-urgent alerts to the exact UTC instant when quiet hours end (falling back cleanly to `DefaultTimezone`, then `time.UTC`).
+8. Outbound webhooks sign `timestamp.payload` with HMAC-SHA256; receivers verify via `WebhookVerifier.Verify` (constant-time signature + configurable replay window).
+9. `EvaluateCascadeWithPush(now, window, hasActivePush, urgent, policy)` and `EvaluateCascade(now, window, urgent, policy)` prioritize zero-cost `ChannelPush` and 24-hour free WhatsApp session / in-app / email delivery and only fall back to paid `ChannelWhatsAppTemplate` or `ChannelDLTSMS` when policy allows urgent paid delivery.
 
 ---
 

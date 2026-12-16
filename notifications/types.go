@@ -22,6 +22,7 @@ const (
 	ChannelInApp    Channel = "IN_APP"
 	ChannelWhatsApp Channel = "WHATSAPP"
 	ChannelSMS      Channel = "SMS"
+	ChannelPush     Channel = "PUSH"
 )
 
 // Priority defines the urgency of a notification.

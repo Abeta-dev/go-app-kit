@@ -1,6 +1,6 @@
 ---
 name: go-app-kit-notifications
-description: "Dispatch synchronous and asynchronous multi-channel notifications (SMTP Email, Brevo Email, Resend HTTP API Email, Recipient-Timezone Quiet-Hours Deferrer, Meta WhatsApp Cloud API, Indian DLT SMS, Slack, HMAC-SHA256 Webhooks, and 24h Service-Window Cascade Router) using github.com/abeta-dev/go-app-kit/notifications. Use when wiring notification brokers, Resend/Brevo email delivery, quiet-hours deferral, cost-aware channel cascades, or verifying webhook signatures."
+description: "Dispatch synchronous and asynchronous multi-channel notifications (pure-stdlib Web Push RFC 8291/8292 VAPID, FCM HTTP v1, multi-device PushDispatcher, SMTP Email, Brevo Email, Resend HTTP API Email, Recipient-Timezone Quiet-Hours Deferrer, Meta WhatsApp Cloud API, Indian DLT SMS, Slack, HMAC-SHA256 Webhooks, and push-first 24h Service-Window Cascade Router) using github.com/abeta-dev/go-app-kit/notifications. Use when wiring notification brokers, Web Push/FCM device dispatch, Resend/Brevo email delivery, quiet-hours deferral, cost-aware channel cascades, or verifying webhook signatures."
 ---
 
 # `go-app-kit/notifications` — Multi-Channel Notification Broker Subskill
@@ -125,4 +125,31 @@ if qh.IsQuiet(now, "Asia/Kolkata") {
 	deliverAt := qh.NextAllowedTime(now, "Asia/Kolkata") // exact UTC instant at 08:00 local
 	_ = deliverAt
 }
+```
+
+---
+
+## 6. Pure-Stdlib Web Push (RFC 8291/8292), FCM HTTP v1 & Multi-Device `PushDispatcher`
+
+Use `NewWebPushSender` for zero-dependency W3C Web Push (`aes128gcm` + ES256 VAPID + `go-libs/urlguard` SSRF allowlisting), `NewFCMSender` + `NewServiceAccountTokenProvider` for FCM HTTP v1 (Android notification channels, APNs headers, webpush links), and `NewPushDispatcher` for quiet-hours-aware multi-device fan-out with automatic HTTP `404`/`410` and FCM `UNREGISTERED` dead-token pruning:
+
+```go
+pubKey, privKey, _ := notifications.GenerateVAPIDKeys()
+webPush, _ := notifications.NewWebPushSender(notifications.WebPushConfig{
+	Subject:         "mailto:alerts@abeta.dev",
+	VAPIDPublicKey:  pubKey,
+	VAPIDPrivateKey: privKey,
+})
+store := notifications.NewMemoryPushDeviceStore()
+dispatcher := notifications.NewPushDispatcher(store, webPush, nil, notifications.WithPushQuietHours(qh))
+
+res, _ := dispatcher.Dispatch(ctx, "tenant-1", "user-1", notifications.PushPayload{
+	EventID:   "evt-inv-42",
+	Category:  "billing",
+	Priority:  notifications.PriorityNormal,
+	Title:     "Invoice Paid",
+	Body:      "Invoice INV-42 settled.",
+	ClickPath: "/invoices/INV-42",
+}, "Asia/Kolkata")
+_ = res // Sent, Pruned, Deferred, DeferredUntil, Failed
 ```
