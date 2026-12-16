@@ -59,6 +59,8 @@ var (
 	ErrInvalidVAPIDConfig = errors.New("notifications: invalid VAPID configuration")
 	// ErrInvalidFCMConfig indicates missing or malformed FCM HTTP v1 configuration.
 	ErrInvalidFCMConfig = errors.New("notifications: invalid FCM configuration")
+	// ErrInvalidAPNSConfig indicates missing or malformed Apple Push Notification service (.p8) configuration.
+	ErrInvalidAPNSConfig = errors.New("notifications: invalid APNs configuration")
 	// ErrInvalidClickPath indicates a notification clickPath is not a safe relative app path.
 	ErrInvalidClickPath = errors.New("notifications: invalid notification click path")
 )

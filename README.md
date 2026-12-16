@@ -1,6 +1,6 @@
 # go-app-kit
 
-> Current main-line published release: `v0.11.0`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
+> Current main-line published release: `v0.12.0`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
 
 [![CI](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/abeta-dev/go-app-kit.svg)](https://pkg.go.dev/github.com/abeta-dev/go-app-kit)
@@ -61,7 +61,7 @@ While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero
 ### Standalone Import
 When consuming `go-app-kit` in your microservice:
 ```bash
-go get github.com/abeta-dev/go-app-kit@v0.11.0
+go get github.com/abeta-dev/go-app-kit@v0.12.0
 ```
 
 ### Multi-Module Local Development (`go.work`)
@@ -425,7 +425,7 @@ Machine-readable LLM context index: [`llms.txt`](llms.txt) (published at [`https
 | :--- | :--- | :--- | :--- |
 | **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.10.0`) | Low-level microservice systems engineering (50 foundational packages: `workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `etag`, `sse`, `loopbackguard`, `tenantguard`, `piimask`, `cryptoutil`, `fieldcrypto`, `configlayer`, `markdownutil`, `ginmw`, `httpmw`, `httpclient`, `db`, `sqlite`, `rbac`, `jwks`, `telemetry`, `logger`) | [`abeta-dev.github.io/go-libs`](https://abeta-dev.github.io/go-libs/) | [`pkg.go.dev/github.com/abeta-dev/go-libs`](https://pkg.go.dev/github.com/abeta-dev/go-libs) |
 | **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.9.0`) | Zero-dependency Indian FinTech & statutory compliance engine (23 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff $D_5$, IFSC, VPA/UPI, `Money` paise math, GST/TDS incl. Section 194R & FY-aware thresholds, EPF/ESIC, Form 24Q, Tally Prime XML, PII redaction, FY & AP/AR aging) | [`abeta-dev.github.io/go-fintech-india`](https://abeta-dev.github.io/go-fintech-india/) | [`pkg.go.dev/github.com/abeta-dev/go-fintech-india`](https://pkg.go.dev/github.com/abeta-dev/go-fintech-india) |
-| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.11.0`) | Enterprise application infrastructure (9 core packages: PostgreSQL transactional `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Web Push VAPID/FCM HTTP v1/Resend/Brevo/24h cascade/quiet hours/fallback chain, compliance `audit`, streaming CSV `export`, local atomic/dual-scope/presigned `storage`, OS flock/distributed `scheduler`, `expirywatch`, and `consent` ledger) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
+| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.12.0`) | Enterprise application infrastructure (9 core packages: PostgreSQL transactional `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Web Push VAPID/FCM HTTP v1/direct APNs HTTP/2 `.p8`/Resend/Brevo/24h cascade/quiet hours/fallback chain, compliance `audit`, streaming CSV `export`, local atomic/dual-scope/presigned `storage`, OS flock/distributed `scheduler`, `expirywatch`, and `consent` ledger) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
 | **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.6.0`) | Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices | [`abeta-dev.github.io/cloud-native-observability`](https://abeta-dev.github.io/cloud-native-observability/) | [`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability) |
 
 ---

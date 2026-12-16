@@ -138,18 +138,26 @@ type PushDispatchResult struct {
 	DeferredUntil time.Time
 }
 
-// PushDispatcher coordinates fan-out delivery across a user's active WebPush and FCM devices,
+// PushDispatcher coordinates fan-out delivery across a user's active WebPush, FCM, and APNs devices,
 // enforcing recipient quiet hours and automatically pruning unregistered/expired devices.
 type PushDispatcher struct {
 	store      PushDeviceStore
 	webPush    *WebPushSender
 	fcm        *FCMSender
+	apns       *APNSSender
 	quietHours *QuietHours
 	now        func() time.Time
 }
 
 // PushDispatcherOption configures optional behavior on PushDispatcher.
 type PushDispatcherOption func(*PushDispatcher)
+
+// WithPushAPNS configures direct APNs HTTP/2 (.p8) delivery for PushTransportAPNSIOS devices.
+func WithPushAPNS(apns *APNSSender) PushDispatcherOption {
+	return func(d *PushDispatcher) {
+		d.apns = apns
+	}
+}
 
 // WithPushQuietHours configures recipient-timezone quiet-hours deferral for non-urgent pushes.
 func WithPushQuietHours(qh QuietHours) PushDispatcherOption {
@@ -246,6 +254,11 @@ func (d *PushDispatcher) sendToDevice(ctx context.Context, dev PushDevice, paylo
 			return fmt.Errorf("%w: %s", ErrNoSenderRegistered, dev.Transport)
 		}
 		return d.fcm.SendToToken(ctx, dev.Token, payload)
+	case PushTransportAPNSIOS:
+		if d.apns == nil {
+			return fmt.Errorf("%w: %s", ErrNoSenderRegistered, dev.Transport)
+		}
+		return d.apns.SendToToken(ctx, dev.Token, payload, 0)
 	default:
 		return fmt.Errorf("%w: %s", ErrNoSenderRegistered, dev.Transport)
 	}
