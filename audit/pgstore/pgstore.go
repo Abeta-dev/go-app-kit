@@ -80,7 +80,7 @@ func NewStore(db DBOperator, opts ...Option) (*Store, error) {
 		)
 	`, s.tableName)
 	s.tailQuery = fmt.Sprintf(
-		`SELECT COALESCE(metadata->>'hash', '') FROM %s ORDER BY created_at DESC, id DESC LIMIT 1`,
+		`SELECT COALESCE(metadata->>'hash', '') FROM %s WHERE COALESCE(metadata->>'tenant_id', '') = '' ORDER BY created_at DESC, id DESC LIMIT 1`,
 		s.tableName,
 	)
 	s.tenantTailQuery = fmt.Sprintf(
@@ -99,6 +99,7 @@ func (s *Store) Append(ctx context.Context, event audit.Event) error {
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = time.Now().UTC()
 	}
+	event.CreatedAt = event.CreatedAt.UTC().Truncate(time.Microsecond)
 
 	var beforeJSON, afterJSON, diffJSON []byte
 	var err error

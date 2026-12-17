@@ -95,16 +95,47 @@ func (m *MemoryStore) EventsByTenant(tenantID string) []Event {
 	return out
 }
 
+func deepCloneAny(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		return deepCloneMap(val)
+	case []any:
+		if val == nil {
+			return []any(nil)
+		}
+		out := make([]any, len(val))
+		for i := range val {
+			out[i] = deepCloneAny(val[i])
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func deepCloneMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = deepCloneAny(v)
+	}
+	return out
+}
+
 func cloneEvent(event Event) Event {
 	cp := event
-	if event.BeforeState != nil {
-		cp.BeforeState = maps.Clone(event.BeforeState)
-	}
-	if event.AfterState != nil {
-		cp.AfterState = maps.Clone(event.AfterState)
-	}
+	cp.BeforeState = deepCloneMap(event.BeforeState)
+	cp.AfterState = deepCloneMap(event.AfterState)
 	if event.Diff != nil {
-		cp.Diff = maps.Clone(event.Diff)
+		cp.Diff = make(map[string]FieldDiff, len(event.Diff))
+		for k, d := range event.Diff {
+			cp.Diff[k] = FieldDiff{
+				Old: deepCloneAny(d.Old),
+				New: deepCloneAny(d.New),
+			}
+		}
 	}
 	if event.Metadata != nil {
 		cp.Metadata = maps.Clone(event.Metadata)
@@ -234,6 +265,7 @@ func (r *storeRecorder) Record(ctx context.Context, event Event) error {
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = time.Now().UTC()
 	}
+	event.CreatedAt = event.CreatedAt.UTC().Truncate(time.Microsecond)
 
 	select {
 	case r.chainSem <- struct{}{}:

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -18,19 +19,22 @@ var (
 	zeroChunk   = []byte{0, 0, 0, 0}
 )
 
-// ClamAVScanner implements Scanner against a ClamAV clamd daemon over TCP using
+// ClamAVScanner implements Scanner against a ClamAV clamd daemon over TCP
+// (host:port) or a Unix domain socket (unix:///path or /path) using
 // null-terminated zPING and chunk-framed zINSTREAM commands.
 type ClamAVScanner struct {
-	addr string
-	cfg  clamAVConfig
+	network string
+	addr    string
+	cfg     clamAVConfig
+	bufPool sync.Pool
 }
 
-// NewClamAVScanner validates addr and options and returns a ready ClamAVScanner.
+// NewClamAVScanner validates addr (TCP host:port or Unix socket path) and
+// options and returns a ready ClamAVScanner.
 func NewClamAVScanner(addr string, opts ...Option) (*ClamAVScanner, error) {
-	addr = strings.TrimSpace(addr)
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil || strings.TrimSpace(host) == "" || strings.TrimSpace(port) == "" {
-		return nil, fmt.Errorf("%w: addr must be valid host:port", ErrInvalidConfig)
+	network, dialAddr, err := parseClamAddr(addr)
+	if err != nil {
+		return nil, err
 	}
 
 	cfg := defaultClamAVConfig()
@@ -47,7 +51,36 @@ func NewClamAVScanner(addr string, opts ...Option) (*ClamAVScanner, error) {
 		d := &net.Dialer{Timeout: cfg.dialTimeout}
 		cfg.dialer = d.DialContext
 	}
-	return &ClamAVScanner{addr: addr, cfg: cfg}, nil
+	bufLen := 4 + cfg.chunkSize
+	s := &ClamAVScanner{
+		network: network,
+		addr:    dialAddr,
+		cfg:     cfg,
+	}
+	s.bufPool.New = func() any {
+		buf := make([]byte, bufLen)
+		return &buf
+	}
+	return s, nil
+}
+
+func parseClamAddr(raw string) (network, addr string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	if sockPath, isUnix := strings.CutPrefix(trimmed, "unix://"); isUnix || strings.HasPrefix(trimmed, "/") {
+		if !isUnix {
+			sockPath = trimmed
+		}
+		sockPath = strings.TrimSpace(sockPath)
+		if sockPath == "" || sockPath == "/" || strings.ContainsRune(sockPath, 0) {
+			return "", "", fmt.Errorf("%w: unix socket path must be non-empty", ErrInvalidConfig)
+		}
+		return "unix", sockPath, nil
+	}
+	host, port, splitErr := net.SplitHostPort(trimmed)
+	if splitErr != nil || strings.TrimSpace(host) == "" || strings.TrimSpace(port) == "" {
+		return "", "", fmt.Errorf("%w: addr must be valid host:port or unix socket path", ErrInvalidConfig)
+	}
+	return "tcp", trimmed, nil
 }
 
 func validateClamAVConfig(cfg clamAVConfig) error {
@@ -117,6 +150,9 @@ func (s *ClamAVScanner) Scan(ctx context.Context, r io.Reader) (Result, error) {
 		return Result{BytesScanned: scanned, Duration: time.Since(start)}, readErr
 	}
 	if writeErr != nil {
+		if resp, ok := readEarlyVerdict(ctx, conn); ok {
+			return s.parseInstreamResult(resp, scanned, time.Since(start))
+		}
 		return s.handleUnavailable(ctx, scanned, time.Since(start), classifyTransportErr(ctx, writeErr))
 	}
 
@@ -139,7 +175,7 @@ func (s *ClamAVScanner) openConn(ctx context.Context) (net.Conn, func() bool, er
 	dialCtx, cancel := context.WithTimeout(ctx, s.cfg.dialTimeout)
 	defer cancel()
 
-	conn, err := s.cfg.dialer(dialCtx, "tcp", s.addr)
+	conn, err := s.cfg.dialer(dialCtx, s.network, s.addr)
 	if err != nil {
 		return nil, nil, classifyTransportErr(ctx, err)
 	}
@@ -162,12 +198,14 @@ func (s *ClamAVScanner) streamInstream(conn net.Conn, r io.Reader) (int64, error
 		return 0, err, nil
 	}
 
-	buf := make([]byte, 4+s.cfg.chunkSize)
+	bufPtr := s.bufPool.Get().(*[]byte)
+	defer s.bufPool.Put(bufPtr)
+	buf := *bufPtr
 	var total int64
 	for {
 		n, readErr := r.Read(buf[4:])
 		if n > 0 {
-			if total+int64(n) > s.cfg.maxBytes {
+			if int64(n) > s.cfg.maxBytes-total {
 				return total, nil, fmt.Errorf("%w: limit %d bytes", ErrMaxSizeExceeded, s.cfg.maxBytes)
 			}
 			// n is bounded by [1, s.cfg.chunkSize] <= MaxChunkSize (1 MiB).
@@ -219,7 +257,11 @@ func (s *ClamAVScanner) parseInstreamResult(raw string, scanned int64, dur time.
 	}
 
 	if msg, ok := strings.CutSuffix(body, " ERROR"); ok {
-		err := fmt.Errorf("%w: clamd error: %s", ErrScannerUnavailable, strings.TrimSpace(msg))
+		trimmed := strings.TrimSpace(msg)
+		if strings.Contains(strings.ToLower(trimmed), "size limit exceeded") {
+			return res, fmt.Errorf("%w: clamd: %s", ErrMaxSizeExceeded, trimmed)
+		}
+		err := fmt.Errorf("%w: clamd error: %s", ErrScannerUnavailable, trimmed)
 		if s.cfg.failOpen {
 			res.Clean = true
 			return res, nil
@@ -243,6 +285,17 @@ func (s *ClamAVScanner) handleUnavailable(ctx context.Context, scanned int64, du
 		}, nil
 	}
 	return Result{BytesScanned: scanned, Duration: dur}, err
+}
+
+func readEarlyVerdict(ctx context.Context, conn net.Conn) (string, bool) {
+	if ctx.Err() != nil {
+		return "", false
+	}
+	resp, err := readClamResponse(conn, MaxResponseBytes)
+	if err != nil || resp == "" || ctx.Err() != nil {
+		return "", false
+	}
+	return resp, true
 }
 
 func computeDeadline(ctx context.Context, timeout time.Duration) time.Time {

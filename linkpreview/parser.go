@@ -9,7 +9,12 @@ import (
 	"unicode"
 )
 
-var commentOpen = []byte("<!--")
+const maxURLCandidates = 16
+
+var (
+	commentOpen  = []byte("<!--")
+	commentClose = []byte("-->")
+)
 
 type rawMetadata struct {
 	ogTitle       string
@@ -33,24 +38,38 @@ type attrKV struct {
 	val string
 }
 
-// readHeadBounded reads up to maxBytes from r, stopping early as soon as </head>
-// is encountered so large HTML bodies are never downloaded unnecessarily.
+type headScanState uint8
+
+const (
+	headStateNormal headScanState = iota
+	headStateComment
+	headStateScript
+	headStateStyle
+	headStateTitle
+)
+
+type headEndScanner struct {
+	state headScanState
+	pos   int
+}
+
+// readHeadBounded reads up to maxBytes from r, stopping early as soon as a real
+// </head> (or <body>) tag is encountered outside comments, <script>, <style>,
+// and <title> blocks so large HTML bodies are never downloaded unnecessarily.
 func readHeadBounded(r io.Reader, maxBytes int64) ([]byte, error) {
-	const closeHead = "</head>"
 	initCap := int(min(maxBytes, 8*1024))
 	buf := make([]byte, 0, initCap)
 	var chunk [4096]byte
+	var scanner headEndScanner
 
 	for int64(len(buf)) < maxBytes {
 		remaining := maxBytes - int64(len(buf))
 		toRead := chunk[:min(int64(len(chunk)), remaining)]
 		n, err := r.Read(toRead)
 		if n > 0 {
-			prevLen := len(buf)
 			buf = append(buf, toRead[:n]...)
-			scanStart := max(0, prevLen-len(closeHead))
-			if idx := indexASCIIFold(buf[scanStart:], closeHead); idx >= 0 {
-				return buf[:scanStart+idx+len(closeHead)], nil
+			if end := scanner.scan(buf); end >= 0 {
+				return buf[:end], nil
 			}
 		}
 		if errors.Is(err, io.EOF) {
@@ -61,6 +80,100 @@ func readHeadBounded(r io.Reader, maxBytes int64) ([]byte, error) {
 		}
 	}
 	return buf, nil
+}
+
+func (s *headEndScanner) scan(buf []byte) int {
+	for s.pos < len(buf) {
+		switch s.state {
+		case headStateComment:
+			if !s.advanceComment(buf) {
+				return -1
+			}
+		case headStateScript:
+			if !s.advanceRaw(buf, "</script") {
+				return -1
+			}
+		case headStateStyle:
+			if !s.advanceRaw(buf, "</style") {
+				return -1
+			}
+		case headStateTitle:
+			if !s.advanceRaw(buf, "</title") {
+				return -1
+			}
+		default:
+			done, end := s.scanNormal(buf)
+			if done {
+				return end
+			}
+		}
+	}
+	return -1
+}
+
+func (s *headEndScanner) advanceComment(buf []byte) bool {
+	if idx := bytes.Index(buf[s.pos:], commentClose); idx >= 0 {
+		s.pos += idx + len(commentClose)
+		s.state = headStateNormal
+		return true
+	}
+	s.pos = max(s.pos, len(buf)-(len(commentClose)-1))
+	return false
+}
+
+func (s *headEndScanner) advanceRaw(buf []byte, closePrefix string) bool {
+	start, end, incomplete := findClosingTag(buf, s.pos, closePrefix)
+	if end >= 0 {
+		s.pos = end
+		s.state = headStateNormal
+		return true
+	}
+	if incomplete {
+		s.pos = start
+		return false
+	}
+	s.pos = max(s.pos, len(buf)-(len(closePrefix)-1))
+	return false
+}
+
+func (s *headEndScanner) scanNormal(buf []byte) (done bool, end int) {
+	lt := bytes.IndexByte(buf[s.pos:], '<')
+	if lt < 0 {
+		s.pos = len(buf)
+		return false, -1
+	}
+	s.pos += lt
+	if len(buf)-s.pos < len(commentOpen) {
+		return true, -1
+	}
+	if bytes.HasPrefix(buf[s.pos:], commentOpen) {
+		s.pos += len(commentOpen)
+		s.state = headStateComment
+		return false, -1
+	}
+	tagEnd := findTagEnd(buf, s.pos)
+	if tagEnd < 0 {
+		return true, -1
+	}
+	name, _, closing := readTagName(buf[s.pos+1 : tagEnd])
+	s.pos = tagEnd + 1
+	if closing {
+		if name == "head" {
+			return true, s.pos
+		}
+		return false, -1
+	}
+	switch name {
+	case "body":
+		return true, s.pos
+	case "script":
+		s.state = headStateScript
+	case "style":
+		s.state = headStateStyle
+	case "title":
+		s.state = headStateTitle
+	}
+	return false, -1
 }
 
 // extractHTMLMetadata performs a single-pass O(n) scan of HTML head metadata.
@@ -74,11 +187,11 @@ func extractHTMLMetadata(doc []byte) rawMetadata {
 		}
 		i += lt
 		if bytes.HasPrefix(doc[i:], commentOpen) {
-			end := indexASCIIFold(doc[i+len(commentOpen):], "-->")
+			end := bytes.Index(doc[i+len(commentOpen):], commentClose)
 			if end < 0 {
 				break
 			}
-			i += len(commentOpen) + end + 3
+			i += len(commentOpen) + end + len(commentClose)
 			continue
 		}
 
@@ -111,9 +224,9 @@ func processTag(meta *rawMetadata, doc []byte, tagStart, tagEnd int) (int, bool)
 	case "body":
 		return nextPos, true
 	case "script":
-		return skipRawElement(doc, nextPos, "</script>"), false
+		return skipRawElement(doc, nextPos, "</script"), false
 	case "style":
-		return skipRawElement(doc, nextPos, "</style>"), false
+		return skipRawElement(doc, nextPos, "</style"), false
 	case "title":
 		return extractTitleText(meta, doc, nextPos), false
 	case "meta":
@@ -124,24 +237,42 @@ func processTag(meta *rawMetadata, doc []byte, tagStart, tagEnd int) (int, bool)
 	return nextPos, false
 }
 
-func skipRawElement(doc []byte, pos int, closeTag string) int {
-	end := indexASCIIFold(doc[pos:], closeTag)
+func findClosingTag(doc []byte, pos int, closePrefix string) (start, end int, incomplete bool) {
+	pLen := len(closePrefix)
+	for {
+		idx := indexASCIIFold(doc[pos:], closePrefix)
+		if idx < 0 {
+			return -1, -1, false
+		}
+		tagStart := pos + idx
+		after := skipASCIIWhitespace(doc, tagStart+pLen)
+		if after >= len(doc) {
+			return tagStart, -1, true
+		}
+		if doc[after] == '>' {
+			return tagStart, after + 1, false
+		}
+		pos = tagStart + pLen
+	}
+}
+
+func skipRawElement(doc []byte, pos int, closePrefix string) int {
+	_, end, _ := findClosingTag(doc, pos, closePrefix)
 	if end < 0 {
 		return len(doc)
 	}
-	return pos + end + len(closeTag)
+	return end
 }
 
 func extractTitleText(meta *rawMetadata, doc []byte, pos int) int {
-	const closeTitle = "</title>"
-	end := indexASCIIFold(doc[pos:], closeTitle)
+	start, end, _ := findClosingTag(doc, pos, "</title")
 	if end < 0 {
 		return len(doc)
 	}
 	if meta.htmlTitle == "" {
-		meta.htmlTitle = string(doc[pos : pos+end])
+		meta.htmlTitle = string(doc[pos:start])
 	}
-	return pos + end + len(closeTitle)
+	return end
 }
 
 func (m *rawMetadata) applyMetaTag(attrs []attrKV) {
@@ -165,9 +296,9 @@ func (m *rawMetadata) applyMetaTag(attrs []attrKV) {
 	case "description":
 		setIfEmpty(&m.metaDesc, content)
 	case "og:image", "og:image:secure_url", "og:image:url":
-		m.ogImages = append(m.ogImages, content)
+		m.ogImages = appendBounded(m.ogImages, content)
 	case "twitter:image", "twitter:image:src":
-		m.twitterImages = append(m.twitterImages, content)
+		m.twitterImages = appendBounded(m.twitterImages, content)
 	case "og:site_name":
 		setIfEmpty(&m.ogSiteName, content)
 	case "application-name":
@@ -188,11 +319,18 @@ func (m *rawMetadata) applyLinkTag(attrs []attrKV) {
 		case "canonical":
 			setIfEmpty(&m.canonicalLink, href)
 		case "icon":
-			m.icons = append(m.icons, href)
+			m.icons = appendBounded(m.icons, href)
 		case "apple-touch-icon", "apple-touch-icon-precomposed":
-			m.appleIcons = append(m.appleIcons, href)
+			m.appleIcons = appendBounded(m.appleIcons, href)
 		}
 	}
+}
+
+func appendBounded(dst []string, val string) []string {
+	if len(dst) >= maxURLCandidates {
+		return dst
+	}
+	return append(dst, val)
 }
 
 func setIfEmpty(dst *string, val string) {
@@ -315,9 +453,10 @@ func normalizeText(raw string, maxRunes int) string {
 	runeCount := 0
 	for _, r := range unescaped {
 		if unicode.IsSpace(r) {
-			if !inSpace {
-				inSpace = true
-			}
+			inSpace = true
+			continue
+		}
+		if isUnsafeTextRune(r) {
 			continue
 		}
 		if sb.Len() > 0 && inSpace {
@@ -335,6 +474,17 @@ func normalizeText(raw string, maxRunes int) string {
 		inSpace = false
 	}
 	return sb.String()
+}
+
+func isUnsafeTextRune(r rune) bool {
+	if unicode.IsControl(r) {
+		return true
+	}
+	return r == 0x061C ||
+		r == 0x200E ||
+		r == 0x200F ||
+		(r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069)
 }
 
 // indexASCIIFold finds needleLower (which must already be lowercase ASCII) in

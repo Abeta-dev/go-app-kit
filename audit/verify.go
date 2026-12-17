@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -61,7 +62,7 @@ func canonicalMetadataJSON(metadata map[string]string, tenantID string) []byte {
 		if k == "prev_hash" || k == "hash" || k == "hash_version" {
 			continue
 		}
-		if k == "tenant_id" && tenantID != "" && v == tenantID {
+		if k == "tenant_id" && tenantID != "" {
 			continue
 		}
 		filtered[k] = v
@@ -76,8 +77,9 @@ func canonicalMetadataJSON(metadata map[string]string, tenantID string) []byte {
 // ComputeHashV2 calculates a deterministic SHA-256 tamper-evident hash using
 // domain-separated, length-prefixed framing over the full event integrity envelope:
 // PrevHash, ID, TenantID, Action, EntityType, EntityID, Actor (ID/Email/Role/IPAddress/UserAgent),
-// Comment, CreatedAt (UTC UnixNano), BeforeState, AfterState, Diff, and user Metadata
-// (excluding chain-envelope metadata keys "prev_hash", "hash", and "hash_version").
+// Comment, CreatedAt (UTC UnixNano truncated to microsecond precision for PostgreSQL TIMESTAMPTZ parity),
+// BeforeState, AfterState, Diff, and user Metadata
+// (excluding chain-envelope metadata keys "prev_hash", "hash", "hash_version", and "tenant_id" when TenantID is set).
 //
 // Because every field is framed with its exact byte length and JSON maps are canonically
 // key-sorted by encoding/json, delimiter collisions ("|") and post-hoc tampering with
@@ -110,7 +112,7 @@ func ComputeHashV2(prevHash string, event Event) (string, error) {
 	writeFramedField(h, "actor_ip", []byte(event.Actor.IPAddress))
 	writeFramedField(h, "actor_ua", []byte(event.Actor.UserAgent))
 	writeFramedField(h, "comment", []byte(event.Comment))
-	writeFramedField(h, "created_at", []byte(strconv.FormatInt(event.CreatedAt.UTC().UnixNano(), 10)))
+	writeFramedField(h, "created_at", []byte(strconv.FormatInt(event.CreatedAt.UTC().Truncate(time.Microsecond).UnixNano(), 10)))
 	writeFramedField(h, "before_state", beforeJSON)
 	writeFramedField(h, "after_state", afterJSON)
 	writeFramedField(h, "diff", diffJSON)

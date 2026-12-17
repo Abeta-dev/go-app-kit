@@ -109,7 +109,7 @@ func (s *MemoryStore) Enqueue(ctx context.Context, event Event) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if cp.DedupeKey != "" {
+	if cp.DedupeKey != "" && cp.Status == StatusPending {
 		for i := range s.events {
 			if s.events[i].Status != StatusPending || s.events[i].DedupeKey != cp.DedupeKey {
 				continue

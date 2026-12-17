@@ -352,9 +352,9 @@ _, _ = engine.Rollback(ctx, committed.ID, "duplicate upstream extract", revertFn
 ---
 
 ### 11. `avscan` - Pluggable Malware & Antivirus Scanner
-Zero-dependency malware scanning port (`Scanner`) with a production ClamAV TCP (`zPING` / `zINSTREAM`) adapter (`ClamAVScanner`) and deterministic `NoopScanner` / `FuncScanner` adapters:
-- **Fail-Closed Defaults (`NewClamAVScanner`, `WithFailOpen`)**: Defaults to fail-closed (`false`); detected malware (`ErrInfected`), oversized streams (`ErrMaxSizeExceeded`), malformed daemon replies (`ErrInvalidResponse`), and caller context cancellations never fail open even when `WithFailOpen(true)` is configured for daemon outages.
-- **Bounded Streaming & Immediate Cancellation**: Frames chunks safely within `[MinChunkSize, MaxChunkSize]` (`1 KiB..1 MiB`), enforces `WithMaxBytes` before transmitting excess bytes, caps responses at `MaxResponseBytes` (`4096`), and interrupts in-flight sockets immediately via `context.AfterFunc`.
+Zero-dependency malware scanning port (`Scanner`) with a production ClamAV TCP / Unix domain socket (`zPING` / `zINSTREAM`) adapter (`ClamAVScanner`) and bounded `NoopScanner` / `FuncScanner` adapters:
+- **Fail-Closed Defaults (`NewClamAVScanner`, `WithFailOpen`)**: Defaults to fail-closed (`false`); detected malware (`ErrInfected` — including early `FOUND` replies after mid-stream write errors), oversized streams (`ErrMaxSizeExceeded`), malformed daemon replies (`ErrInvalidResponse`), and caller context cancellations never fail open even when `WithFailOpen(true)` is configured for daemon outages.
+- **Pooled Bounded Streaming & Immediate Cancellation**: Reuses `4 + chunkSize` frame buffers via `sync.Pool`, clamps chunks within `[MinChunkSize, MaxChunkSize]` (`1 KiB..1 MiB`), enforces overflow-safe `WithMaxBytes`, caps responses at `MaxResponseBytes` (`4096`), and interrupts in-flight sockets immediately via `context.AfterFunc`.
 
 ```go
 import "github.com/abeta-dev/go-app-kit/avscan"
@@ -373,8 +373,8 @@ if err := scanner.Ping(ctx); err == nil {
 
 ### 12. `linkpreview` - SSRF-Hardened OpenGraph & HTML Link Metadata Fetcher
 Lightweight OpenGraph, Twitter Card, and HTML link metadata fetcher (`Fetcher`, `HTTPFetcher`, `NewFetcher`) built atop `go-libs/urlguard` and the Go standard library:
-- **Defense-in-Depth SSRF Protection**: Enforces `urlguard.Validate`, `urlguard.SafeDialContext` (DNS-rebinding defense with ambient HTTP proxies disabled), `urlguard.SafeCheckRedirect`, single-label hostname rejection, and redirect credential stripping (`Authorization`, `Cookie`, `Proxy-Authorization`).
-- **Bounded Head Scanning & URL Sanitization**: Stops reading HTML responses at `</head>` or `WithMaxBodyBytes` (`256 KiB` default), skips comments/`<script>`/`<style>`, normalizes UTF-8 and whitespace, and re-validates resolved `CanonicalURL`, `ImageURL`, and `FaviconURL` fields (`http`/`https` only, stripping `javascript:`/`data:`/internal URLs).
+- **Defense-in-Depth SSRF Protection**: Enforces `urlguard.Validate` (with HTTPS-only override via `urlguard.WithAllowedSchemes("https")`), `urlguard.SafeDialContext` (DNS-rebinding defense with ambient HTTP proxies disabled, including hardened `WithHTTPClient` transports), `urlguard.SafeCheckRedirect`, single-label hostname rejection, and redirect credential stripping (`Authorization`, `Cookie`, `Proxy-Authorization`).
+- **State-Aware Bounded Head Scanning & URL/Text Sanitization**: Stops reading HTML responses at real `</head>` / `<body>` boundaries outside comments/`<script>`/`<style>`/`<title>` or `WithMaxBodyBytes` (`256 KiB` default), strips control chars & Unicode BiDi override/isolate runes, caps extracted URL candidates, and re-validates resolved `CanonicalURL`, `ImageURL`, and `FaviconURL` fields (`http`/`https` only, stripping `javascript:`/`data:`/internal URLs).
 
 ```go
 import "github.com/abeta-dev/go-app-kit/linkpreview"

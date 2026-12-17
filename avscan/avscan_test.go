@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"strings"
 	"sync"
@@ -115,12 +116,17 @@ func TestNewClamAVScannerValidation(t *testing.T) {
 		{name: "missing port", addr: "127.0.0.1", wantErr: true},
 		{name: "empty host", addr: ":3310", wantErr: true},
 		{name: "empty port", addr: "127.0.0.1:", wantErr: true},
+		{name: "empty unix scheme", addr: "unix://", wantErr: true},
+		{name: "root unix path", addr: "/", wantErr: true},
+		{name: "nul byte unix path", addr: "unix:///tmp/clamd\x00.ctl", wantErr: true},
 		{name: "non-positive dial timeout", addr: "127.0.0.1:3310", opts: []Option{WithDialTimeout(0)}, wantErr: true},
 		{name: "non-positive io timeout", addr: "127.0.0.1:3310", opts: []Option{WithIOTimeout(-time.Second)}, wantErr: true},
 		{name: "non-positive chunk size", addr: "127.0.0.1:3310", opts: []Option{WithChunkSize(0)}, wantErr: true},
 		{name: "non-positive max bytes", addr: "127.0.0.1:3310", opts: []Option{WithMaxBytes(0)}, wantErr: true},
 		{name: "valid with clamped small chunk", addr: "127.0.0.1:3310", opts: []Option{nil, WithChunkSize(16), WithMaxBytes(1024)}, wantErr: false},
 		{name: "valid with clamped huge chunk", addr: "127.0.0.1:3310", opts: []Option{WithChunkSize(MaxChunkSize * 4)}, wantErr: false},
+		{name: "valid unix scheme", addr: "unix:///var/run/clamav/clamd.ctl", wantErr: false},
+		{name: "valid unix absolute path", addr: "/var/run/clamav/clamd.ctl", wantErr: false},
 	}
 
 	for _, tc := range tests {
@@ -195,6 +201,50 @@ func TestClamAVScannerPingAndScanTCP(t *testing.T) {
 	infRes2, err := failOpenScanner.Scan(ctx, bytes.NewReader(infectedData))
 	if !errors.Is(err, ErrInfected) || infRes2.Clean {
 		t.Fatalf("fail-open must never bypass infected payload: res=%+v err=%v", infRes2, err)
+	}
+
+	// MaxInt64 maxBytes check must not overflow
+	maxIntScanner, err := NewClamAVScanner(addr, WithMaxBytes(math.MaxInt64))
+	if err != nil {
+		t.Fatalf("new maxint scanner: %v", err)
+	}
+	if maxRes, err := maxIntScanner.Scan(ctx, strings.NewReader("safe")); err != nil || !maxRes.Clean || maxRes.BytesScanned != 4 {
+		t.Fatalf("unexpected maxint scan result: %+v err=%v", maxRes, err)
+	}
+}
+
+func TestClamAVScannerUnixSocketDialer(t *testing.T) {
+	for _, tc := range []struct {
+		raw      string
+		wantAddr string
+	}{
+		{raw: "unix:///var/run/clamav/clamd.ctl", wantAddr: "/var/run/clamav/clamd.ctl"},
+		{raw: "/var/run/clamav/clamd.ctl", wantAddr: "/var/run/clamav/clamd.ctl"},
+	} {
+		var gotNet, gotAddr string
+		s, err := NewClamAVScanner(tc.raw, WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			gotNet = network
+			gotAddr = addr
+			client, server := net.Pipe()
+			go func() {
+				defer func() { _ = server.Close() }()
+				standardMockClamd(server)
+			}()
+			return client, nil
+		}))
+		if err != nil {
+			t.Fatalf("new unix scanner %q: %v", tc.raw, err)
+		}
+		if err := s.Ping(context.Background()); err != nil {
+			t.Fatalf("unix ping %q: %v", tc.raw, err)
+		}
+		if gotNet != "unix" || gotAddr != tc.wantAddr {
+			t.Fatalf("got dial (%q, %q), want (%q, %q)", gotNet, gotAddr, "unix", tc.wantAddr)
+		}
+		res, err := s.Scan(context.Background(), strings.NewReader("clean"))
+		if err != nil || !res.Clean {
+			t.Fatalf("unix scan %q: res=%+v err=%v", tc.raw, res, err)
+		}
 	}
 }
 
@@ -320,7 +370,7 @@ func TestClamAVScannerErrorsAndFailOpen(t *testing.T) {
 		t.Fatalf("expected input reader error, got %v", err)
 	}
 
-	// Protocol responses: clamd ERROR (fail-closed & fail-open), missing prefix, empty FOUND sig, unrecognized status
+	// Protocol responses: clamd size-limit ERROR, generic ERROR (fail-closed & fail-open), missing prefix, empty FOUND sig, unrecognized status
 	replies := []struct {
 		name     string
 		reply    string
@@ -328,7 +378,8 @@ func TestClamAVScannerErrorsAndFailOpen(t *testing.T) {
 		wantErr  error
 		wantOK   bool
 	}{
-		{name: "clamd error fail-closed", reply: "stream: INSTREAM size limit exceeded. ERROR\x00", wantErr: ErrScannerUnavailable},
+		{name: "clamd size limit error never fails open", reply: "stream: INSTREAM size limit exceeded. ERROR\x00", failOpen: true, wantErr: ErrMaxSizeExceeded},
+		{name: "clamd error fail-closed", reply: "stream: daemon error ERROR\x00", wantErr: ErrScannerUnavailable},
 		{name: "clamd error fail-open", reply: "stream: daemon error ERROR\x00", failOpen: true, wantOK: true},
 		{name: "missing prefix", reply: "GARBAGE\x00", wantErr: ErrInvalidResponse},
 		{name: "empty signature found", reply: "stream:  FOUND\x00", wantErr: ErrInvalidResponse},
@@ -404,6 +455,106 @@ func TestClamAVScannerWriteAndReadTransportFaults(t *testing.T) {
 	if _, err := sc6.Scan(context.Background(), strings.NewReader("abc")); !errors.Is(err, ErrInvalidResponse) {
 		t.Fatalf("expected ErrInvalidResponse for oversized scan reply, got %v", err)
 	}
+
+	// Write error with context canceled skips early verdict read and returns ctx.Err()
+	ctxCancelWrite, cancelWrite := context.WithCancel(context.Background())
+	sc7, _ := NewClamAVScanner("127.0.0.1:3310", WithFailOpen(true), WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return &cancelOnWriteConn{cancel: cancelWrite, writeErr: errors.New("aborted write")}, nil
+	}))
+	if _, err := sc7.Scan(ctxCancelWrite, strings.NewReader("abc")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled on write cancel, got %v", err)
+	}
+
+	// Write error followed by read error falls back to ErrScannerUnavailable
+	sc8, _ := NewClamAVScanner("127.0.0.1:3310", WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return &faultConn{failWriteOnCall: 2, writeErr: errors.New("broken pipe"), readErr: errors.New("reset")}, nil
+	}))
+	if _, err := sc8.Scan(context.Background(), strings.NewReader("abc")); !errors.Is(err, ErrScannerUnavailable) {
+		t.Fatalf("expected ErrScannerUnavailable on write+read fault, got %v", err)
+	}
+}
+
+func TestClamAVScannerEarlyVerdictOnWriteError(t *testing.T) {
+	// Deterministic net.Pipe test: clamd reads chunk 1, immediately emits an early
+	// FOUND verdict and closes while client is still writing chunk 2. Even with
+	// WithFailOpen(true), Scan MUST return ErrInfected!
+	serverDone := make(chan struct{})
+	s, err := NewClamAVScanner("127.0.0.1:3310",
+		WithFailOpen(true),
+		WithChunkSize(MinChunkSize),
+		WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				defer close(serverDone)
+				defer func() { _ = server.Close() }()
+				_, _ = readMockClamCommand(server)
+				// Read first chunk header + body, then immediately send early FOUND verdict.
+				var hdr [4]byte
+				if _, err := io.ReadFull(server, hdr[:]); err != nil {
+					return
+				}
+				size := binary.BigEndian.Uint32(hdr[:])
+				_, _ = io.CopyN(io.Discard, server, int64(size))
+				_, _ = server.Write([]byte("stream: " + testEICARSignature + " FOUND\x00"))
+			}()
+			return &earlyCloseWriteConn{Conn: client, failOnWrite: 3}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("new scanner: %v", err)
+	}
+
+	payload := bytes.Repeat([]byte("M"), MinChunkSize*2+10)
+	res, scanErr := s.Scan(context.Background(), bytes.NewReader(payload))
+	<-serverDone
+	if !errors.Is(scanErr, ErrInfected) || res.Clean || res.Signature != testEICARSignature {
+		t.Fatalf("early FOUND verdict must fail closed even with WithFailOpen(true): res=%+v err=%v", res, scanErr)
+	}
+
+	// Early INSTREAM size-limit reply on write error must map to ErrMaxSizeExceeded
+	// even with WithFailOpen(true).
+	s2, err := NewClamAVScanner("127.0.0.1:3310",
+		WithFailOpen(true),
+		WithChunkSize(MinChunkSize),
+		WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return &faultConn{
+				failWriteOnCall: 2,
+				writeErr:        errors.New("broken pipe"),
+				readData:        []byte("stream: INSTREAM size limit exceeded. ERROR\x00"),
+			}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("new scanner 2: %v", err)
+	}
+	if _, err := s2.Scan(context.Background(), bytes.NewReader(payload)); !errors.Is(err, ErrMaxSizeExceeded) {
+		t.Fatalf("expected ErrMaxSizeExceeded on early size-limit reply, got %v", err)
+	}
+}
+
+type earlyCloseWriteConn struct {
+	net.Conn
+	writes      int
+	failOnWrite int
+}
+
+func (c *earlyCloseWriteConn) Write(p []byte) (int, error) {
+	c.writes++
+	if c.writes >= c.failOnWrite {
+		return 0, errors.New("write: broken pipe")
+	}
+	return c.Conn.Write(p)
+}
+
+type cancelOnWriteConn struct {
+	faultConn
+	cancel   context.CancelFunc
+	writeErr error
+}
+
+func (c *cancelOnWriteConn) Write([]byte) (int, error) {
+	c.cancel()
+	return 0, c.writeErr
 }
 
 func TestClamAVScannerContextCancelMidStream(t *testing.T) {
@@ -544,6 +695,20 @@ func TestNoopAndFuncScanners(t *testing.T) {
 	if _, err := noop.Scan(context.Background(), &failingReader{err: errors.New("boom")}); err == nil {
 		t.Fatalf("expected read error from noop scanner")
 	}
+	// Bounded maxBytes check on NoopScanner
+	boundedNoop := &NoopScanner{maxBytes: 5}
+	if res, err := boundedNoop.Scan(context.Background(), strings.NewReader("12345")); err != nil || !res.Clean || res.BytesScanned != 5 {
+		t.Fatalf("expected exact-limit noop scan to pass, got res=%+v err=%v", res, err)
+	}
+	if _, err := boundedNoop.Scan(context.Background(), strings.NewReader("123456")); !errors.Is(err, ErrMaxSizeExceeded) {
+		t.Fatalf("expected ErrMaxSizeExceeded from NoopScanner, got %v", err)
+	}
+	// Mid-stream context cancellation on NoopScanner
+	midCtx, midCancel := context.WithCancel(context.Background())
+	midReader := &cancelAfterFirstReadReader{cancel: midCancel}
+	if res, err := noop.Scan(midCtx, midReader); !errors.Is(err, context.Canceled) || res.BytesScanned != 4 {
+		t.Fatalf("expected mid-stream context.Canceled with 4 bytes scanned, got res=%+v err=%v", res, err)
+	}
 
 	// FuncScanner nil / unset paths
 	var nilFn *FuncScanner
@@ -569,6 +734,20 @@ func TestNoopAndFuncScanners(t *testing.T) {
 	if err := fn.Ping(context.Background()); !errors.Is(err, ErrScannerUnavailable) {
 		t.Fatalf("expected ErrScannerUnavailable from FuncScanner.Ping, got %v", err)
 	}
+}
+
+type cancelAfterFirstReadReader struct {
+	cancel context.CancelFunc
+	reads  int
+}
+
+func (r *cancelAfterFirstReadReader) Read(p []byte) (int, error) {
+	r.reads++
+	if r.reads == 1 {
+		r.cancel()
+		return copy(p, "abcd"), nil
+	}
+	return 0, io.EOF
 }
 
 type failingReader struct {

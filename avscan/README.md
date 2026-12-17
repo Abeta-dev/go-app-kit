@@ -1,14 +1,14 @@
 # `avscan`
 
-Zero-dependency pluggable malware and antivirus scanning port (`Scanner`) with a production ClamAV TCP (`zPING` / `zINSTREAM`) adapter (`ClamAVScanner`) plus deterministic `NoopScanner` and `FuncScanner` adapters.
+Zero-dependency pluggable malware and antivirus scanning port (`Scanner`) with a production ClamAV TCP / Unix domain socket (`zPING` / `zINSTREAM`) adapter (`ClamAVScanner`) plus deterministic `NoopScanner` and `FuncScanner` adapters.
 
 ---
 
 ## When to Use
 
 - **Upload Malware Quarantine Pipelines**: Stream uploaded files through `clamd` (`zINSTREAM`) before promoting objects from quarantine to live storage.
-- **Fail-Closed Security by Default**: Refuses uploads when the scanner is unreachable (`ErrScannerUnavailable`), oversized (`ErrMaxSizeExceeded`), or detects a signature (`ErrInfected`), with opt-in `WithFailOpen(true)` strictly limited to daemon unavailability (never bypassing detected malware or size caps).
-- **Immediate Cancellation & Zero Leaks**: Interrupts in-flight TCP scans immediately via `context.AfterFunc` without hanging goroutines or leaking sockets.
+- **Fail-Closed Security by Default**: Refuses uploads when the scanner is unreachable (`ErrScannerUnavailable`), oversized (`ErrMaxSizeExceeded`), or detects a signature (`ErrInfected`), recovering early `clamd` `FOUND` / size-limit replies on stream write errors so opt-in `WithFailOpen(true)` never bypasses detected malware or size caps.
+- **Immediate Cancellation, Pooled Buffers & Zero Leaks**: Interrupts in-flight TCP/Unix scans immediately via `context.AfterFunc`, reuses `4 + chunkSize` frame buffers via `sync.Pool`, and bounds `NoopScanner` with `DefaultMaxBytes` and per-chunk cancellation checks.
 - **Zero External Dependencies**: Uses exclusively the Go standard library (`net`, `io`, `encoding/binary`, `context`) — zero `pgx`, zero `gin`, zero `go-fintech-india`, and zero sibling `go-app-kit` imports.
 
 ---

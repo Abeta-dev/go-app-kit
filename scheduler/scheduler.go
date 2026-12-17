@@ -74,12 +74,30 @@ var (
 	_ LeaseRenewer = (*MemoryLeaseStore)(nil)
 )
 
+// MemoryLeaseOption configures a MemoryLeaseStore instance.
+type MemoryLeaseOption func(*MemoryLeaseStore)
+
+// WithMemoryLeaseClock configures a deterministic clock source for MemoryLeaseStore lease expiry checks.
+func WithMemoryLeaseClock(nowFn func() time.Time) MemoryLeaseOption {
+	return func(m *MemoryLeaseStore) {
+		if nowFn != nil {
+			m.now = nowFn
+		}
+	}
+}
+
 // NewMemoryLeaseStore creates an initialized MemoryLeaseStore.
-func NewMemoryLeaseStore() *MemoryLeaseStore {
-	return &MemoryLeaseStore{
+func NewMemoryLeaseStore(opts ...MemoryLeaseOption) *MemoryLeaseStore {
+	m := &MemoryLeaseStore{
 		leases: make(map[string]leaseRecord),
 		now:    time.Now,
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
+	}
+	return m
 }
 
 func validateLeaseRequest(ctx context.Context, jobName, nodeID string) (name, holder string, err error) {
@@ -131,8 +149,8 @@ func (m *MemoryLeaseStore) TryAcquire(ctx context.Context, jobName, nodeID strin
 	return true, nil
 }
 
-// Renew extends an active lease currently held by nodeID by ttl from the current time.
-// Returns (false, nil) if the lease no longer exists or is owned by another node.
+// Renew extends an active, unexpired lease currently held by nodeID by ttl from the current time.
+// Returns (false, nil) if the lease no longer exists, has already expired, or is owned by another node.
 func (m *MemoryLeaseStore) Renew(ctx context.Context, jobName, nodeID string, ttl time.Duration) (bool, error) {
 	name, holder, err := validateLeaseTTLRequest(ctx, jobName, nodeID, ttl)
 	if err != nil {
@@ -142,12 +160,13 @@ func (m *MemoryLeaseStore) Renew(ctx context.Context, jobName, nodeID string, tt
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	now := m.now().UTC()
 	rec, exists := m.leases[name]
-	if !exists || rec.nodeID != holder {
+	if !exists || rec.nodeID != holder || !now.Before(rec.expiresAt) {
 		return false, nil
 	}
 
-	rec.expiresAt = m.now().UTC().Add(ttl)
+	rec.expiresAt = now.Add(ttl)
 	m.leases[name] = rec
 	return true, nil
 }
@@ -316,6 +335,7 @@ func (s *Scheduler) startLeaseRenewal(ctx context.Context, cfg JobConfig) (jobCt
 	jobCtx, cancelJob = context.WithCancel(ctx)
 	renewCtx, cancelRenew := context.WithCancel(ctx)
 	done := make(chan struct{})
+	leaseDeadline := s.now().UTC().Add(cfg.LeaseTTL)
 
 	go func() {
 		defer close(done)
@@ -327,10 +347,15 @@ func (s *Scheduler) startLeaseRenewal(ctx context.Context, cfg JobConfig) (jobCt
 			case <-renewCtx.Done():
 				return
 			case <-ticker.C:
+				renewStarted := s.now().UTC()
 				renewed, err := renewer.Renew(renewCtx, cfg.Name, s.nodeID, cfg.LeaseTTL)
 				if err != nil {
 					if !errors.Is(err, context.Canceled) {
 						s.reportError(cfg.Name, err)
+					}
+					if !s.now().UTC().Before(leaseDeadline) {
+						cancelJob()
+						return
 					}
 					continue
 				}
@@ -338,6 +363,7 @@ func (s *Scheduler) startLeaseRenewal(ctx context.Context, cfg JobConfig) (jobCt
 					cancelJob()
 					return
 				}
+				leaseDeadline = renewStarted.Add(cfg.LeaseTTL)
 			}
 		}
 	}()

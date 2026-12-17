@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	// DefaultDialTimeout is the default TCP dial timeout for ClamAVScanner.
+	// DefaultDialTimeout is the default dial timeout for ClamAVScanner.
 	DefaultDialTimeout = 5 * time.Second
 	// DefaultIOTimeout is the default end-to-end I/O timeout for ClamAV commands.
 	DefaultIOTimeout = 30 * time.Second
@@ -83,7 +83,7 @@ func defaultClamAVConfig() clamAVConfig {
 	}
 }
 
-// WithDialTimeout sets the TCP dial timeout for connecting to clamd.
+// WithDialTimeout sets the dial timeout for connecting to clamd.
 func WithDialTimeout(d time.Duration) Option {
 	return func(c *clamAVConfig) {
 		c.dialTimeout = d
@@ -135,12 +135,22 @@ func WithFailOpen(enabled bool) Option {
 }
 
 // NoopScanner is a deterministic development/testing Scanner adapter that drains
-// the input stream and always reports a clean verdict.
-type NoopScanner struct{}
+// up to DefaultMaxBytes from the input stream while honoring context cancellation
+// and always reports a clean verdict.
+type NoopScanner struct {
+	maxBytes int64
+}
 
 // NewNoopScanner returns a NoopScanner ready for use.
 func NewNoopScanner() *NoopScanner {
 	return &NoopScanner{}
+}
+
+func (s *NoopScanner) limit() int64 {
+	if s != nil && s.maxBytes > 0 {
+		return s.maxBytes
+	}
+	return DefaultMaxBytes
 }
 
 // Ping returns ctx.Err() if the context is canceled, or nil otherwise.
@@ -148,25 +158,39 @@ func (*NoopScanner) Ping(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// Scan drains r and returns a clean Result with the exact byte count scanned.
-func (*NoopScanner) Scan(ctx context.Context, r io.Reader) (Result, error) {
+// Scan drains r up to DefaultMaxBytes while checking context cancellation per
+// chunk and returns a clean Result with the exact byte count scanned.
+func (s *NoopScanner) Scan(ctx context.Context, r io.Reader) (Result, error) {
 	if r == nil {
 		return Result{}, fmt.Errorf("%w: reader is nil", ErrInvalidConfig)
 	}
-	if err := ctx.Err(); err != nil {
-		return Result{}, err
-	}
+	limit := s.limit()
 	start := time.Now()
-	n, err := io.Copy(io.Discard, r)
-	dur := time.Since(start)
-	if err != nil {
-		return Result{BytesScanned: n, Duration: dur}, fmt.Errorf("avscan: read input: %w", err)
+	var buf [4096]byte
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return Result{BytesScanned: total, Duration: time.Since(start)}, err
+		}
+		n, readErr := r.Read(buf[:])
+		if n > 0 {
+			if int64(n) > limit-total {
+				return Result{BytesScanned: total, Duration: time.Since(start)}, fmt.Errorf("%w: limit %d bytes", ErrMaxSizeExceeded, limit)
+			}
+			total += int64(n)
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			return Result{BytesScanned: total, Duration: time.Since(start)}, fmt.Errorf("avscan: read input: %w", readErr)
+		}
 	}
 	return Result{
 		Clean:        true,
 		RawResponse:  "noop: OK",
-		BytesScanned: n,
-		Duration:     dur,
+		BytesScanned: total,
+		Duration:     time.Since(start),
 	}, nil
 }
 

@@ -82,6 +82,24 @@ func TestFetcherSSRFRejectionDefaults(t *testing.T) {
 		})
 	}
 
+	// HTTPS-only option must actually reject http:// URLs
+	httpsOnlyFetcher, err := NewFetcher(WithURLGuardOptions(urlguard.WithAllowedSchemes("https")))
+	if err != nil {
+		t.Fatalf("new https-only fetcher: %v", err)
+	}
+	if _, err := httpsOnlyFetcher.Fetch(context.Background(), "http://example.com/page"); !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected ErrUnsafeURL for http:// when HTTPS-only configured, got %v", err)
+	}
+
+	// Custom urlguard.WithMaxLength must not break allowPrivateIPs detection
+	shortPrivateFetcher, err := NewFetcher(WithURLGuardOptions(urlguard.WithAllowPrivateIPs(), urlguard.WithMaxLength(10)))
+	if err != nil {
+		t.Fatalf("new short private fetcher: %v", err)
+	}
+	if !shortPrivateFetcher.allowPrivateIPs {
+		t.Fatalf("expected allowPrivateIPs to be true even with tight WithMaxLength")
+	}
+
 	// Non-http(s) scheme rejected even if custom urlguard options permit ftp
 	ftpFetcher, err := NewFetcher(WithURLGuardOptions(urlguard.WithAllowedSchemes("ftp")))
 	if err != nil {
@@ -99,6 +117,41 @@ func TestFetcherSSRFRejectionDefaults(t *testing.T) {
 	}
 	if _, err := rebindFetcher.Fetch(context.Background(), "https://public.example.com/page"); !errors.Is(err, ErrUnsafeURL) {
 		t.Fatalf("expected ErrUnsafeURL on DNS rebinding to loopback, got %v", err)
+	}
+
+	// WithHTTPClient (nil Transport) still installs SSRF-hardened Transport with Proxy disabled
+	nilTrClient := &http.Client{}
+	nilTrFetcher, err := NewFetcher(
+		WithHTTPClient(nilTrClient),
+		WithURLGuardOptions(urlguard.WithResolver(rebindingResolver)),
+	)
+	if err != nil {
+		t.Fatalf("new nil-transport custom client fetcher: %v", err)
+	}
+	if tr, ok := nilTrFetcher.client.Transport.(*http.Transport); !ok || tr.Proxy != nil {
+		t.Fatalf("expected hardened *http.Transport with nil Proxy, got %T", nilTrFetcher.client.Transport)
+	}
+	if _, err := nilTrFetcher.Fetch(context.Background(), "https://public.example.com/page"); !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected ErrUnsafeURL on DNS rebinding with custom nil-transport client, got %v", err)
+	}
+
+	// WithHTTPClient (*http.Transport with Proxy) clones transport, disables Proxy, and enforces SafeDialContext
+	origTr := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	customTrFetcher, err := NewFetcher(
+		WithHTTPClient(&http.Client{Transport: origTr}),
+		WithURLGuardOptions(urlguard.WithResolver(rebindingResolver)),
+	)
+	if err != nil {
+		t.Fatalf("new custom *http.Transport fetcher: %v", err)
+	}
+	if origTr.Proxy == nil {
+		t.Fatalf("original *http.Transport must not be mutated")
+	}
+	if tr, ok := customTrFetcher.client.Transport.(*http.Transport); !ok || tr.Proxy != nil {
+		t.Fatalf("expected cloned *http.Transport with Proxy disabled, got %T", customTrFetcher.client.Transport)
+	}
+	if _, err := customTrFetcher.Fetch(context.Background(), "https://public.example.com/page"); !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected ErrUnsafeURL on DNS rebinding with custom *http.Transport, got %v", err)
 	}
 }
 
@@ -403,6 +456,16 @@ func TestFetcherStatusContentTypeBoundedBodyAndErrors(t *testing.T) {
 		t.Fatalf("expected body read error, got %v", err)
 	}
 
+	// Invalid request creation error must be returned rather than ignored
+	badReqFetcher, err := NewFetcher(WithURLGuardOptions(urlguard.WithAllowPrivateIPs()))
+	if err != nil {
+		t.Fatalf("new badReqFetcher: %v", err)
+	}
+	badReqFetcher.method = "BAD\nMETHOD"
+	if _, err := badReqFetcher.Fetch(context.Background(), srv.URL+"/huge"); err == nil || !strings.Contains(err.Error(), "create request") {
+		t.Fatalf("expected create request error, got %v", err)
+	}
+
 	// Context canceled during Do
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	cancelFetcher, _ := NewFetcher(
@@ -453,10 +516,103 @@ func TestParserEdgeCasesAndMalformedHTML(t *testing.T) {
 	if got := normalizeText("ok\xff\xfe!", 10); got != "ok!" {
 		t.Fatalf("expected %q, got %q", "ok!", got)
 	}
+	// Verify ASCII/Unicode control chars and BiDi override/isolate runes are stripped
+	dirty := "\x00Hello\x1b[31m \u202eWorld\u2066!\u200e\u200f\u061c\n\tOK"
+	if got := normalizeText(dirty, 100); got != "Hello[31m World! OK" {
+		t.Fatalf("expected control/BiDi stripped text %q, got %q", "Hello[31m World! OK", got)
+	}
+	// Verify HTML5 closing tags with ASCII whitespace and non-closing prefix decoys
+	wsHTML := `<html><head>
+		<script>var a = "</scriptfoo></head>";</script   >
+		<style>.x { content: "</stylebar></head>"; }</style
+>
+		<title>Title With Space Close</title 	>
+		<meta property="og:description" content="After Whitespace Tags">
+	</head   ></html>`
+	wsMeta := extractHTMLMetadata([]byte(wsHTML))
+	if wsMeta.htmlTitle != "Title With Space Close" || wsMeta.ogDesc != "After Whitespace Tags" {
+		t.Fatalf("unexpected whitespace closing tag parse: %+v", wsMeta)
+	}
+	// Verify URL candidate slices are bounded to maxURLCandidates (16)
+	var manyTags strings.Builder
+	manyTags.WriteString("<head>")
+	for i := range maxURLCandidates + 10 {
+		fmt.Fprintf(&manyTags, `<meta property="og:image" content="/img-%d.png">`, i)
+		fmt.Fprintf(&manyTags, `<meta name="twitter:image" content="/tw-%d.png">`, i)
+		fmt.Fprintf(&manyTags, `<link rel="icon" href="/ico-%d.png">`, i)
+		fmt.Fprintf(&manyTags, `<link rel="apple-touch-icon" href="/apple-%d.png">`, i)
+	}
+	manyTags.WriteString("</head>")
+	capped := extractHTMLMetadata([]byte(manyTags.String()))
+	if len(capped.ogImages) != maxURLCandidates || len(capped.twitterImages) != maxURLCandidates ||
+		len(capped.icons) != maxURLCandidates || len(capped.appleIcons) != maxURLCandidates {
+		t.Fatalf("expected candidate slices capped at %d, got og=%d tw=%d ico=%d apple=%d",
+			maxURLCandidates, len(capped.ogImages), len(capped.twitterImages), len(capped.icons), len(capped.appleIcons))
+	}
 	// Verify indexASCIIFold when haystack shorter than needle
 	if idx := indexASCIIFold([]byte("hi"), "</head>"); idx != -1 {
 		t.Fatalf("expected -1, got %d", idx)
 	}
+}
+
+func TestReadHeadBoundedStateMachine(t *testing.T) {
+	// </head> inside comment, <script>, <style>, and <title> MUST NOT truncate early;
+	// real </head > must stop reading before trailing body bytes.
+	head := `<!doctype html><html><head>` +
+		`<!-- fake </head> inside comment -->` +
+		`<noscript>fallback</noscript>` +
+		`<script>var x = "</head>"; var y = "</scriptfoo>";</script   >` +
+		`<style>.x::after { content: "</head>"; }</style >` +
+		`<title>About </head> tag</title >` +
+		`<meta property="og:title" content="Real Title After Fake Head">` +
+		`</head >`
+	body := `<body>` + strings.Repeat("Z", 16*1024) + `</body></html>`
+
+	// Stream in tiny 3-byte chunks to exercise every chunk-boundary state transition
+	// (split <!--, split -->, split </script   >, split tag, split <).
+	got, err := readHeadBounded(&chunkedReader{data: []byte(head + body), step: 3}, DefaultMaxBodyBytes)
+	if err != nil {
+		t.Fatalf("readHeadBounded chunked: %v", err)
+	}
+	if string(got) != head {
+		t.Fatalf("readHeadBounded truncated or over-read:\ngot:  %q\nwant: %q", string(got), head)
+	}
+	meta := extractHTMLMetadata(got)
+	if meta.ogTitle != "Real Title After Fake Head" {
+		t.Fatalf("expected og:title after fake </head>, got %+v", meta)
+	}
+
+	// Verify <body> stops head scan when </head> is omitted
+	noCloseHead := `<html><head><title>No Close Head</title><body>` + strings.Repeat("B", 4096)
+	gotBodyStop, err := readHeadBounded(&chunkedReader{data: []byte(noCloseHead), step: 5}, DefaultMaxBodyBytes)
+	if err != nil {
+		t.Fatalf("readHeadBounded body stop: %v", err)
+	}
+	if !strings.HasSuffix(string(gotBodyStop), "<body>") {
+		t.Fatalf("expected stop at <body>, got %q", string(gotBodyStop))
+	}
+
+	// Verify plain text without tags hits EOF cleanly
+	plain, err := readHeadBounded(&chunkedReader{data: []byte("plain text"), step: 4}, DefaultMaxBodyBytes)
+	if err != nil || string(plain) != "plain text" {
+		t.Fatalf("unexpected plain read: %q err=%v", string(plain), err)
+	}
+}
+
+type chunkedReader struct {
+	data []byte
+	pos  int
+	step int
+}
+
+func (c *chunkedReader) Read(p []byte) (int, error) {
+	if c.pos >= len(c.data) {
+		return 0, io.EOF
+	}
+	end := min(c.pos+min(c.step, len(p)), len(c.data))
+	n := copy(p, c.data[c.pos:end])
+	c.pos += n
+	return n, nil
 }
 
 func TestFetcherConcurrentRace(t *testing.T) {

@@ -227,6 +227,21 @@ func TestLocalStore_PresignVerifyAndConcurrency(t *testing.T) {
 		t.Fatalf("VerifyPresignedURL PUT failed: %v", err)
 	}
 
+	// Default LocalStore without WithLocalSigningSecret fails closed
+	defaultLocal, err := NewLocalStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStore default failed: %v", err)
+	}
+	if _, err := defaultLocal.PresignGet(ctx, "reports/q1.csv", time.Minute); !errors.Is(err, ErrEmptySigningSecret) {
+		t.Fatalf("expected ErrEmptySigningSecret on default PresignGet, got %v", err)
+	}
+	if _, err := defaultLocal.PresignPut(ctx, "reports/q1.csv", "text/csv", time.Minute); !errors.Is(err, ErrEmptySigningSecret) {
+		t.Fatalf("expected ErrEmptySigningSecret on default PresignPut, got %v", err)
+	}
+	if err := defaultLocal.VerifyPresignedURL(getURL.URL, http.MethodGet, baseTime); !errors.Is(err, ErrEmptySigningSecret) {
+		t.Fatalf("expected ErrEmptySigningSecret on default VerifyPresignedURL, got %v", err)
+	}
+
 	var wg sync.WaitGroup
 	for i := 0; i < 12; i++ {
 		wg.Add(1)
@@ -419,5 +434,163 @@ func TestLocalStore_ErrorPathsAndRollback(t *testing.T) {
 	}
 	if _, err := store.Put(ctx, PutInput{Key: "err/8.txt", ContentType: "text/plain", Body: strings.NewReader("ok")}); !errors.Is(err, simErr) {
 		t.Fatalf("expected simErr on meta sidecar rename, got %v", err)
+	}
+	err8Obj, _ := store.objectPaths("err/8.txt")
+	if _, err := os.Stat(err8Obj); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected orphaned brand-new object file cleaned up after meta rename failure, got stat err=%v", err)
+	}
+}
+
+type hookReader struct {
+	data []byte
+	done bool
+	hook func()
+}
+
+func (h *hookReader) Read(p []byte) (int, error) {
+	if h.done {
+		return 0, io.EOF
+	}
+	if h.hook != nil {
+		h.hook()
+	}
+	h.done = true
+	return copy(p, h.data), nil
+}
+
+func TestLocalStore_SymlinkConfinementAndNonBlockingPut(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	outsideDir := t.TempDir()
+	outsideSecret := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideSecret, []byte("top-secret"), 0o600); err != nil {
+		t.Fatalf("WriteFile outside: %v", err)
+	}
+
+	root := t.TempDir()
+	store, err := NewLocalStore(root)
+	if err != nil {
+		t.Fatalf("NewLocalStore: %v", err)
+	}
+
+	// 1. Symlinked directory inside objectsDir rejected across Put, Get, Delete, Copy
+	symDir := filepath.Join(store.objectsDir, "escape")
+	if err := os.Symlink(outsideDir, symDir); err != nil {
+		t.Fatalf("Symlink dir: %v", err)
+	}
+	if _, err := store.Put(ctx, PutInput{Key: "escape/secret.txt", ContentType: "text/plain", Body: strings.NewReader("overwrite")}); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey on Put through symlink dir, got %v", err)
+	}
+	if _, _, err := store.Get(ctx, "escape/secret.txt"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey on Get through symlink dir, got %v", err)
+	}
+	if err := store.Delete(ctx, "escape/secret.txt"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey on Delete through symlink dir, got %v", err)
+	}
+	if err := store.Copy(ctx, "escape/secret.txt", "safe/dst.txt"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey on Copy from symlink dir, got %v", err)
+	}
+
+	// 2. Symlinked metadata path rejected on Head
+	symMetaDir := filepath.Join(store.metaDir, "escape")
+	if err := os.Symlink(outsideDir, symMetaDir); err != nil {
+		t.Fatalf("Symlink meta dir: %v", err)
+	}
+	if _, err := store.Head(ctx, "escape/secret.txt"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey on Head through symlink meta dir, got %v", err)
+	}
+
+	// 3. TOCTOU symlink planted mid-stream during Put is rejected under lock before rename
+	toctouObj, _ := store.objectPaths("toctou/item.txt")
+	_, err = store.Put(ctx, PutInput{
+		Key:         "toctou/item.txt",
+		ContentType: "text/plain",
+		Body: &hookReader{
+			data: []byte("payload"),
+			hook: func() {
+				_ = os.Symlink(outsideSecret, toctouObj)
+			},
+		},
+	})
+	if !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey on TOCTOU symlink swap during Put, got %v", err)
+	}
+
+	// 4. Streaming Put does NOT hold store lock: concurrent Head succeeds while Put body blocks
+	if _, err := store.Put(ctx, PutInput{Key: "other/ready.txt", ContentType: "text/plain", Body: strings.NewReader("ready")}); err != nil {
+		t.Fatalf("Put ready: %v", err)
+	}
+	readingCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	putDone := make(chan error, 1)
+	go func() {
+		_, putErr := store.Put(ctx, PutInput{
+			Key:         "other/slow.txt",
+			ContentType: "text/plain",
+			Body: &hookReader{
+				data: []byte("slow-body"),
+				hook: func() {
+					close(readingCh)
+					<-releaseCh
+				},
+			},
+		})
+		putDone <- putErr
+	}()
+	<-readingCh
+	headDone := make(chan error, 1)
+	go func() {
+		_, hErr := store.Head(ctx, "other/ready.txt")
+		headDone <- hErr
+	}()
+	select {
+	case hErr := <-headDone:
+		if hErr != nil {
+			t.Fatalf("concurrent Head failed: %v", hErr)
+		}
+	case <-time.After(time.Second):
+		close(releaseCh)
+		t.Fatal("Head blocked while Put was streaming body (lock held during I/O)")
+	}
+	close(releaseCh)
+	if err := <-putDone; err != nil {
+		t.Fatalf("slow Put failed: %v", err)
+	}
+
+	// 5. Base directory symlink and non-ErrNotExist lstat errors
+	simLstatErr := errors.New("lstat io error")
+	baseFS := defaultLocalFSOps()
+	store.fs = baseFS
+	store.fs.lstat = func(string) (os.FileInfo, error) { return nil, simLstatErr }
+	if _, err := store.Head(ctx, "other/ready.txt"); !errors.Is(err, simLstatErr) {
+		t.Fatalf("expected simLstatErr on baseDir lstat, got %v", err)
+	}
+
+	store.fs = baseFS
+	store.fs.lstat = func(p string) (os.FileInfo, error) {
+		if p == store.metaDir {
+			return os.Lstat(p)
+		}
+		return nil, simLstatErr
+	}
+	if _, err := store.Head(ctx, "other/ready.txt"); !errors.Is(err, simLstatErr) {
+		t.Fatalf("expected simLstatErr on segment lstat, got %v", err)
+	}
+
+	// Symlinked objectsDir itself rejected
+	symRoot := t.TempDir()
+	symStore, err := NewLocalStore(symRoot)
+	if err != nil {
+		t.Fatalf("NewLocalStore symRoot: %v", err)
+	}
+	if err := os.Remove(symStore.objectsDir); err != nil {
+		t.Fatalf("remove objectsDir: %v", err)
+	}
+	if err := os.Symlink(outsideDir, symStore.objectsDir); err != nil {
+		t.Fatalf("symlink objectsDir: %v", err)
+	}
+	if _, err := symStore.Put(ctx, PutInput{Key: "a/b.txt", ContentType: "text/plain", Body: strings.NewReader("x")}); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey when objectsDir is symlink, got %v", err)
 	}
 }

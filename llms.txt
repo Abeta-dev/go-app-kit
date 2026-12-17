@@ -128,7 +128,7 @@ npx skills add abeta-dev/go-app-kit
 - **Skill**: [`skills/go-app-kit-scheduler/SKILL.md`](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit-scheduler/SKILL.md)
 - **Key Types & Functions**:
   - `Scheduler`, `NewScheduler(store LeaseStore, nodeID string, opts ...Option) (*Scheduler, error)`
-  - `JobConfig`, `JobFunc`, `LeaseStore`, `LeaseRenewer` (`Renew(ctx, jobName, nodeID, now, ttl) (bool, error)`), `FileLeaseStore`, `NewFileLeaseStore(dir string, opts ...FileLeaseOption) (*FileLeaseStore, error)`, `WithFileLeaseMode`, `WithFileLeaseDirMode`, `WithFileLeasePID`, `WithProcessAliveChecker`, `MemoryLeaseStore`, `NewMemoryLeaseStore() *MemoryLeaseStore`
+  - `JobConfig`, `JobFunc`, `LeaseStore`, `LeaseRenewer` (`Renew(ctx, jobName, nodeID, ttl) (bool, error)`), `FileLeaseStore`, `NewFileLeaseStore(dir string, opts ...FileLeaseOption) (*FileLeaseStore, error)`, `WithFileLeaseMode`, `WithFileLeaseDirMode`, `WithFileLeasePID`, `WithProcessAliveChecker`, `MemoryLeaseStore`, `MemoryLeaseOption`, `WithMemoryLeaseClock`, `NewMemoryLeaseStore(opts ...MemoryLeaseOption) *MemoryLeaseStore`
   - `Option`, `WithClock(nowFunc func() time.Time) Option`, `WithErrorHandler(fn func(jobName string, err error)) Option`, `WithJitter(maxJitter time.Duration) Option`, `WithRandInt64N(fn func(int64) int64) Option`, `WithReleaseOnComplete(release bool) Option`, `WithLeaseRenewInterval(interval time.Duration) Option`
   - `(*Scheduler).Register(cfg JobConfig) error`, `(*Scheduler).RunOnce(ctx context.Context, jobName string) (bool, error)`, `(*Scheduler).Start(ctx context.Context) error`
 - **Summary**: Coordinates singleton periodic background jobs across service replicas or single-machine OS processes (LaunchAgent + GUI/CLI via OS `flock` + `0600` PID/TTL lock files) using lease acquisition (`TryAcquire`, `Release`), periodic background lease renewal (`LeaseRenewer`, cancels job context on lost lease), optional release-on-complete (`WithReleaseOnComplete`), multi-replica anti-herd jitter (`WithJitter`), panic recovery barriers, and graceful in-flight draining on context cancellation.
@@ -165,7 +165,7 @@ npx skills add abeta-dev/go-app-kit
   - Sentinel errors: `ErrJobNotFound`, `ErrInvalidTransition`, `ErrNoValidRows`, `ErrHasRowExceptions`, `ErrInvalidDataset`, `ErrInvalidJobID`, `ErrNilStore`, `ErrNilValidator`, `ErrNilCommitter`, `ErrNilRollbacker`
 - **Summary**: Lightweight generic CSV migration engine built atop `go-libs/csvimport` and `go-libs/fsm` separating bounded dry-run validation (`DryRun`) from FSM-validated `Commit` (`dry_run -> committed`) and compensating `Rollback` (`committed -> rolled_back`), with per-job concurrency serialization and deep-cloned `MemoryJobStore` persistence.
 
-### 11. `avscan` — Pluggable Malware & Antivirus Scanner (ClamAV TCP `zPING` / `zINSTREAM`)
+### 11. `avscan` — Pluggable Malware & Antivirus Scanner (ClamAV TCP / Unix `zPING` / `zINSTREAM`)
 - **Import Path**: `github.com/abeta-dev/go-app-kit/avscan`
 - **Skill**: [`skills/go-app-kit-avscan/SKILL.md`](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit-avscan/SKILL.md)
 - **Key Types & Functions**:
@@ -174,7 +174,7 @@ npx skills add abeta-dev/go-app-kit
   - Options: `WithDialTimeout`, `WithIOTimeout`, `WithChunkSize`, `WithMaxBytes`, `WithDialer`, `WithFailOpen`
   - Test/dev adapters: `NoopScanner`, `NewNoopScanner() *NoopScanner`, `FuncScanner`
   - Bounds & sentinels: `DefaultDialTimeout`, `DefaultIOTimeout`, `DefaultChunkSize`, `MinChunkSize`, `MaxChunkSize`, `DefaultMaxBytes`, `MaxResponseBytes`, `ErrInfected`, `ErrScannerUnavailable`, `ErrMaxSizeExceeded`, `ErrInvalidResponse`, `ErrInvalidConfig`
-- **Summary**: Pure standard-library malware scanner port implementing ClamAV TCP `zPING` and 4-byte big-endian chunk-framed `zINSTREAM` with fail-closed defaults, strict stream/response caps, and immediate `context.AfterFunc` socket cancellation.
+- **Summary**: Pure standard-library malware scanner port implementing ClamAV TCP & Unix domain socket `zPING` and 4-byte big-endian chunk-framed `zINSTREAM` with `sync.Pool` frame buffers, fail-closed defaults (including early `FOUND`/size-limit verdict recovery on write errors), bounded `NoopScanner`, strict stream/response caps, and immediate `context.AfterFunc` socket cancellation.
 
 ### 12. `linkpreview` — SSRF-Hardened OpenGraph & HTML Link Metadata Fetcher
 - **Import Path**: `github.com/abeta-dev/go-app-kit/linkpreview`
@@ -184,7 +184,7 @@ npx skills add abeta-dev/go-app-kit
   - `HTTPFetcher`, `NewFetcher(opts ...Option) (*HTTPFetcher, error)`
   - Options: `WithHTTPClient`, `WithURLGuardOptions`, `WithTimeout`, `WithMaxBodyBytes`, `WithMaxTitleLength`, `WithMaxDescriptionLength`, `WithUserAgent`, `WithAllowedContentTypes`, `WithMaxRedirects`
   - Bounds & sentinels: `DefaultTimeout`, `DefaultMaxBodyBytes`, `DefaultMaxTitleLength`, `DefaultMaxDescriptionLength`, `DefaultMaxRedirects`, `DefaultUserAgent`, `ErrUnsafeURL`, `ErrUnsupportedContentType`, `ErrHTTPStatus`, `ErrInvalidConfig`
-- **Summary**: Built atop `go-libs/urlguard` and Go stdlib only; enforces SSRF target/redirect/DNS-rebinding validation, single-label hostname rejection, redirect credential stripping, bounded `</head>` scanning, and extracted URL re-validation (`http`/`https` only).
+- **Summary**: Built atop `go-libs/urlguard` and Go stdlib only; enforces SSRF target/redirect/DNS-rebinding validation (including hardened `WithHTTPClient` transports and HTTPS-only override), single-label hostname rejection, redirect credential stripping, state-aware bounded `</head>` scanning, control-char/BiDi text sanitization, and extracted URL re-validation (`http`/`https` only).
 
 ### 13. `examples/invoice_service` — Reference B2B GST Invoicing Service
 - **Import Path**: `github.com/abeta-dev/go-app-kit/examples/invoice_service`

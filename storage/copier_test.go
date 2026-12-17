@@ -275,6 +275,44 @@ func TestScopedStore_Promote_CopierFastPathAndFallbacks(t *testing.T) {
 	}
 	spy.headHook = nil
 
+	// 2b. TOCTOU mutation between src Head and Copy: dst Head checksum mismatch deletes dst and returns ErrChecksumMismatch
+	_, _ = scoped.Put(ctx, PutInput{
+		Key:         "private/staging/toctou.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader(payload),
+	})
+	spy.headHook = func(ctx context.Context, key string) (ObjectMeta, error) {
+		m, err := baseMem.Head(ctx, key)
+		if key == "public/live/toctou.pdf" && err == nil {
+			m.SHA256Hex = strings.Repeat("a", 64)
+		}
+		return m, err
+	}
+	if _, err := scoped.Promote(ctx, "private/staging/toctou.pdf", "public/live/toctou.pdf", hexSum); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch on TOCTOU dst hash mismatch, got %v", err)
+	}
+	spy.headHook = nil
+	if _, err := baseMem.Head(ctx, "public/live/toctou.pdf"); !errors.Is(err, ErrObjectNotFound) {
+		t.Fatalf("dstKey must be deleted after post-Copy TOCTOU checksum mismatch, got %v", err)
+	}
+
+	// 2c. When dst Head omits SHA256Hex after Copy, clean up dst and fall back to streaming verification
+	getCallsBefore := spy.getCalls
+	spy.headHook = func(ctx context.Context, key string) (ObjectMeta, error) {
+		m, err := baseMem.Head(ctx, key)
+		if key == "public/live/toctou-fallback.pdf" && err == nil {
+			m.SHA256Hex = ""
+		}
+		return m, err
+	}
+	if _, err := scoped.Promote(ctx, "private/staging/toctou.pdf", "public/live/toctou-fallback.pdf", hexSum); err != nil {
+		t.Fatalf("Promote fallback on empty dst SHA256Hex failed: %v", err)
+	}
+	if spy.getCalls != getCallsBefore+1 {
+		t.Fatalf("expected streaming fallback Get when dst Head omits SHA256Hex")
+	}
+	spy.headHook = nil
+
 	// 3. Copy error, dst Head error, and src Delete error on Copier path
 	_, _ = scoped.Put(ctx, PutInput{
 		Key:         "private/staging/errs.pdf",

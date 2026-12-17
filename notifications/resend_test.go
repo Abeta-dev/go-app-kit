@@ -300,9 +300,73 @@ func TestResendSender_Send_ErrorPathsAndKeyRedaction(t *testing.T) {
 		Body:       "Hello",
 		Recipients: []string{"user@example.com"},
 	})
-	require.Error(t, err)
+	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "status 302")
 	assert.False(t, redirectedTargetCalled, "ResendSender default client must never follow redirects")
+
+	// 5c. Custom HTTPClient with nil CheckRedirect is shallow-cloned with redirects disabled
+	customClient := redirectTS.Client()
+	require.Nil(t, customClient.CheckRedirect)
+	customNoRedirectSender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_custom_redirect_key",
+		FromEmail:  "noreply@example.com",
+		BaseURL:    redirectTS.URL,
+		HTTPClient: customClient,
+	})
+	require.NoError(t, err)
+	assert.Nil(t, customClient.CheckRedirect, "NewResendSender must not mutate caller HTTPClient")
+	err = customNoRedirectSender.Send(context.Background(), Message{
+		Title:      "Custom Redirect Test",
+		Body:       "Hello",
+		Recipients: []string{"user@example.com"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "status 302")
+	assert.False(t, redirectedTargetCalled, "ResendSender custom client without CheckRedirect must refuse redirects")
+
+	// 5d. Malformed 2xx JSON body returns decode error (never false-positive success)
+	badJSONTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{not-valid-json`))
+	}))
+	defer badJSONTS.Close()
+	badJSONSender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_bad_json",
+		FromEmail:  "noreply@example.com",
+		BaseURL:    badJSONTS.URL,
+		HTTPClient: badJSONTS.Client(),
+	})
+	require.NoError(t, err)
+	_, err = badJSONSender.SendWithResult(context.Background(), Message{
+		Title:      "Bad JSON",
+		Body:       "Hi",
+		Recipients: []string{"user@example.com"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to decode resend response")
+
+	// 5e. 2xx response body read error returns read error
+	errBodySender, err := NewResendSender(ResendConfig{
+		APIKey:    "re_test_read_err",
+		FromEmail: "noreply@example.com",
+		BaseURL:   "https://api.resend.com",
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       errBodyReadCloser{err: errors.New("connection reset while reading body")},
+				}, nil
+			}),
+		},
+	})
+	require.NoError(t, err)
+	_, err = errBodySender.SendWithResult(context.Background(), Message{
+		Title:      "Read Err",
+		Body:       "Hi",
+		Recipients: []string{"user@example.com"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to read resend response")
 
 	// 6. Transport failure
 	closedTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
@@ -397,3 +461,16 @@ func TestResendSender_ConcurrentSend(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type errBodyReadCloser struct {
+	err error
+}
+
+func (e errBodyReadCloser) Read([]byte) (int, error) { return 0, e.err }
+func (e errBodyReadCloser) Close() error             { return nil }

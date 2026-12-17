@@ -24,7 +24,8 @@ const (
 	HeaderSvixTimestamp = "svix-timestamp"
 	HeaderSvixSignature = "svix-signature"
 
-	standardWebhookSecretPrefix = "whsec_"
+	standardWebhookSecretPrefix  = "whsec_"
+	maxStandardWebhookSignatures = 16
 )
 
 var (
@@ -144,23 +145,27 @@ func (v *StandardWebhookVerifier) Verify(msgID, timestamp, signature string, pay
 	}
 
 	ts := time.Unix(sec, 0).UTC()
-	delta := v.now().UTC().Sub(ts)
-	if delta < 0 {
-		delta = -delta
-	}
-	if delta > v.tolerance {
-		return fmt.Errorf("%w: delta %v exceeds tolerance %v", ErrTimestampExpired, delta, v.tolerance)
+	now := v.now().UTC()
+	if ts.Before(now.Add(-v.tolerance)) || ts.After(now.Add(v.tolerance)) {
+		return fmt.Errorf("%w: timestamp %d outside tolerance %v", ErrTimestampExpired, sec, v.tolerance)
 	}
 
 	expectedMAC := computeStandardWebhookMAC(v.key, cleanID, cleanTS, payload)
-	for _, entry := range strings.Fields(cleanSig) {
+	entries := strings.Fields(cleanSig)
+	if len(entries) > maxStandardWebhookSignatures {
+		entries = entries[:maxStandardWebhookSignatures]
+	}
+	for _, entry := range entries {
 		version, b64Sig, hasComma := strings.Cut(entry, ",")
 		if !hasComma || version != "v1" || b64Sig == "" {
 			continue
 		}
 		candidate, decErr := base64.StdEncoding.DecodeString(b64Sig)
 		if decErr != nil {
-			continue
+			candidate, decErr = base64.RawStdEncoding.DecodeString(b64Sig)
+			if decErr != nil {
+				continue
+			}
 		}
 		if hmac.Equal(candidate, expectedMAC) {
 			return nil
@@ -172,20 +177,22 @@ func (v *StandardWebhookVerifier) Verify(msgID, timestamp, signature string, pay
 
 // VerifyHeaders extracts Standard Webhooks (webhook-id, webhook-timestamp, webhook-signature)
 // or Svix (svix-id, svix-timestamp, svix-signature) headers from headers and verifies payload.
+// Multiple signature header lines within the selected header family are joined with spaces.
 // To prevent cross-family header mixing, if any webhook-* header is present, webhook-* headers
 // are used exclusively; otherwise svix-* headers are used.
 func (v *StandardWebhookVerifier) VerifyHeaders(headers http.Header, payload []byte) error {
 	var id, ts, sig string
+	stdSig := strings.Join(headers.Values(HeaderStandardWebhookSignature), " ")
 	if headers.Get(HeaderStandardWebhookID) != "" ||
 		headers.Get(HeaderStandardWebhookTimestamp) != "" ||
-		headers.Get(HeaderStandardWebhookSignature) != "" {
+		strings.TrimSpace(stdSig) != "" {
 		id = headers.Get(HeaderStandardWebhookID)
 		ts = headers.Get(HeaderStandardWebhookTimestamp)
-		sig = headers.Get(HeaderStandardWebhookSignature)
+		sig = stdSig
 	} else {
 		id = headers.Get(HeaderSvixID)
 		ts = headers.Get(HeaderSvixTimestamp)
-		sig = headers.Get(HeaderSvixSignature)
+		sig = strings.Join(headers.Values(HeaderSvixSignature), " ")
 	}
 	return v.Verify(id, ts, sig, payload)
 }

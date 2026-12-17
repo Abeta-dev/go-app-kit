@@ -184,7 +184,6 @@ func NewMemoryStore(opts ...Option) (*MemoryStore, error) {
 		objects:        make(map[string]storedObject),
 		maxObjectBytes: defaultMaxObjectBytes,
 		baseURL:        "https://storage.local",
-		signingSecret:  []byte("go-app-kit-default-storage-secret"),
 		now:            time.Now,
 	}
 	for _, opt := range opts {
@@ -365,9 +364,6 @@ func VerifyPresignedURL(baseURL string, secret []byte, rawURL, method string, no
 	if err != nil {
 		return err
 	}
-	if len(secret) == 0 {
-		return ErrEmptySigningSecret
-	}
 	return verifyPresignedURL(validatedBaseURL, secret, rawURL, method, now)
 }
 
@@ -380,6 +376,9 @@ func presignGet(ctx context.Context, baseURL string, secret []byte, nowFn func()
 	}
 	if ttl <= 0 {
 		return PresignedURL{}, ErrInvalidExpiry
+	}
+	if len(secret) == 0 {
+		return PresignedURL{}, ErrEmptySigningSecret
 	}
 
 	expiresAt := nowFn().UTC().Add(ttl)
@@ -411,6 +410,9 @@ func presignPut(ctx context.Context, baseURL string, secret []byte, nowFn func()
 	}
 	if ttl <= 0 {
 		return PresignedURL{}, ErrInvalidExpiry
+	}
+	if len(secret) == 0 {
+		return PresignedURL{}, ErrEmptySigningSecret
 	}
 
 	expiresAt := nowFn().UTC().Add(ttl)
@@ -470,6 +472,9 @@ func unescapeKeyPath(raw string) (string, error) {
 }
 
 func verifyPresignedURL(baseURL string, secret []byte, rawURL, method string, now time.Time) error {
+	if len(secret) == 0 {
+		return ErrEmptySigningSecret
+	}
 	keyPart, query, err := parsePresignedRequest(baseURL, rawURL)
 	if err != nil {
 		return err

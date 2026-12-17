@@ -84,6 +84,21 @@ func TestMemoryStore_EnqueueDedupeLeaseAndReschedule(t *testing.T) {
 	assert.Equal(t, `{"count":2}`, string(all[0].Payload))
 	assert.Equal(t, 5, all[0].MaxRetries)
 
+	// Enqueuing a non-pending event with matching DedupeKey must NOT overwrite the pending event
+	nonPending := outbox.Event{
+		AggregateType: "Digest",
+		AggregateID:   "user-1",
+		EventType:     "OfflineDigest",
+		DedupeKey:     "digest:user-1",
+		Payload:       []byte(`{"count":99}`),
+		Status:        outbox.StatusPublished,
+		MaxRetries:    5,
+	}
+	require.NoError(t, store.Enqueue(ctx, nonPending))
+	allAfterNonPending := store.Events()
+	require.Len(t, allAfterNonPending, 2)
+	assert.Equal(t, `{"count":2}`, string(allAfterNonPending[0].Payload))
+
 	// Distinct DedupeKey creates a separate pending event (exercises non-matching dedupe scan)
 	distinct := outbox.Event{
 		AggregateType: "Digest",
@@ -161,7 +176,7 @@ func TestMemoryStore_EnqueueDedupeLeaseAndReschedule(t *testing.T) {
 
 	// Verify PublishedAt snapshot cloned cleanly
 	finalEvents := store.Events()
-	assert.Len(t, finalEvents, 4)
+	assert.Len(t, finalEvents, 5)
 }
 
 func TestRelay_WithDriverAgnosticRelayStore_AndDeferUntil(t *testing.T) {

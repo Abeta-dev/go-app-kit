@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -90,7 +89,8 @@ func defaultFetcherConfig() fetcherConfig {
 }
 
 // WithHTTPClient injects a custom *http.Client (shallow-cloned so CheckRedirect
-// continues enforcing SSRF and redirect-limit invariants).
+// continues enforcing SSRF and redirect-limit invariants; nil or *http.Transport
+// transports are hardened with Proxy disabled and urlguard.SafeDialContext).
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *fetcherConfig) {
 		c.httpClient = client
@@ -159,6 +159,7 @@ func WithMaxRedirects(n int) Option {
 // pure-stdlib bounded HTML metadata parser.
 type HTTPFetcher struct {
 	client          *http.Client
+	method          string
 	guardOpts       []urlguard.Option
 	redirectCheck   func(req *http.Request, via []*http.Request) error
 	allowPrivateIPs bool
@@ -185,10 +186,12 @@ func NewFetcher(opts ...Option) (*HTTPFetcher, error) {
 	}
 
 	guardOpts := make([]urlguard.Option, 0, 1+len(cfg.urlGuardOpts))
-	guardOpts = append(guardOpts, urlguard.WithAllowHTTP())
+	guardOpts = append(guardOpts, urlguard.WithAllowedSchemes("http", "https"))
 	guardOpts = append(guardOpts, cfg.urlGuardOpts...)
 
-	probeOpts := append(slices.Clone(guardOpts), urlguard.WithAllowedSchemes("https"))
+	probeOpts := make([]urlguard.Option, 0, len(guardOpts)+2)
+	probeOpts = append(probeOpts, guardOpts...)
+	probeOpts = append(probeOpts, urlguard.WithAllowedSchemes("https"), urlguard.WithMaxLength(urlguard.DefaultMaxLength))
 	_, probeErr := urlguard.Validate("https://127.0.0.1/", probeOpts...)
 	allowPrivateIPs := probeErr == nil
 
@@ -197,6 +200,7 @@ func NewFetcher(opts ...Option) (*HTTPFetcher, error) {
 	redirectOpts = append(redirectOpts, urlguard.WithMaxRedirects(cfg.maxRedirects+1))
 
 	f := &HTTPFetcher{
+		method:          http.MethodGet,
 		guardOpts:       guardOpts,
 		redirectCheck:   urlguard.SafeCheckRedirect(redirectOpts...),
 		allowPrivateIPs: allowPrivateIPs,
@@ -252,27 +256,41 @@ func validateNumericConfig(cfg fetcherConfig) error {
 }
 
 func (f *HTTPFetcher) buildHTTPClient(cfg fetcherConfig) *http.Client {
+	safeDial := urlguard.SafeDialContext(&net.Dialer{Timeout: cfg.timeout}, f.guardOpts...)
+	newDefaultTransport := func() *http.Transport {
+		return &http.Transport{
+			Proxy:                 nil,
+			DialContext:           safeDial,
+			TLSHandshakeTimeout:   cfg.timeout,
+			ResponseHeaderTimeout: cfg.timeout,
+			MaxIdleConns:          32,
+			MaxIdleConnsPerHost:   4,
+			IdleConnTimeout:       30 * time.Second,
+		}
+	}
+
 	if cfg.httpClient != nil {
 		cloned := *cfg.httpClient
 		if cloned.Timeout == 0 {
 			cloned.Timeout = cfg.timeout
 		}
+		switch tr := cloned.Transport.(type) {
+		case nil:
+			cloned.Transport = newDefaultTransport()
+		case *http.Transport:
+			tr2 := tr.Clone()
+			tr2.Proxy = nil
+			tr2.DialContext = safeDial
+			tr2.DialTLSContext = nil
+			cloned.Transport = tr2
+		}
 		cloned.CheckRedirect = f.checkRedirect
 		return &cloned
 	}
 
-	tr := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           urlguard.SafeDialContext(&net.Dialer{Timeout: cfg.timeout}, f.guardOpts...),
-		TLSHandshakeTimeout:   cfg.timeout,
-		ResponseHeaderTimeout: cfg.timeout,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   4,
-		IdleConnTimeout:       30 * time.Second,
-	}
 	return &http.Client{
 		Timeout:       cfg.timeout,
-		Transport:     tr,
+		Transport:     newDefaultTransport(),
 		CheckRedirect: f.checkRedirect,
 	}
 }
@@ -288,7 +306,10 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, rawURL string) (Preview, error)
 		return Preview{}, err
 	}
 
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, targetURL.String(), http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, f.method, targetURL.String(), http.NoBody)
+	if err != nil {
+		return Preview{}, fmt.Errorf("linkpreview: create request: %w", err)
+	}
 	req.Header.Set("User-Agent", f.userAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")
 
@@ -324,17 +345,24 @@ func (f *HTTPFetcher) validateTargetURL(rawURL string) (*url.URL, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnsafeURL, err)
 	}
+	if err := f.validateParsedURL(parsed); err != nil {
+		return nil, err
+	}
+	return parsed, nil
+}
+
+func (f *HTTPFetcher) validateParsedURL(parsed *url.URL) error {
 	scheme := strings.ToLower(parsed.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("%w: unsupported scheme %q", ErrUnsafeURL, parsed.Scheme)
+		return fmt.Errorf("%w: unsupported scheme %q", ErrUnsafeURL, parsed.Scheme)
 	}
 	if !f.allowPrivateIPs {
 		host := strings.TrimSuffix(parsed.Hostname(), ".")
 		if _, ipErr := netip.ParseAddr(host); ipErr != nil && !strings.Contains(host, ".") {
-			return nil, fmt.Errorf("%w: single-label hostname %q is not allowed", ErrUnsafeURL, host)
+			return fmt.Errorf("%w: single-label hostname %q is not allowed", ErrUnsafeURL, host)
 		}
 	}
-	return parsed, nil
+	return nil
 }
 
 func (f *HTTPFetcher) checkRedirect(req *http.Request, via []*http.Request) error {
@@ -344,7 +372,7 @@ func (f *HTTPFetcher) checkRedirect(req *http.Request, via []*http.Request) erro
 	if err := f.redirectCheck(req, via); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnsafeURL, err)
 	}
-	if _, err := f.validateTargetURL(req.URL.String()); err != nil {
+	if err := f.validateParsedURL(req.URL); err != nil {
 		return err
 	}
 	req.Header.Del("Authorization")

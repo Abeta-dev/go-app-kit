@@ -5,7 +5,7 @@ description: "Scan untrusted upload streams for malware over ClamAV TCP (zPING/z
 
 # `go-app-kit/avscan` — Pluggable Malware & Antivirus Scanner Subskill
 
-Use this zero-dependency leaf package to scan streaming uploads against ClamAV (`clamd`) via TCP `zPING` / `zINSTREAM` behind a clean `Scanner` port, with `NoopScanner` and `FuncScanner` adapters for deterministic testing.
+Use this zero-dependency leaf package to scan streaming uploads against ClamAV (`clamd`) via TCP (`host:port`) or Unix domain sockets (`unix:///path` or `/path`) using `zPING` / `zINSTREAM` behind a clean `Scanner` port, with bounded `NoopScanner` and `FuncScanner` adapters for deterministic testing.
 
 ## 1. Core API (`Scanner`, `ClamAVScanner`, `NoopScanner`, `FuncScanner`)
 
@@ -41,8 +41,8 @@ if errors.Is(err, avscan.ErrInfected) {
 
 ## 2. Security, Concurrency & Resource Invariants
 
-- **Fail-Closed Default (`WithFailOpen(false)`)**: Unreachable daemons or clamd `ERROR` replies fail closed with `ErrScannerUnavailable`. Even when `WithFailOpen(true)` is explicitly configured, detected malware (`ErrInfected`), oversized payloads (`ErrMaxSizeExceeded`), malformed replies (`ErrInvalidResponse`), and caller context cancellations (`ctx.Err()`) **never** fail open.
-- **Immediate Cancellation (`context.AfterFunc`)**: Canceling `ctx` mid-stream immediately sets a past deadline and closes the underlying `net.Conn`, unblocking in-flight reads/writes without leaking sockets or goroutines.
+- **Fail-Closed Default (`WithFailOpen(false)`)**: Unreachable daemons or generic `clamd` `ERROR` replies fail closed with `ErrScannerUnavailable`. Even when `WithFailOpen(true)` is explicitly configured, detected malware (`ErrInfected` — including early `FOUND` replies after mid-stream write errors), oversized payloads (`ErrMaxSizeExceeded`, including `clamd` `INSTREAM size limit exceeded`), malformed replies (`ErrInvalidResponse`), and caller context cancellations (`ctx.Err()`) **never** fail open.
+- **Immediate Cancellation & Pooled Framing (`context.AfterFunc`, `sync.Pool`)**: Canceling `ctx` mid-stream immediately sets a past deadline and closes the underlying `net.Conn` without leaking sockets or goroutines; chunk buffers (`4 + chunkSize`) are pooled via `sync.Pool`, and `NoopScanner` enforces `DefaultMaxBytes` with per-chunk `ctx.Err()` checks.
 - **Bounded Framing & Replies**: `WithChunkSize` clamps positive values safely into `[MinChunkSize, MaxChunkSize]` (`1 KiB..1 MiB`), `WithMaxBytes` aborts oversized streams before sending excess chunks, and `MaxResponseBytes` (`4096`) caps daemon replies.
 - **Sentinel Errors**: `ErrInfected`, `ErrScannerUnavailable`, `ErrMaxSizeExceeded`, `ErrInvalidResponse`, `ErrInvalidConfig`.
 - **Isolation Invariant**: Pure Go standard library leaf package (zero external dependencies, zero sibling `go-app-kit` imports, zero `pgx`/`gin`/`go-fintech-india`, `100.0%` statement coverage).
