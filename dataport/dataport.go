@@ -3,11 +3,12 @@
 package dataport
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -224,11 +225,11 @@ func (s *MemoryJobStore) List(ctx context.Context, dataset string) ([]Job, error
 	}
 	s.mu.RUnlock()
 
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].CreatedAt.After(out[j].CreatedAt)
+	slices.SortFunc(out, func(a, b Job) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
 		}
-		return out[i].ID < out[j].ID
+		return cmp.Compare(a.ID, b.ID)
 	})
 	return out, nil
 }
@@ -255,7 +256,7 @@ func WithIDGenerator[T any](gen func() string) EngineOption[T] {
 }
 
 type jobLock struct {
-	mu   sync.Mutex
+	sem  chan struct{}
 	refs int
 }
 
@@ -362,7 +363,7 @@ func (e *Engine[T]) DryRun(ctx context.Context, r io.Reader, opts DryRunOptions)
 	return &DryRunResult[T]{
 		Job:          cloneJob(job),
 		ValidRecords: validRecords,
-		Exceptions:   cloneExceptions(exceptions),
+		Exceptions:   cloneSlice(exceptions),
 	}, nil
 }
 
@@ -370,33 +371,18 @@ func (e *Engine[T]) DryRun(ctx context.Context, r io.Reader, opts DryRunOptions)
 // exception and non-empty record guards, invokes commitFn, records the returned
 // CommittedIDs and CommittedAt timestamp, and saves the StatusCommitted job.
 // Concurrent transitions on the same jobID within the same Engine are serialized
-// to prevent double-commit races.
+// with context-aware cancellation while waiting for the per-job lock.
 func (e *Engine[T]) Commit(ctx context.Context, jobID string, records []T, commitFn CommitFunc[T], opts CommitOptions) (Job, error) {
-	if err := ctx.Err(); err != nil {
-		return Job{}, err
-	}
-	trimmedID := strings.TrimSpace(jobID)
-	if trimmedID == "" {
-		return Job{}, ErrInvalidJobID
-	}
 	if commitFn == nil {
 		return Job{}, ErrNilCommitter
 	}
 
-	unlock := e.lockJob(trimmedID)
-	defer unlock()
-
-	if err := ctx.Err(); err != nil {
+	job, unlock, err := e.lockAndValidateTransition(ctx, jobID, StatusCommitted, ActionCommit)
+	if err != nil {
 		return Job{}, err
 	}
+	defer unlock()
 
-	job, err := e.store.Get(ctx, trimmedID)
-	if err != nil {
-		return Job{}, fmt.Errorf("dataport: load job: %w", err)
-	}
-	if err := e.machine.ValidateTransition(string(job.Status), string(StatusCommitted), ActionCommit); err != nil {
-		return Job{}, fmt.Errorf("%w: %w", ErrInvalidTransition, err)
-	}
 	if !opts.SkipInvalid && job.ErrorCount > 0 {
 		return Job{}, fmt.Errorf("%w: %d invalid row(s)", ErrHasRowExceptions, job.ErrorCount)
 	}
@@ -411,7 +397,7 @@ func (e *Engine[T]) Commit(ctx context.Context, jobID string, records []T, commi
 
 	committedAt := e.now().UTC()
 	job.Status = StatusCommitted
-	job.CommittedIDs = cloneStrings(committedIDs)
+	job.CommittedIDs = cloneSlice(committedIDs)
 	job.CommittedAt = &committedAt
 
 	if err := e.store.Save(ctx, job); err != nil {
@@ -423,36 +409,21 @@ func (e *Engine[T]) Commit(ctx context.Context, jobID string, records []T, commi
 // Rollback validates the FSM transition committed -> rolled_back, invokes
 // rollbackFn with the job's recorded CommittedIDs and trimmed reason, records
 // RollbackReason and RolledBackAt, and saves the StatusRolledBack job.
-// Concurrent transitions on the same jobID within the same Engine are serialized.
+// Concurrent transitions on the same jobID within the same Engine are serialized
+// with context-aware cancellation while waiting for the per-job lock.
 func (e *Engine[T]) Rollback(ctx context.Context, jobID, reason string, rollbackFn RollbackFunc) (Job, error) {
-	if err := ctx.Err(); err != nil {
-		return Job{}, err
-	}
-	trimmedID := strings.TrimSpace(jobID)
-	if trimmedID == "" {
-		return Job{}, ErrInvalidJobID
-	}
 	if rollbackFn == nil {
 		return Job{}, ErrNilRollbacker
 	}
 
-	unlock := e.lockJob(trimmedID)
-	defer unlock()
-
-	if err := ctx.Err(); err != nil {
+	job, unlock, err := e.lockAndValidateTransition(ctx, jobID, StatusRolledBack, ActionRollback)
+	if err != nil {
 		return Job{}, err
 	}
-
-	job, err := e.store.Get(ctx, trimmedID)
-	if err != nil {
-		return Job{}, fmt.Errorf("dataport: load job: %w", err)
-	}
-	if err := e.machine.ValidateTransition(string(job.Status), string(StatusRolledBack), ActionRollback); err != nil {
-		return Job{}, fmt.Errorf("%w: %w", ErrInvalidTransition, err)
-	}
+	defer unlock()
 
 	trimmedReason := strings.TrimSpace(reason)
-	if err := rollbackFn(ctx, cloneJob(job), cloneStrings(job.CommittedIDs), trimmedReason); err != nil {
+	if err := rollbackFn(ctx, cloneJob(job), cloneSlice(job.CommittedIDs), trimmedReason); err != nil {
 		return Job{}, fmt.Errorf("dataport: rollback records: %w", err)
 	}
 
@@ -467,19 +438,43 @@ func (e *Engine[T]) Rollback(ctx context.Context, jobID, reason string, rollback
 	return cloneJob(job), nil
 }
 
-func (e *Engine[T]) lockJob(jobID string) func() {
+func (e *Engine[T]) lockAndValidateTransition(ctx context.Context, jobID string, target Status, action string) (Job, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return Job{}, nil, err
+	}
+	trimmedID := strings.TrimSpace(jobID)
+	if trimmedID == "" {
+		return Job{}, nil, ErrInvalidJobID
+	}
+
+	unlock, err := e.lockJob(ctx, trimmedID)
+	if err != nil {
+		return Job{}, nil, err
+	}
+
+	job, err := e.store.Get(ctx, trimmedID)
+	if err != nil {
+		unlock()
+		return Job{}, nil, fmt.Errorf("dataport: load job: %w", err)
+	}
+	if err := e.machine.ValidateTransition(string(job.Status), string(target), action); err != nil {
+		unlock()
+		return Job{}, nil, fmt.Errorf("%w: %w", ErrInvalidTransition, err)
+	}
+	return job, unlock, nil
+}
+
+func (e *Engine[T]) lockJob(ctx context.Context, jobID string) (func(), error) {
 	e.locksMu.Lock()
 	lk, ok := e.jobLocks[jobID]
 	if !ok {
-		lk = &jobLock{}
+		lk = &jobLock{sem: make(chan struct{}, 1)}
 		e.jobLocks[jobID] = lk
 	}
 	lk.refs++
 	e.locksMu.Unlock()
 
-	lk.mu.Lock()
-	return func() {
-		lk.mu.Unlock()
+	releaseRef := func() {
 		e.locksMu.Lock()
 		lk.refs--
 		if lk.refs == 0 {
@@ -487,34 +482,34 @@ func (e *Engine[T]) lockJob(jobID string) func() {
 		}
 		e.locksMu.Unlock()
 	}
+
+	select {
+	case lk.sem <- struct{}{}:
+		return func() {
+			<-lk.sem
+			releaseRef()
+		}, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, ctx.Err()
+	}
 }
 
 func cloneJob(job Job) Job {
 	cp := job
-	cp.Exceptions = cloneExceptions(job.Exceptions)
-	cp.CommittedIDs = cloneStrings(job.CommittedIDs)
+	cp.Exceptions = cloneSlice(job.Exceptions)
+	cp.CommittedIDs = cloneSlice(job.CommittedIDs)
 	cp.CreatedAt = job.CreatedAt.UTC()
 	cp.CommittedAt = cloneTimePtr(job.CommittedAt)
 	cp.RolledBackAt = cloneTimePtr(job.RolledBackAt)
 	return cp
 }
 
-func cloneExceptions(in []RowException) []RowException {
+func cloneSlice[S ~[]E, E any](in S) S {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make([]RowException, len(in))
-	copy(out, in)
-	return out
-}
-
-func cloneStrings(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]string, len(in))
-	copy(out, in)
-	return out
+	return slices.Clone(in)
 }
 
 func cloneTimePtr(t *time.Time) *time.Time {

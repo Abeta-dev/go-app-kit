@@ -643,12 +643,15 @@ func TestEngine_ErrorPathsAndFailureInjection(t *testing.T) {
 		t.Fatalf("Commit on ValidCount==0 job = %v, want ErrNoValidRows", err)
 	}
 
-	// Post-lock cancellation during Commit and Rollback
+	// Context cancellation while waiting for a contended job lock unblocks immediately before lock release
 	lockCancelRes, err := engine.DryRun(ctx, strings.NewReader("code,amount\nLC-1,5\n"), DryRunOptions{Dataset: "lock_cancel"})
 	if err != nil {
 		t.Fatalf("DryRun lock_cancel: %v", err)
 	}
-	unlockCommit := engine.lockJob(lockCancelRes.Job.ID)
+	unlockCommit, err := engine.lockJob(ctx, lockCancelRes.Job.ID)
+	if err != nil {
+		t.Fatalf("lockJob commit setup: %v", err)
+	}
 	waitCommitCtx, cancelWaitCommit := context.WithCancel(ctx)
 	commitErrCh := make(chan error, 1)
 	go func() {
@@ -659,10 +662,11 @@ func TestEngine_ErrorPathsAndFailureInjection(t *testing.T) {
 	}()
 	time.Sleep(15 * time.Millisecond)
 	cancelWaitCommit()
-	unlockCommit()
 	if cErr := <-commitErrCh; !errors.Is(cErr, context.Canceled) {
-		t.Fatalf("post-lock Commit cancel = %v, want context.Canceled", cErr)
+		unlockCommit()
+		t.Fatalf("contended Commit cancel = %v, want context.Canceled", cErr)
 	}
+	unlockCommit()
 
 	committedLC, err := engine.Commit(ctx, lockCancelRes.Job.ID, lockCancelRes.ValidRecords, func(context.Context, Job, []ledgerRecord) ([]string, error) {
 		return []string{"LC-1"}, nil
@@ -670,7 +674,10 @@ func TestEngine_ErrorPathsAndFailureInjection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Commit lock_cancel: %v", err)
 	}
-	unlockRollback := engine.lockJob(committedLC.ID)
+	unlockRollback, err := engine.lockJob(ctx, committedLC.ID)
+	if err != nil {
+		t.Fatalf("lockJob rollback setup: %v", err)
+	}
 	waitRollbackCtx, cancelWaitRollback := context.WithCancel(ctx)
 	rollbackErrCh := make(chan error, 1)
 	go func() {
@@ -681,10 +688,11 @@ func TestEngine_ErrorPathsAndFailureInjection(t *testing.T) {
 	}()
 	time.Sleep(15 * time.Millisecond)
 	cancelWaitRollback()
-	unlockRollback()
 	if rErr := <-rollbackErrCh; !errors.Is(rErr, context.Canceled) {
-		t.Fatalf("post-lock Rollback cancel = %v, want context.Canceled", rErr)
+		unlockRollback()
+		t.Fatalf("contended Rollback cancel = %v, want context.Canceled", rErr)
 	}
+	unlockRollback()
 }
 
 func TestEngine_ConcurrentCommitSerializationAndRaceSafety(t *testing.T) {
