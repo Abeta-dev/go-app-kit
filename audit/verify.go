@@ -55,8 +55,9 @@ func VerifyChain(events []Event, initialPrevHash string) ChainVerification {
 	expectedPrev := initialPrevHash
 	checked := 0
 
-	for i, ev := range events {
-		prevHash, hash := ResolveEventHashes(ev)
+	for i := range events {
+		ev := &events[i]
+		prevHash, hash := ResolveEventHashes(*ev)
 		if hash == "" {
 			return ChainVerification{
 				Valid:         false,
@@ -79,7 +80,7 @@ func VerifyChain(events []Event, initialPrevHash string) ChainVerification {
 			}
 		}
 
-		computed := ComputeHash(expectedPrev, ev)
+		computed := ComputeHash(expectedPrev, *ev)
 		if subtle.ConstantTimeCompare([]byte(hash), []byte(computed)) != 1 {
 			return ChainVerification{
 				Valid:         false,
