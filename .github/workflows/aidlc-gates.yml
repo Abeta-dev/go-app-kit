@@ -1,0 +1,36 @@
+name: Abeta AI-DLC Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+concurrency:
+  group: aidlc-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene-and-skills:
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-hygiene-gate.yml@cae6bc84942e9512873970a0f90482128865638a # v0.4.1
+    with:
+      check_llms_parity: true
+      check_skills_and_ide_configs: true
+
+  wire-parity:
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-wire-parity.yml@cae6bc84942e9512873970a0f90482128865638a # v0.4.1
+    with:
+      repo_id: go-app-kit
+
+  ruthless-pr-audit:
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-ruthless-pr-review.yml@cae6bc84942e9512873970a0f90482128865638a # v0.4.1
+    with:
+      stack: go
+      base_ref: origin/main
+      fail_on: high
