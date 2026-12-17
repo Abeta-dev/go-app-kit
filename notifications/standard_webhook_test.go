@@ -101,7 +101,10 @@ func TestResendSender_Tags_SendWithResult_OnSent_AndProviderErrors(t *testing.T)
 	assert.Equal(t, time.Duration(0), parseRetryAfterHeader("", now))
 	assert.Equal(t, time.Duration(0), parseRetryAfterHeader("0", now))
 	assert.Equal(t, time.Duration(0), parseRetryAfterHeader("-5", now))
+	assert.Equal(t, maxResendRetryAfter, parseRetryAfterHeader("999999999999999", now))
+	assert.Equal(t, maxResendRetryAfter, parseRetryAfterHeader("9223372036854775807", now))
 	assert.Equal(t, 30*time.Second, parseRetryAfterHeader(now.Add(30*time.Second).Format(http.TimeFormat), now))
+	assert.Equal(t, maxResendRetryAfter, parseRetryAfterHeader(now.Add(72*time.Hour).Format(http.TimeFormat), now))
 	assert.Equal(t, time.Duration(0), parseRetryAfterHeader(now.Add(-10*time.Second).Format(http.TimeFormat), now))
 	assert.Equal(t, time.Duration(0), parseRetryAfterHeader("not-a-date", now))
 
@@ -204,12 +207,21 @@ func TestStandardWebhookVerifier_SvixAndStandardHeaders(t *testing.T) {
 	require.NoError(t, err)
 	rotatedHeader := "v2,ignored v1,!!!badb64!!! v1," + base64.StdEncoding.EncodeToString([]byte("wrong-mac")) + " " + validSig
 
-	// 1. Standard webhook-* headers
+	// 1. Standard webhook-* headers (also supports multiple header lines via Add)
 	stdHeaders := http.Header{}
 	stdHeaders.Set(HeaderStandardWebhookID, msgID)
 	stdHeaders.Set(HeaderStandardWebhookTimestamp, tsStr)
-	stdHeaders.Set(HeaderStandardWebhookSignature, rotatedHeader)
+	stdHeaders.Add(HeaderStandardWebhookSignature, "v2,ignored v1,!!!badb64!!!")
+	stdHeaders.Add(HeaderStandardWebhookSignature, validSig)
 	require.NoError(t, VerifyStandardWebhook(whsec, stdHeaders, payload, WithStandardWebhookClock(func() time.Time { return fixedNow })))
+
+	// 1b. Unpadded RawStdEncoding v1 signature succeeds
+	unpaddedValidSig := "v1," + base64.RawStdEncoding.EncodeToString(computeStandardWebhookMAC(rawKey, msgID, tsStr, payload))
+	require.NoError(t, VerifyStandardWebhook(whsec, http.Header{
+		http.CanonicalHeaderKey(HeaderStandardWebhookID):        []string{msgID},
+		http.CanonicalHeaderKey(HeaderStandardWebhookTimestamp): []string{tsStr},
+		http.CanonicalHeaderKey(HeaderStandardWebhookSignature): []string{unpaddedValidSig},
+	}, payload, WithStandardWebhookClock(func() time.Time { return fixedNow })))
 
 	// 2. Svix svix-* headers
 	svixHeaders := http.Header{}
@@ -218,7 +230,7 @@ func TestStandardWebhookVerifier_SvixAndStandardHeaders(t *testing.T) {
 	svixHeaders.Set(HeaderSvixSignature, rotatedHeader)
 	require.NoError(t, VerifyStandardWebhook(whsec, svixHeaders, payload, WithStandardWebhookClock(func() time.Time { return fixedNow })))
 
-	// 3. Error cases: missing ID, missing TS, invalid TS, empty sig, expired past, expired future, tampered payload
+	// 3. Error cases: missing ID, missing TS, invalid TS, empty sig, expired past, expired future, overflow timestamps, signature cap, tampered payload
 	v, err := NewStandardWebhookVerifier(whsec, WithStandardWebhookTolerance(5*time.Minute), WithStandardWebhookClock(func() time.Time { return fixedNow }))
 	require.NoError(t, err)
 
@@ -232,6 +244,17 @@ func TestStandardWebhookVerifier_SvixAndStandardHeaders(t *testing.T) {
 
 	futureTS := strconv.FormatInt(fixedNow.Add(6*time.Minute).Unix(), 10)
 	assert.ErrorIs(t, v.Verify(msgID, futureTS, validSig, payload), ErrTimestampExpired)
+
+	// Extreme timestamps (> 292 years) must never bypass tolerance via math.MinInt64 negation overflow
+	assert.ErrorIs(t, v.Verify(msgID, "99999999999", validSig, payload), ErrTimestampExpired)
+	assert.ErrorIs(t, v.Verify(msgID, "-99999999999", validSig, payload), ErrTimestampExpired)
+
+	// Signature entry count cap prevents unbounded CPU work: valid sig at index 17 is ignored
+	var paddedEntries string
+	for i := 0; i < maxStandardWebhookSignatures; i++ {
+		paddedEntries += "v1,AAAA "
+	}
+	assert.ErrorIs(t, v.Verify(msgID, tsStr, paddedEntries+validSig, payload), ErrInvalidSignature)
 
 	assert.ErrorIs(t, v.Verify(msgID, tsStr, validSig, []byte(`{"tampered":true}`)), ErrInvalidSignature)
 	assert.ErrorIs(t, v.Verify(msgID, tsStr, "v1,notbase64 v2,abc", payload), ErrInvalidSignature)

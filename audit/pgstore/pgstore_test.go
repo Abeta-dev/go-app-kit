@@ -150,8 +150,8 @@ func TestStore_AppendAndLastHash(t *testing.T) {
 	if err != nil || got != "tail-global" {
 		t.Fatalf("LastHash global = (%q, %v), want (tail-global, nil)", got, err)
 	}
-	if strings.Contains(db.queriedSQL[0], "tenant_id") {
-		t.Fatalf("global query must not filter by tenant_id: %s", db.queriedSQL[0])
+	if !strings.Contains(db.queriedSQL[0], "COALESCE(metadata->>'tenant_id', '') = ''") {
+		t.Fatalf("global query must strictly exclude tenant-scoped rows: %s", db.queriedSQL[0])
 	}
 
 	db.tailVal = "tail-tenant-1"
@@ -210,7 +210,8 @@ func TestNewRecorder_EndToEnd_V2ChainVerification(t *testing.T) {
 			AfterState:  map[string]any{"status": "ISSUED", "seq": i},
 			Diff:        map[string]audit.FieldDiff{"status": {Old: "DRAFT", New: "ISSUED"}},
 			Comment:     "approved",
-			Metadata:    map[string]string{"env": "prod"},
+			Metadata:    map[string]string{"env": "prod", "tenant_id": "legacy-override"},
+			CreatedAt:   time.Date(2026, 12, 17, 12, 0, i, 123456789, time.UTC),
 		}
 		if err := rec.Record(ctx, ev); err != nil {
 			t.Fatalf("Record %d: %v", i, err)
@@ -245,7 +246,8 @@ func TestNewRecorder_EndToEnd_V2ChainVerification(t *testing.T) {
 			Diff:        diff,
 			Comment:     args[12].(string),
 			Metadata:    meta,
-			CreatedAt:   args[14].(time.Time),
+			// Simulate PostgreSQL TIMESTAMPTZ microsecond storage round-trip
+			CreatedAt: args[14].(time.Time).UTC().Truncate(time.Microsecond),
 		})
 	}
 

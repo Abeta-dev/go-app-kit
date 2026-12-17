@@ -54,9 +54,8 @@ func TestMemoryLeaseStore_Renew(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	store := NewMemoryLeaseStore()
 	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
-	store.now = func() time.Time { return now }
+	store := NewMemoryLeaseStore(nil, WithMemoryLeaseClock(nil), WithMemoryLeaseClock(func() time.Time { return now }))
 
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
@@ -98,6 +97,18 @@ func TestMemoryLeaseStore_Renew(t *testing.T) {
 	acq2, err := store.TryAcquire(ctx, "j1", "node-2", now.Add(20*time.Second), 10*time.Second)
 	if err != nil || acq2 {
 		t.Fatalf("expected node-2 fenced after renewal, got (%v, %v)", acq2, err)
+	}
+
+	// Expired lease must NEVER be resurrected by Renew
+	now = now.Add(30 * time.Second) // exact expiry boundary
+	ok, err = store.Renew(ctx, "j1", "node-1", 30*time.Second)
+	if err != nil || ok {
+		t.Fatalf("expected (false, nil) for expired lease at boundary, got (%v, %v)", ok, err)
+	}
+	now = now.Add(time.Minute) // well past expiry
+	ok, err = store.Renew(ctx, "j1", "node-1", 30*time.Second)
+	if err != nil || ok {
+		t.Fatalf("expected (false, nil) for expired lease past boundary, got (%v, %v)", ok, err)
 	}
 }
 
@@ -199,6 +210,44 @@ func TestScheduler_LeaseRenewal_And_ReleaseOnComplete(t *testing.T) {
 		mu.Unlock()
 		if errCount < 3 {
 			t.Fatalf("expected transient renew error + release error + job canceled error, got %d (%v)", errCount, errs)
+		}
+	})
+
+	// 2b. Persistent renewal errors cancel job once leaseDeadline expires (prevents split-brain)
+	t.Run("persistent renew errors cancel job once lease deadline passes", func(t *testing.T) {
+		store := &stubRenewStore{
+			acquireOK: true,
+			renewFn: func(ctx context.Context, jobName, nodeID string, ttl time.Duration) (bool, error) {
+				return false, errors.New("database unreachable")
+			},
+		}
+		sched, err := NewScheduler(
+			store,
+			"node-split-guard",
+			WithLeaseRenewInterval(5*time.Millisecond),
+		)
+		if err != nil {
+			t.Fatalf("NewScheduler: %v", err)
+		}
+		if err := sched.Register(JobConfig{
+			Name:     "cancel-on-persistent-renew-err",
+			Interval: time.Second,
+			LeaseTTL: 20 * time.Millisecond,
+			Fn: func(jobCtx context.Context) error {
+				select {
+				case <-jobCtx.Done():
+					return jobCtx.Err()
+				case <-time.After(500 * time.Millisecond):
+					return errors.New("expected jobCtx cancellation after lease deadline")
+				}
+			},
+		}); err != nil {
+			t.Fatalf("Register: %v", err)
+		}
+
+		ran, runErr := sched.RunOnce(ctx, "cancel-on-persistent-renew-err")
+		if !ran || !errors.Is(runErr, context.Canceled) {
+			t.Fatalf("expected context.Canceled after persistent renew errors past TTL, got ran=%v err=%v", ran, runErr)
 		}
 	})
 

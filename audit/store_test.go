@@ -288,9 +288,7 @@ func TestComputeHashV2_And_VerifyChainV2(t *testing.T) {
 			{"tampered AfterState", func(e *audit.Event) { e.AfterState = map[string]any{"tier": "enterprise", "seats": 999} }},
 			{"tampered Diff", func(e *audit.Event) { e.Diff = map[string]audit.FieldDiff{"tier": {Old: "starter", New: "pro"}} }},
 			{"tampered user Metadata", func(e *audit.Event) { e.Metadata = map[string]string{"ticket": "OPS-99"} }},
-			{"tampered metadata tenant_id mismatch", func(e *audit.Event) {
-				e.Metadata = map[string]string{"ticket": "OPS-42", "tenant_id": "forged-tenant"}
-			}},
+			{"tampered CreatedAt microsecond", func(e *audit.Event) { e.CreatedAt = e.CreatedAt.Add(time.Microsecond) }},
 		}
 		for _, tc := range mutations {
 			t.Run(tc.name, func(t *testing.T) {
@@ -301,6 +299,41 @@ func TestComputeHashV2_And_VerifyChainV2(t *testing.T) {
 					t.Fatalf("%s: expected ErrHashMismatch, got %+v", tc.name, res)
 				}
 			})
+		}
+
+		// Sub-microsecond nanosecond truncation matches PostgreSQL TIMESTAMPTZ precision
+		nanoEv := ev
+		nanoEv.CreatedAt = baseTime.Add(123*time.Microsecond + 789*time.Nanosecond)
+		nanoEv.Metadata = map[string]string{"ticket": "OPS-42", "tenant_id": "pre-existing-legacy"}
+		nanoHash, err := audit.ComputeHashV2("", nanoEv)
+		if err != nil {
+			t.Fatalf("ComputeHashV2 nano: %v", err)
+		}
+		// Simulate PostgreSQL TIMESTAMPTZ microsecond truncation and pgstore overwriting metadata["tenant_id"]
+		nanoEv.CreatedAt = nanoEv.CreatedAt.UTC().Truncate(time.Microsecond)
+		nanoEv.Hash = nanoHash
+		nanoEv.Metadata = map[string]string{"ticket": "OPS-42", "tenant_id": "tenant-alpha", "hash": nanoHash}
+		if res := audit.VerifyChainV2([]audit.Event{nanoEv}, ""); !res.Valid {
+			t.Fatalf("expected TIMESTAMPTZ microsecond round-trip and tenant_id overwrite to verify cleanly, got %+v", res)
+		}
+
+		// When TenantID is empty (global chain), metadata["tenant_id"] is preserved as user metadata
+		globalEv := audit.Event{
+			ID:         uuid.New(),
+			Action:     "GLOBAL_OP",
+			EntityType: "Sys",
+			EntityID:   "1",
+			Metadata:   map[string]string{"tenant_id": "origin-note"},
+			CreatedAt:  baseTime,
+		}
+		globalHash, err := audit.ComputeHashV2("", globalEv)
+		if err != nil {
+			t.Fatalf("ComputeHashV2 global: %v", err)
+		}
+		globalEv.Hash = globalHash
+		globalEv.Metadata = map[string]string{"tenant_id": "tampered-note"}
+		if res := audit.VerifyChainV2([]audit.Event{globalEv}, ""); res.Valid || !errors.Is(res.Err, audit.ErrHashMismatch) {
+			t.Fatalf("expected ErrHashMismatch when tampering metadata tenant_id on unscoped event, got %+v", res)
 		}
 
 		// Unmarshalable field during VerifyChainV2 surfaces marshal error
@@ -355,13 +388,16 @@ func TestMemoryStore_And_DriverAgnosticRecorder(t *testing.T) {
 			t.Fatalf("expected context.Canceled on LastHash, got %v", err)
 		}
 
+		nestedMap := map[string]any{"inner": "orig"}
+		nestedSlice := []any{"elem-0", map[string]any{"deep": 1}}
+		var nilSlice []any
 		orig := audit.Event{
 			ID:          uuid.New(),
 			TenantID:    "t1",
 			Action:      "CREATE",
-			BeforeState: map[string]any{"a": 1},
-			AfterState:  map[string]any{"a": 2},
-			Diff:        map[string]audit.FieldDiff{"a": {Old: 1, New: 2}},
+			BeforeState: map[string]any{"a": 1, "nested": nestedMap, "list": nestedSlice, "empty": nilSlice},
+			AfterState:  map[string]any{"a": 2, "nested": map[string]any{"inner": "after"}},
+			Diff:        map[string]audit.FieldDiff{"a": {Old: nestedMap, New: nestedSlice}},
 			Metadata:    map[string]string{"k": "v"},
 			Hash:        "abc",
 		}
@@ -370,6 +406,9 @@ func TestMemoryStore_And_DriverAgnosticRecorder(t *testing.T) {
 		}
 		orig.Metadata["k"] = "mutated"
 		orig.BeforeState["a"] = 99
+		nestedMap["inner"] = "mutated-nested"
+		nestedSlice[0] = "mutated-elem"
+		nestedSlice[1].(map[string]any)["deep"] = 999
 		orig.AfterState["a"] = 99
 		orig.Diff["a"] = audit.FieldDiff{Old: 99, New: 99}
 
@@ -377,8 +416,47 @@ func TestMemoryStore_And_DriverAgnosticRecorder(t *testing.T) {
 		if len(events) != 1 || events[0].Metadata["k"] != "v" || events[0].BeforeState["a"] != 1 {
 			t.Fatalf("MemoryStore failed defensive clone: %+v", events)
 		}
+		clonedNested := events[0].BeforeState["nested"].(map[string]any)
+		clonedList := events[0].BeforeState["list"].([]any)
+		clonedDiffOld := events[0].Diff["a"].Old.(map[string]any)
+		if clonedNested["inner"] != "orig" || clonedList[0] != "elem-0" || clonedList[1].(map[string]any)["deep"] != 1 || clonedDiffOld["inner"] != "orig" {
+			t.Fatalf("MemoryStore failed deep clone of nested maps/slices: %+v", events[0])
+		}
+		if events[0].BeforeState["empty"].([]any) != nil {
+			t.Fatalf("expected nil []any to stay nil after deep clone")
+		}
 		if got, err := store.LastHash(context.Background(), "t1"); err != nil || got != "abc" {
 			t.Fatalf("LastHash = (%q, %v), want (abc, nil)", got, err)
+		}
+
+		// RecordAsync deep-clones before queueing so immediate caller mutation never races
+		asyncRec, err := audit.NewRecorder(store, audit.WithWorkers(2), audit.WithQueueSize(16))
+		if err != nil {
+			t.Fatalf("NewRecorder async clone: %v", err)
+		}
+		raceBefore := map[string]any{"nested": map[string]any{"k": "v1"}, "items": []any{"a"}}
+		raceEv := audit.Event{
+			TenantID:    "race-tenant",
+			Action:      "ASYNC_DEEP_CLONE",
+			EntityType:  "Doc",
+			EntityID:    "R1",
+			BeforeState: raceBefore,
+			AfterState:  map[string]any{"nested": map[string]any{"k": "v2"}},
+			Metadata:    map[string]string{"src": "orig"},
+		}
+		if err := asyncRec.RecordAsync(raceEv); err != nil {
+			t.Fatalf("RecordAsync: %v", err)
+		}
+		raceBefore["nested"].(map[string]any)["k"] = "mutated-concurrently"
+		raceBefore["items"].([]any)[0] = "mutated-item"
+		raceEv.Metadata["src"] = "mutated"
+		asyncRec.Close()
+		raceStored := store.EventsByTenant("race-tenant")
+		if len(raceStored) != 1 || raceStored[0].BeforeState["nested"].(map[string]any)["k"] != "v1" || raceStored[0].Metadata["src"] != "orig" {
+			t.Fatalf("RecordAsync failed to isolate caller mutations: %+v", raceStored)
+		}
+		if res := audit.VerifyChainV2(raceStored, ""); !res.Valid {
+			t.Fatalf("RecordAsync chain invalid after caller mutation: %+v", res)
 		}
 	})
 

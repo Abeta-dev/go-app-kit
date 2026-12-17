@@ -20,6 +20,7 @@ type QuietHours struct {
 	StartHour       int
 	EndHour         int
 	DefaultTimezone string
+	defaultLoc      *time.Location
 }
 
 // NewQuietHours validates and constructs a QuietHours policy.
@@ -32,16 +33,22 @@ func NewQuietHours(startHour, endHour int, defaultTimezone string) (QuietHours, 
 	}
 
 	tz := strings.TrimSpace(defaultTimezone)
+	loc := time.UTC
 	if tz == "" {
 		tz = "UTC"
-	} else if _, err := time.LoadLocation(tz); err != nil {
-		return QuietHours{}, fmt.Errorf("%w: invalid default timezone %q", ErrInvalidQuietHours, tz)
+	} else {
+		loaded, err := time.LoadLocation(tz)
+		if err != nil {
+			return QuietHours{}, fmt.Errorf("%w: invalid default timezone %q", ErrInvalidQuietHours, tz)
+		}
+		loc = loaded
 	}
 
 	return QuietHours{
 		StartHour:       startHour,
 		EndHour:         endHour,
 		DefaultTimezone: tz,
+		defaultLoc:      loc,
 	}, nil
 }
 
@@ -53,18 +60,29 @@ func (q QuietHours) isActive() bool {
 	return isValidQuietHour(q.StartHour) && isValidQuietHour(q.EndHour) && q.StartHour != q.EndHour
 }
 
-func (q QuietHours) resolveLocation(tz string) *time.Location {
-	if clean := strings.TrimSpace(tz); clean != "" {
-		if loc, err := time.LoadLocation(clean); err == nil {
-			return loc
-		}
+func (q QuietHours) resolveDefaultLocation() *time.Location {
+	def := strings.TrimSpace(q.DefaultTimezone)
+	if q.defaultLoc != nil && (def == "" || def == q.defaultLoc.String()) {
+		return q.defaultLoc
 	}
-	if def := strings.TrimSpace(q.DefaultTimezone); def != "" {
+	if def != "" {
 		if loc, err := time.LoadLocation(def); err == nil {
 			return loc
 		}
 	}
 	return time.UTC
+}
+
+func (q QuietHours) resolveLocation(tz string) *time.Location {
+	if clean := strings.TrimSpace(tz); clean != "" {
+		if q.defaultLoc != nil && clean == q.defaultLoc.String() {
+			return q.defaultLoc
+		}
+		if loc, err := time.LoadLocation(clean); err == nil {
+			return loc
+		}
+	}
+	return q.resolveDefaultLocation()
 }
 
 func (q QuietHours) isLocalHourQuiet(hour int) bool {

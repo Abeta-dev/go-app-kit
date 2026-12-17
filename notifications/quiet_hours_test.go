@@ -165,4 +165,9 @@ func TestQuietHours_DisabledAndTimezoneFallback(t *testing.T) {
 	at2300UTC := time.Date(2026, 6, 15, 23, 0, 0, 0, time.UTC)
 	assert.True(t, literalBadDefault.IsQuiet(at2300UTC, "Also/Broken"))
 	assert.Equal(t, time.Date(2026, 6, 16, 8, 0, 0, 0, time.UTC), literalBadDefault.NextAllowedTime(at2300UTC, ""))
+
+	// Struct literal (uncached defaultLoc) with valid DefaultTimezone still resolves via LoadLocation fallback
+	literalValidDefault := QuietHours{StartHour: 22, EndHour: 8, DefaultTimezone: "Asia/Kolkata"}
+	assert.True(t, literalValidDefault.IsQuiet(at1700UTC, ""))
+	assert.Equal(t, time.Date(2026, 6, 16, 2, 30, 0, 0, time.UTC), literalValidDefault.NextAllowedTime(at1700UTC, ""))
 }

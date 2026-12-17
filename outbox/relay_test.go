@@ -119,6 +119,72 @@ func TestRelay_ProcessBatch_MarkFailedError_DoesNotStallBatch(t *testing.T) {
 	store.mu.Unlock()
 }
 
+type markPubFailOnceStore struct {
+	*mockStore
+	failID uuid.UUID
+}
+
+func (s *markPubFailOnceStore) MarkPublished(ctx context.Context, id uuid.UUID, leaseToken ...uuid.UUID) error {
+	if id == s.failID {
+		return errors.New("mark published transient error")
+	}
+	return s.mockStore.MarkPublished(ctx, id, leaseToken...)
+}
+
+func TestRelay_ProcessBatch_MarkPublishedError_ContinuesBatch_AndSurvivesCancel(t *testing.T) {
+	ctx := context.Background()
+	baseStore := newMockStore()
+
+	evt1, err := outbox.NewEvent("Order", "ORD-PUB-1", "OrderCreated", map[string]string{"id": "1"})
+	require.NoError(t, err)
+	evt2, err := outbox.NewEvent("Order", "ORD-PUB-2", "OrderCreated", map[string]string{"id": "2"})
+	require.NoError(t, err)
+	require.NoError(t, baseStore.Insert(ctx, nil, *evt1))
+	require.NoError(t, baseStore.Insert(ctx, nil, *evt2))
+
+	store := &markPubFailOnceStore{mockStore: baseStore, failID: evt1.ID}
+	relay, err := outbox.NewRelay(outbox.RelayConfig{
+		Store:          store,
+		Publisher:      outbox.PublisherFunc(func(context.Context, outbox.Event) error { return nil }),
+		BatchSize:      10,
+		PublishTimeout: 2 * time.Second,
+		LeaseDuration:  10 * time.Second,
+	})
+	require.NoError(t, err)
+
+	count, err := relay.ProcessBatch(ctx)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "mark published transient error")
+	assert.Equal(t, 1, count, "evt2 must still be processed after evt1 MarkPublished fails")
+
+	baseStore.mu.Lock()
+	assert.Contains(t, baseStore.publishedIDs, evt2.ID)
+	baseStore.mu.Unlock()
+
+	// Graceful shutdown: ctx canceled immediately during Publish still persists MarkPublished via WithoutCancel
+	memStore := outbox.NewMemoryStore()
+	eShutdown, err := outbox.NewEvent("Order", "ORD-SHUT", "OrderCreated", map[string]string{"s": "1"})
+	require.NoError(t, err)
+	require.NoError(t, memStore.Enqueue(ctx, *eShutdown))
+
+	cancelCtx, cancel := context.WithCancel(ctx)
+	shutdownRelay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore: memStore,
+		Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+			cancel()
+			return nil
+		}),
+	})
+	require.NoError(t, err)
+
+	processed, err := shutdownRelay.ProcessBatch(cancelCtx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, processed)
+	stored := memStore.Events()
+	require.Len(t, stored, 1)
+	assert.Equal(t, outbox.StatusPublished, stored[0].Status, "MarkPublished must survive parent ctx cancellation")
+}
+
 type panickingStore struct {
 	*mockStore
 	panicOnFetch bool

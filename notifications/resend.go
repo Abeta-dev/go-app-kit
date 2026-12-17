@@ -23,6 +23,7 @@ const (
 	defaultResendTimeout    = 15 * time.Second
 	maxResendErrorBodyBytes = 4096
 	maxResendDrainBytes     = 4096
+	maxResendRetryAfter     = 24 * time.Hour
 )
 
 var (
@@ -71,16 +72,25 @@ func parseRetryAfterHeader(raw string, now time.Time) time.Duration {
 	if clean == "" {
 		return 0
 	}
-	if secs, err := strconv.Atoi(clean); err == nil {
-		if secs > 0 {
-			return time.Duration(secs) * time.Second
+	if secs, err := strconv.ParseInt(clean, 10, 64); err == nil {
+		if secs <= 0 {
+			return 0
 		}
-		return 0
+		maxSecs := int64(maxResendRetryAfter / time.Second)
+		if secs > maxSecs {
+			return maxResendRetryAfter
+		}
+		return time.Duration(secs) * time.Second
 	}
 	if ts, err := http.ParseTime(clean); err == nil {
-		if delta := ts.Sub(now); delta > 0 {
-			return delta
+		delta := ts.Sub(now)
+		if delta <= 0 {
+			return 0
 		}
+		if delta > maxResendRetryAfter {
+			return maxResendRetryAfter
+		}
+		return delta
 	}
 	return 0
 }
@@ -168,17 +178,24 @@ func NewResendSender(cfg ResendConfig) (*ResendSender, error) {
 		cfg.DefaultTags = append([]ResendTag(nil), cfg.DefaultTags...)
 	}
 
+	noRedirect := func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	if cfg.HTTPClient == nil {
 		timeout := cfg.Timeout
 		if timeout <= 0 {
 			timeout = defaultResendTimeout
 		}
 		cfg.HTTPClient = &http.Client{
-			Timeout: timeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
+			Timeout:       timeout,
+			CheckRedirect: noRedirect,
 		}
+	} else {
+		clonedClient := *cfg.HTTPClient
+		if clonedClient.CheckRedirect == nil {
+			clonedClient.CheckRedirect = noRedirect
+		}
+		cfg.HTTPClient = &clonedClient
 	}
 
 	return &ResendSender{cfg: cfg}, nil
@@ -440,10 +457,15 @@ func (s *ResendSender) SendWithResult(ctx context.Context, msg Message) (ResendS
 		}
 	}
 
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxResendDrainBytes))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResendDrainBytes))
+	if err != nil {
+		return ResendSendResult{}, fmt.Errorf("notifications: failed to read resend response: %w", err)
+	}
 	var parsed ResendSendResult
 	if len(respBody) > 0 {
-		_ = json.Unmarshal(respBody, &parsed)
+		if err := json.Unmarshal(respBody, &parsed); err != nil {
+			return ResendSendResult{}, fmt.Errorf("notifications: failed to decode resend response: %w", err)
+		}
 		parsed.ID = strings.TrimSpace(sanitizeControlChars(parsed.ID))
 	}
 	if s.cfg.OnSent != nil {

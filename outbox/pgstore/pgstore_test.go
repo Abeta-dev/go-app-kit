@@ -68,15 +68,20 @@ func (r *mockRows) Scan(dest ...any) error {
 	*(dest[1].(*string)) = row[1].(string)
 	*(dest[2].(*string)) = row[2].(string)
 	*(dest[3].(*string)) = row[3].(string)
-	*(dest[4].(*[]byte)) = row[4].([]byte)
-	*(dest[5].(*int)) = row[5].(int)
-	*(dest[6].(*int)) = row[6].(int)
-	*(dest[7].(*outbox.Status)) = row[7].(outbox.Status)
-	*(dest[8].(**time.Time)) = row[8].(*time.Time)
-	*(dest[9].(*time.Time)) = row[9].(time.Time)
-	*(dest[10].(**time.Time)) = row[10].(*time.Time)
-	*(dest[11].(**string)) = row[11].(*string)
-	*(dest[12].(**uuid.UUID)) = row[12].(*uuid.UUID)
+	offset := 0
+	if len(dest) == 14 {
+		*(dest[4].(*string)) = row[4].(string)
+		offset = 1
+	}
+	*(dest[4+offset].(*[]byte)) = row[4+offset].([]byte)
+	*(dest[5+offset].(*int)) = row[5+offset].(int)
+	*(dest[6+offset].(*int)) = row[6+offset].(int)
+	*(dest[7+offset].(*outbox.Status)) = row[7+offset].(outbox.Status)
+	*(dest[8+offset].(**time.Time)) = row[8+offset].(*time.Time)
+	*(dest[9+offset].(*time.Time)) = row[9+offset].(time.Time)
+	*(dest[10+offset].(**time.Time)) = row[10+offset].(*time.Time)
+	*(dest[11+offset].(**string)) = row[11+offset].(*string)
+	*(dest[12+offset].(**uuid.UUID)) = row[12+offset].(*uuid.UUID)
 	return nil
 }
 func (r *mockRows) Values() ([]any, error) { return nil, nil }
@@ -257,4 +262,101 @@ func TestStore_MarkPublishedFailedAndReschedule(t *testing.T) {
 	err = s.Reschedule(ctx, id, next, "quiet")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to reschedule outbox event")
+}
+
+func TestStore_DedupeKeySupport_FetchRetryAndReschedule(t *testing.T) {
+	ctx := context.Background()
+	id := uuid.New()
+	tok := uuid.New()
+	now := time.Now().UTC()
+	lockedUntil := now.Add(time.Minute)
+	lastErr := "prev failure"
+
+	var fetchSQL string
+	var execQueries []string
+	var rowsAffected int64 = 1
+	var execErr error
+
+	db := &mockDB{
+		queryFunc: func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+			fetchSQL = sql
+			return &mockRows{
+				data: [][]any{
+					{id, "Digest", "U-1", "OfflineDigest", "digest:u-1", []byte(`{"n":1}`), 1, 5, outbox.StatusProcessing, &lockedUntil, now, (*time.Time)(nil), &lastErr, &tok},
+				},
+			}, nil
+		},
+		execFunc: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+			execQueries = append(execQueries, sql)
+			if execErr != nil {
+				return pgconn.CommandTag{}, execErr
+			}
+			return pgconn.NewCommandTag(fmt.Sprintf("UPDATE %d", rowsAffected)), nil
+		},
+	}
+
+	s, err := pgstore.NewStore(db, pgstore.WithTableName("app.outbox_events"), pgstore.WithDedupeKeySupport(true))
+	require.NoError(t, err)
+
+	// 1. FetchPendingBatch with dedupeKeySupport scans COALESCE(dedupe_key, '') into Event.DedupeKey
+	evts, err := s.FetchPendingBatch(ctx, 0)
+	require.NoError(t, err)
+	require.Len(t, evts, 1)
+	assert.Contains(t, fetchSQL, "COALESCE(dedupe_key, '')")
+	assert.Equal(t, "digest:u-1", evts[0].DedupeKey)
+	assert.Equal(t, "prev failure", evts[0].LastError)
+
+	// Query / Scan / Rows.Err paths for dedupe fetch
+	db.queryFunc = func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+		return nil, errors.New("query boom")
+	}
+	_, err = s.FetchPendingBatch(ctx, 10)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "outbox/pgstore: failed to fetch pending outbox events")
+
+	db.queryFunc = func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+		return &mockRows{data: [][]any{{}}, scanErr: errors.New("scan boom")}, nil
+	}
+	_, err = s.FetchPendingBatch(ctx, 10)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "outbox/pgstore: failed to scan outbox event")
+
+	db.queryFunc = func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+		return &mockRows{iterErr: errors.New("iter boom")}, nil
+	}
+	_, err = s.FetchPendingBatch(ctx, 10)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "outbox/pgstore: row iteration error")
+
+	// 2. Non-final MarkFailed clears conflicting dedupe_key via EXISTS subquery (prevents SQLSTATE 23505)
+	next := now.Add(time.Minute)
+	require.NoError(t, s.MarkFailed(ctx, id, "tmp", next, false, tok))
+	assert.Contains(t, execQueries[0], "UPDATE app.outbox_events AS o")
+	assert.Contains(t, execQueries[0], "o2.dedupe_key = o.dedupe_key")
+	assert.Contains(t, execQueries[0], "o.lease_token = $5")
+
+	require.NoError(t, s.MarkFailed(ctx, id, "tmp", next, false))
+	assert.Contains(t, execQueries[1], "WHERE o.id = $4")
+
+	// Final MarkFailed (DEAD_LETTER) delegates without dedupe conflict check
+	require.NoError(t, s.MarkFailed(ctx, id, "fatal", next, true, tok))
+	assert.NotContains(t, execQueries[2], "o2.dedupe_key")
+
+	// 3. Reschedule clears conflicting dedupe_key via EXISTS subquery
+	require.NoError(t, s.Reschedule(ctx, id, next, "quiet hours", tok))
+	assert.Contains(t, execQueries[3], "o2.dedupe_key = o.dedupe_key")
+	assert.Contains(t, execQueries[3], "o.lease_token = $4")
+
+	require.NoError(t, s.Reschedule(ctx, id, next, "quiet hours"))
+	assert.Contains(t, execQueries[4], "WHERE o.id = $3")
+
+	// 4. Lease expired & DB error on dedupe execFenced path
+	rowsAffected = 0
+	assert.ErrorIs(t, s.Reschedule(ctx, id, next, "quiet", tok), outbox.ErrLeaseExpired)
+
+	rowsAffected = 1
+	execErr = errors.New("db failed")
+	err = s.MarkFailed(ctx, id, "tmp", next, false, tok)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "outbox/pgstore: failed to update failed outbox event")
 }

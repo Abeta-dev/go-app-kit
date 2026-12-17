@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+const defaultPersistTimeout = 5 * time.Second
+
 var (
 	ErrMissingStore         = errors.New("outbox store is required")
 	ErrMissingPublisher     = errors.New("outbox publisher is required")
@@ -196,22 +198,26 @@ func (r *Relay) ProcessBatch(ctx context.Context) (int, error) {
 		}
 
 		pubErr := r.publishWithRecovery(ctx, event)
+		persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), defaultPersistTimeout)
 		if pubErr == nil {
 			var markErr error
 			if event.LeaseToken != nil {
-				markErr = r.cfg.RelayStore.MarkPublished(ctx, event.ID, *event.LeaseToken)
+				markErr = r.cfg.RelayStore.MarkPublished(persistCtx, event.ID, *event.LeaseToken)
 			} else {
-				markErr = r.cfg.RelayStore.MarkPublished(ctx, event.ID)
+				markErr = r.cfg.RelayStore.MarkPublished(persistCtx, event.ID)
 			}
+			cancelPersist()
 			if markErr != nil {
 				r.cfg.Logger.Error("failed to mark outbox event published", "id", event.ID, "error", markErr)
-				return processedCount, fmt.Errorf("failed to mark outbox event %s as published: %w", event.ID, markErr)
+				batchErr = errors.Join(batchErr, fmt.Errorf("failed to mark outbox event %s as published: %w", event.ID, markErr))
+				continue
 			}
 			processedCount++
 			continue
 		}
 
-		failErr := r.handlePublishFailure(ctx, event, pubErr)
+		failErr := r.handlePublishFailure(persistCtx, event, pubErr)
+		cancelPersist()
 		if failErr != nil {
 			r.cfg.Logger.Error("failed to record outbox failure state", "id", event.ID, "error", failErr)
 			batchErr = errors.Join(batchErr, fmt.Errorf("failed to record failure state for outbox event %s: %w", event.ID, failErr))

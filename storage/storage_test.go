@@ -348,12 +348,27 @@ func TestMemoryStore_PresignAndVerify(t *testing.T) {
 	if errors.Is(store.VerifyPresignedURL(tamperedURL, http.MethodGet, baseTime), storage.ErrEmptySigningSecret) {
 		t.Fatalf("invalid signature must never be misreported as ErrEmptySigningSecret")
 	}
+
+	// Default MemoryStore without WithSigningSecret fails closed (no hardcoded default secret)
+	defaultStore, err := storage.NewMemoryStore()
+	if err != nil {
+		t.Fatalf("NewMemoryStore default failed: %v", err)
+	}
+	if _, err := defaultStore.PresignGet(ctx, "invoices/INV-1.pdf", time.Minute); !errors.Is(err, storage.ErrEmptySigningSecret) {
+		t.Fatalf("expected ErrEmptySigningSecret on default PresignGet, got %v", err)
+	}
+	if _, err := defaultStore.PresignPut(ctx, "invoices/INV-1.pdf", "application/pdf", time.Minute); !errors.Is(err, storage.ErrEmptySigningSecret) {
+		t.Fatalf("expected ErrEmptySigningSecret on default PresignPut, got %v", err)
+	}
+	if err := defaultStore.VerifyPresignedURL(getURL.URL, http.MethodGet, baseTime); !errors.Is(err, storage.ErrEmptySigningSecret) {
+		t.Fatalf("expected ErrEmptySigningSecret on default VerifyPresignedURL, got %v", err)
+	}
 }
 
 func TestMemoryStore_ConcurrentAccess(t *testing.T) {
 	t.Parallel()
 
-	store, err := storage.NewMemoryStore()
+	store, err := storage.NewMemoryStore(storage.WithSigningSecret([]byte("concurrent-hmac-secret")))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

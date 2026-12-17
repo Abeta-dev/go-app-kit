@@ -403,8 +403,8 @@ func TestWithTableName_SanitizationAndExecution(t *testing.T) {
 		recorder.Close()
 	}
 
-	// 2. Execution with custom table name
-	customRecorder, err := audit.NewPGRecorder(audit.Config{DB: mockDB}, audit.WithTableName("app_tenant.audit_trail"))
+	// 2. Execution with custom table name (also exercises nil option tolerance)
+	customRecorder, err := audit.NewPGRecorder(audit.Config{DB: mockDB}, nil, audit.WithTableName("app_tenant.audit_trail"))
 	if err != nil {
 		t.Fatalf("failed to create custom recorder: %v", err)
 	}

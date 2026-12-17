@@ -171,7 +171,7 @@ func NewEvent(ctx context.Context, action, entityType, entityID string, before, 
 		Diff:        diff,
 		Comment:     comment,
 		Metadata:    make(map[string]string),
-		CreatedAt:   time.Now().UTC(),
+		CreatedAt:   time.Now().UTC().Truncate(time.Microsecond),
 	}
 }
 
@@ -285,11 +285,8 @@ func NewPGRecorder(cfg Config, opts ...Option) (Recorder, error) {
 		fallbackTimeout = DefaultSyncFallbackTimeout
 	}
 
-	p := workerpool.New(cfg.Workers, cfg.QueueSize, workerpool.WithLogger(cfg.Logger))
-
 	r := &pgRecorder{
 		db:                  cfg.DB,
-		pool:                p,
 		logger:              cfg.Logger,
 		queueFullPolicy:     policy,
 		tableName:           tableName,
@@ -298,11 +295,15 @@ func NewPGRecorder(cfg Config, opts ...Option) (Recorder, error) {
 	}
 
 	for _, opt := range opts {
-		opt(r)
+		if opt != nil {
+			opt(r)
+		}
 	}
 	if r.initErr != nil {
 		return nil, r.initErr
 	}
+
+	r.pool = workerpool.New(cfg.Workers, cfg.QueueSize, workerpool.WithLogger(cfg.Logger))
 
 	r.insertQuery = fmt.Sprintf(`
 		INSERT INTO %s (
@@ -378,6 +379,7 @@ func (r *pgRecorder) Record(ctx context.Context, event Event) error {
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = time.Now().UTC()
 	}
+	event.CreatedAt = event.CreatedAt.UTC().Truncate(time.Microsecond)
 
 	beforeJSON, afterJSON, diffJSON, err := marshalAuditStates(event)
 	if err != nil {
@@ -439,6 +441,7 @@ func submitAuditAsync(
 	event Event,
 	recordFn func(context.Context, Event) error,
 ) error {
+	event = cloneEvent(event)
 	task := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

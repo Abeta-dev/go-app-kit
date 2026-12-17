@@ -299,11 +299,12 @@ func (s *ScopedStore) tryPromoteViaCopier(ctx context.Context, store Store, copi
 	if maxBytes := inferStoreMaxObjectBytes(store); srcMeta.SizeBytes > maxBytes {
 		return ObjectInfo{}, true, ErrObjectTooLarge
 	}
+	var expected string
 	if expectedSHA256 != "" {
 		if srcMeta.SHA256Hex == "" {
 			return ObjectInfo{}, false, nil
 		}
-		expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
+		expected = strings.ToLower(strings.TrimSpace(expectedSHA256))
 		if !hmac.Equal([]byte(strings.ToLower(srcMeta.SHA256Hex)), []byte(expected)) {
 			return ObjectInfo{}, true, ErrChecksumMismatch
 		}
@@ -315,6 +316,16 @@ func (s *ScopedStore) tryPromoteViaCopier(ctx context.Context, store Store, copi
 	dstMeta, err := store.Head(ctx, dstKey)
 	if err != nil {
 		return ObjectInfo{}, true, err
+	}
+	if expectedSHA256 != "" {
+		if dstMeta.SHA256Hex == "" {
+			_ = store.Delete(ctx, dstKey)
+			return ObjectInfo{}, false, nil
+		}
+		if !hmac.Equal([]byte(strings.ToLower(dstMeta.SHA256Hex)), []byte(expected)) {
+			_ = store.Delete(ctx, dstKey)
+			return ObjectInfo{}, true, ErrChecksumMismatch
+		}
 	}
 	if err := store.Delete(ctx, srcKey); err != nil {
 		return dstMeta, true, err
