@@ -49,3 +49,20 @@ Structure every review concisely as:
 - **Summary**: 2–3 sentences describing the change scope and overall risk level.
 - **Findings** (grouped by severity: `Critical`, `High`, `Medium`, `Low`): include `file:line`, concrete defect explanation, and exact fix suggestion. State `No blocking findings.` when clean.
 - **Verification Gates Checklist**: list the exact scripts/commands the author should confirm green before merge.
+
+## Ruthless Self-PR, Clean Architecture & Stack Addon Protocol
+
+1. **Zero Leniency on Maintainer Self-PRs**: Audit maintainer/author PRs with the exact same adversarial rigor as external PRs — never waive DRY, SOLID, cohesion, performance, or boundary-case findings.
+2. **Mandatory Addon Skills**: Load and enforce both [`skills/abeta-ruthless-pr-review/SKILL.md`](../../skills/abeta-ruthless-pr-review/SKILL.md) and [`skills/abeta-review-addon-go/SKILL.md`](../../skills/abeta-review-addon-go/SKILL.md) (canonical source in `Abeta-dev/abeta-aidlc` + `docs/LINTER_STANDARDS.md`).
+3. **7 Ruthless Audit Pillars**:
+   - **Architectural & Failure-Flow Integrity**: trace input -> validation -> concurrency/context-cancelable locks -> side effects -> persistence -> recovery/envelopes.
+   - **SOLID & Clean Code**: SRP (`<= 750` LOC/file, `<= 80` LOC/fn), OCP registries, narrow ISP ports, strict DIP / leaf-DAG isolation.
+   - **Zero Code Repetition (DRY) & High Cohesion**: reject cross-package clones, dual-file mirrors, and repeated magic literals.
+   - **Minimal Footprint**: zero unnecessary deps, strict leaf isolation, lean public APIs, bundle budgets.
+   - **High Performance**: zero-alloc hot paths (hoisted `Replacer`/`Regexp`, stack buffers, single-pass byte scans, `O(1)` lookups, bounded caches).
+   - **Security, A11y & Boundary Edge Cases**: fail-closed defaults, multi-level encoding/traversal guards, rounding/int64/RFC 3339 boundaries, WCAG 2.2 AA (`role="status"`, `aria-live="polite"`).
+   - **Truth Gates**: `100.0%` coverage where enforced, `0` linter warnings, synced `CHANGELOG.md` / CodeGraph / `llms*.txt` / skills.
+4. **GitHub Open-Repo Execution Modes**:
+   - **Deterministic CI Gate**: `.github/workflows/aidlc-gates.yml` (`ruthless-pr-audit` via `Abeta-dev/abeta-aidlc` `reusable-ruthless-pr-review.yml`).
+   - **Zero-Secret AI Review**: `.github/workflows/ai-pr-review.yml` (`/ai-review` using built-in `GITHUB_TOKEN` + `models: read` on GitHub Models, or BYOK secrets when present).
+   - **Native GitHub Copilot Custom Agent**: directly invocable from this `.github/agents/pr-reviewer.agent.md` file in GitHub.com, Copilot CLI, and VS Code.
