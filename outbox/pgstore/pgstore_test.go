@@ -142,11 +142,15 @@ func TestStore_InsertEnqueueAndDedupe(t *testing.T) {
 	}))
 	assert.Contains(t, queries[1], "ON CONFLICT (dedupe_key)")
 
-	// 3. Exec error
+	// 3. Exec errors (standard Insert & DedupeKey upsert)
 	execErr = errors.New("insert boom")
 	err = s.Enqueue(ctx, outbox.Event{EventType: "Fail"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to insert outbox event")
+
+	err = s.Enqueue(ctx, outbox.Event{EventType: "FailDedupe", DedupeKey: "digest:fail"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "outbox/pgstore: failed to insert outbox event")
 }
 
 func TestStore_FetchPendingBatch(t *testing.T) {

@@ -251,135 +251,95 @@ func (s *pgStore) FetchPendingBatch(ctx context.Context, limit int) ([]Event, er
 	return events, nil
 }
 
-// MarkPublished marks the event as successfully processed. If a lease token is provided,
-// it validates that the caller holds the active lease (strict fencing).
-func (s *pgStore) MarkPublished(ctx context.Context, id uuid.UUID, leaseToken ...uuid.UUID) error {
+func (s *pgStore) execFenced(ctx context.Context, opErrPrefix, fencedSQL, unfencedSQL string, baseArgs []any, leaseToken []uuid.UUID) error {
 	if s.initErr != nil {
 		return s.initErr
 	}
-
-	var query string
-	var args []any
-
+	query := unfencedSQL
+	args := baseArgs
 	if len(leaseToken) > 0 && leaseToken[0] != uuid.Nil {
-		query = fmt.Sprintf(`
-			UPDATE %s
-			SET status = 'PUBLISHED', published_at = NOW(), locked_until = NULL, lease_token = NULL, last_error = NULL
-			WHERE id = $1 AND lease_token = $2
-		`, s.tableName)
-		args = []any{id, leaseToken[0]}
-	} else {
-		query = fmt.Sprintf(`
-			UPDATE %s
-			SET status = 'PUBLISHED', published_at = NOW(), locked_until = NULL, lease_token = NULL, last_error = NULL
-			WHERE id = $1
-		`, s.tableName)
-		args = []any{id}
+		query = fencedSQL
+		args = append(append([]any(nil), baseArgs...), leaseToken[0])
 	}
-
 	tag, err := s.db.Exec(ctx, query, args...)
 	if err != nil {
-		return fmt.Errorf("failed to mark outbox event as published: %w", err)
+		return fmt.Errorf("%s: %w", opErrPrefix, err)
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrLeaseExpired
 	}
 	return nil
+}
+
+// MarkPublished marks the event as successfully processed. If a lease token is provided,
+// it validates that the caller holds the active lease (strict fencing).
+func (s *pgStore) MarkPublished(ctx context.Context, id uuid.UUID, leaseToken ...uuid.UUID) error {
+	fenced := fmt.Sprintf(`
+		UPDATE %s
+		SET status = 'PUBLISHED', published_at = NOW(), locked_until = NULL, lease_token = NULL, last_error = NULL
+		WHERE id = $1 AND lease_token = $2
+	`, s.tableName)
+	unfenced := fmt.Sprintf(`
+		UPDATE %s
+		SET status = 'PUBLISHED', published_at = NOW(), locked_until = NULL, lease_token = NULL, last_error = NULL
+		WHERE id = $1
+	`, s.tableName)
+	return s.execFenced(ctx, "failed to mark outbox event as published", fenced, unfenced, []any{id}, leaseToken)
 }
 
 // MarkFailed updates the event with failure status, increments retry count, or sets to StatusDeadLetter.
 // If a lease token is provided, it validates that the caller still holds the active lease (strict fencing).
 func (s *pgStore) MarkFailed(ctx context.Context, id uuid.UUID, lastErr string, nextRetry time.Time, finalFail bool, leaseToken ...uuid.UUID) error {
-	if s.initErr != nil {
-		return s.initErr
-	}
-
 	newStatus := StatusPending
 	if finalFail {
 		newStatus = StatusDeadLetter
 	}
-
-	var query string
-	var args []any
-
-	if len(leaseToken) > 0 && leaseToken[0] != uuid.Nil {
-		query = fmt.Sprintf(`
-			UPDATE %s
-			SET status = $1, 
-			    retry_count = retry_count + 1, 
-			    last_error = $2, 
-			    scheduled_at = $3,
-			    next_retry_at = $3,
-			    locked_until = NULL,
-			    lease_token = NULL
-			WHERE id = $4 AND lease_token = $5
-		`, s.tableName)
-		args = []any{newStatus, lastErr, nextRetry, id, leaseToken[0]}
-	} else {
-		query = fmt.Sprintf(`
-			UPDATE %s
-			SET status = $1, 
-			    retry_count = retry_count + 1, 
-			    last_error = $2, 
-			    scheduled_at = $3,
-			    next_retry_at = $3,
-			    locked_until = NULL,
-			    lease_token = NULL
-			WHERE id = $4
-		`, s.tableName)
-		args = []any{newStatus, lastErr, nextRetry, id}
-	}
-
-	tag, err := s.db.Exec(ctx, query, args...)
-	if err != nil {
-		return fmt.Errorf("failed to update failed outbox event: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrLeaseExpired
-	}
-	return nil
+	fenced := fmt.Sprintf(`
+		UPDATE %s
+		SET status = $1,
+		    retry_count = retry_count + 1,
+		    last_error = $2,
+		    scheduled_at = $3,
+		    next_retry_at = $3,
+		    locked_until = NULL,
+		    lease_token = NULL
+		WHERE id = $4 AND lease_token = $5
+	`, s.tableName)
+	unfenced := fmt.Sprintf(`
+		UPDATE %s
+		SET status = $1,
+		    retry_count = retry_count + 1,
+		    last_error = $2,
+		    scheduled_at = $3,
+		    next_retry_at = $3,
+		    locked_until = NULL,
+		    lease_token = NULL
+		WHERE id = $4
+	`, s.tableName)
+	return s.execFenced(ctx, "failed to update failed outbox event", fenced, unfenced, []any{newStatus, lastErr, nextRetry, id}, leaseToken)
 }
 
 // Reschedule returns a leased event to StatusPending at nextAttemptAt without incrementing retry_count.
 func (s *pgStore) Reschedule(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string, leaseToken ...uuid.UUID) error {
-	if s.initErr != nil {
-		return s.initErr
-	}
-
-	var query string
-	var args []any
-	if len(leaseToken) > 0 && leaseToken[0] != uuid.Nil {
-		query = fmt.Sprintf(`
-			UPDATE %s
-			SET status = 'PENDING',
-			    last_error = $1,
-			    scheduled_at = $2,
-			    next_retry_at = $2,
-			    locked_until = NULL,
-			    lease_token = NULL
-			WHERE id = $3 AND lease_token = $4
-		`, s.tableName)
-		args = []any{reason, nextAttemptAt, id, leaseToken[0]}
-	} else {
-		query = fmt.Sprintf(`
-			UPDATE %s
-			SET status = 'PENDING',
-			    last_error = $1,
-			    scheduled_at = $2,
-			    next_retry_at = $2,
-			    locked_until = NULL,
-			    lease_token = NULL
-			WHERE id = $3
-		`, s.tableName)
-		args = []any{reason, nextAttemptAt, id}
-	}
-
-	tag, err := s.db.Exec(ctx, query, args...)
-	if err != nil {
-		return fmt.Errorf("failed to reschedule outbox event: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrLeaseExpired
-	}
-	return nil
+	fenced := fmt.Sprintf(`
+		UPDATE %s
+		SET status = 'PENDING',
+		    last_error = $1,
+		    scheduled_at = $2,
+		    next_retry_at = $2,
+		    locked_until = NULL,
+		    lease_token = NULL
+		WHERE id = $3 AND lease_token = $4
+	`, s.tableName)
+	unfenced := fmt.Sprintf(`
+		UPDATE %s
+		SET status = 'PENDING',
+		    last_error = $1,
+		    scheduled_at = $2,
+		    next_retry_at = $2,
+		    locked_until = NULL,
+		    lease_token = NULL
+		WHERE id = $3
+	`, s.tableName)
+	return s.execFenced(ctx, "failed to reschedule outbox event", fenced, unfenced, []any{reason, nextAttemptAt, id}, leaseToken)
 }

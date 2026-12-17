@@ -82,22 +82,38 @@ func NewMemoryLeaseStore() *MemoryLeaseStore {
 	}
 }
 
+func validateLeaseRequest(ctx context.Context, jobName, nodeID string) (name, holder string, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+	name = strings.TrimSpace(jobName)
+	if name == "" {
+		return "", "", ErrInvalidJobName
+	}
+	holder = strings.TrimSpace(nodeID)
+	if holder == "" {
+		return "", "", ErrEmptyNodeID
+	}
+	return name, holder, nil
+}
+
+func validateLeaseTTLRequest(ctx context.Context, jobName, nodeID string, ttl time.Duration) (name, holder string, err error) {
+	name, holder, err = validateLeaseRequest(ctx, jobName, nodeID)
+	if err != nil {
+		return "", "", err
+	}
+	if ttl <= 0 {
+		return "", "", ErrInvalidLeaseTTL
+	}
+	return name, holder, nil
+}
+
 // TryAcquire attempts to acquire or renew the named job lease for nodeID until now.Add(ttl).
 // If another node currently holds an unexpired lease, TryAcquire returns (false, nil).
 func (m *MemoryLeaseStore) TryAcquire(ctx context.Context, jobName, nodeID string, now time.Time, ttl time.Duration) (bool, error) {
-	if err := ctx.Err(); err != nil {
+	name, holder, err := validateLeaseTTLRequest(ctx, jobName, nodeID, ttl)
+	if err != nil {
 		return false, err
-	}
-	name := strings.TrimSpace(jobName)
-	if name == "" {
-		return false, ErrInvalidJobName
-	}
-	holder := strings.TrimSpace(nodeID)
-	if holder == "" {
-		return false, ErrEmptyNodeID
-	}
-	if ttl <= 0 {
-		return false, ErrInvalidLeaseTTL
 	}
 
 	m.mu.Lock()
@@ -118,19 +134,9 @@ func (m *MemoryLeaseStore) TryAcquire(ctx context.Context, jobName, nodeID strin
 // Renew extends an active lease currently held by nodeID by ttl from the current time.
 // Returns (false, nil) if the lease no longer exists or is owned by another node.
 func (m *MemoryLeaseStore) Renew(ctx context.Context, jobName, nodeID string, ttl time.Duration) (bool, error) {
-	if err := ctx.Err(); err != nil {
+	name, holder, err := validateLeaseTTLRequest(ctx, jobName, nodeID, ttl)
+	if err != nil {
 		return false, err
-	}
-	name := strings.TrimSpace(jobName)
-	if name == "" {
-		return false, ErrInvalidJobName
-	}
-	holder := strings.TrimSpace(nodeID)
-	if holder == "" {
-		return false, ErrEmptyNodeID
-	}
-	if ttl <= 0 {
-		return false, ErrInvalidLeaseTTL
 	}
 
 	m.mu.Lock()
@@ -148,16 +154,9 @@ func (m *MemoryLeaseStore) Renew(ctx context.Context, jobName, nodeID string, tt
 
 // Release relinquishes the named job lease if it is currently held by nodeID.
 func (m *MemoryLeaseStore) Release(ctx context.Context, jobName, nodeID string) error {
-	if err := ctx.Err(); err != nil {
+	name, holder, err := validateLeaseRequest(ctx, jobName, nodeID)
+	if err != nil {
 		return err
-	}
-	name := strings.TrimSpace(jobName)
-	if name == "" {
-		return ErrInvalidJobName
-	}
-	holder := strings.TrimSpace(nodeID)
-	if holder == "" {
-		return ErrEmptyNodeID
 	}
 
 	m.mu.Lock()

@@ -42,7 +42,7 @@ type Event struct {
 	ScheduledAt   time.Time  `json:"scheduled_at"`
 	NextRetryAt   time.Time  `json:"next_retry_at,omitempty"`
 	LockedUntil   *time.Time `json:"locked_until,omitempty"`
-	LeaseToken    *uuid.UUID `json:"lease_token,omitempty"`
+	LeaseToken    *uuid.UUID `json:"lease_token,omitzero"`
 	PublishedAt   *time.Time `json:"published_at,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
 }
