@@ -137,6 +137,17 @@ func TestVerifyChain(t *testing.T) {
 		if !res.Valid || res.Checked != 5 || res.FailedIndex != -1 || res.Err != nil {
 			t.Fatalf("expected valid chain, got %+v", res)
 		}
+		raw, err := json.Marshal(res)
+		if err != nil {
+			t.Fatalf("json.Marshal(valid): %v", err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatalf("json.Unmarshal(valid): %v", err)
+		}
+		if _, exists := payload["failed_event_id"]; exists {
+			t.Fatalf("expected failed_event_id omitted for valid chain, got %s", string(raw))
+		}
 	})
 
 	t.Run("valid paginated continuation with custom initialPrevHash", func(t *testing.T) {
