@@ -12,6 +12,7 @@ linters:
   default: none
   enable:
     - bodyclose
+    - dupl
     - errcheck
     - errorlint
     - gocritic
@@ -20,6 +21,7 @@ linters:
     - govet
     - ineffassign
     - misspell
+    - nilerr
     - noctx
     - prealloc
     - revive
@@ -28,6 +30,8 @@ linters:
     - unparam
     - unused
   settings:
+    dupl:
+      threshold: 150
     errorlint:
       errorf: true
       asserts: true
@@ -78,6 +82,7 @@ linters:
     generated: lax
     rules:
       - linters:
+          - dupl
           - errcheck
           - gocritic
           - gocyclo
@@ -89,6 +94,7 @@ linters:
           - revive
         path: _test\.go
       - linters:
+          - dupl
           - gocyclo
           - gocritic
           - revive
