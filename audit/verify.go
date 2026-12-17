@@ -22,7 +22,7 @@ type ChainVerification struct {
 	Valid         bool      `json:"valid"`
 	Checked       int       `json:"checked"`
 	FailedIndex   int       `json:"failed_index"`
-	FailedEventID uuid.UUID `json:"failed_event_id,omitempty"`
+	FailedEventID uuid.UUID `json:"failed_event_id,omitzero"`
 	ExpectedHash  string    `json:"expected_hash,omitempty"`
 	ActualHash    string    `json:"actual_hash,omitempty"`
 	Err           error     `json:"-"`
