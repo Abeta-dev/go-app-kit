@@ -1,6 +1,6 @@
 # go-app-kit (github.com/abeta-dev/go-app-kit@v0.13.0)
 
-> Production-grade enterprise application and domain accelerator kit for Go (Go 1.26.0, 100.0% statement coverage): PostgreSQL transactional outbox with relay worker, SHA-256 hash-chained compliance audit logging, HTML-to-PDF GST tax invoice generation (headless Chromium + zero-dep pure-Go PDF 1.4), multi-channel notifications (pure-stdlib Web Push RFC 8291/8292 VAPID, FCM HTTP v1, multi-device PushDispatcher, SMTP, Brevo, Resend HTTP API, recipient-timezone quiet-hours deferrer, WhatsApp Cloud API, Indian DLT SMS, Slack, HMAC Webhooks, push-first 24h cascade router), RFC 4180 streaming CSV/HTTP exports, zero-leak in-memory, local atomic 0600 filesystem, & dual-scope public/private object storage with checksum-verified promotion and attachment-safe HMAC-SHA256 presigned URLs, distributed + local OS flock/PID lease-fenced periodic job scheduling, expiry evaluation, and consent ledger.
+> Production-grade enterprise application and domain accelerator kit for Go (Go 1.26.0, 100.0% statement coverage): PostgreSQL transactional outbox with relay worker, SHA-256 hash-chained compliance audit logging, HTML-to-PDF GST tax invoice generation (headless Chromium + zero-dep pure-Go PDF 1.4), multi-channel notifications (pure-stdlib Web Push RFC 8291/8292 VAPID, FCM HTTP v1, multi-device PushDispatcher, SMTP, Brevo, Resend HTTP API, recipient-timezone quiet-hours deferrer, WhatsApp Cloud API, Indian DLT SMS, Slack, HMAC Webhooks, push-first 24h cascade router), RFC 4180 streaming CSV/HTTP exports, zero-leak in-memory, local atomic 0600 filesystem, & dual-scope public/private object storage with checksum-verified promotion and attachment-safe HMAC-SHA256 presigned URLs, distributed + local OS flock/PID lease-fenced periodic job scheduling, expiry evaluation, consent ledger, and staged CSV data migration with FSM-enforced commit/rollback lifecycles.
 
 ## Quick Installation
 
@@ -18,10 +18,10 @@ npx skills add abeta-dev/go-app-kit
 - [Go Reference (pkg.go.dev)](https://pkg.go.dev/github.com/abeta-dev/go-app-kit): Official Go package and symbol documentation.
 - [GitHub Repository](https://github.com/abeta-dev/go-app-kit): Source code, verification scripts, and release artifacts.
 - [AGENTS.md](https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md): Mandatory 6-step grounding order, root AI agent routing table, and repository invariants.
-- [System Architecture Blueprint (`docs/ARCHITECTURE.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md): 9-package dependency isolation topology, interface contracts, and PostgreSQL DDL governance.
-- [End-to-End Execution Flows (`docs/FLOWS.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/FLOWS.md): Outbox lease fencing, Chromium/pure-Go PDF pipelines, atomic `0600` `LocalStore` + HMAC presigning, OS `flock` `FileLeaseStore` scheduling, notifications, audit hash-chaining, and streaming CSV export.
-- [CodeGraph & Symbol Index (`docs/CODEGRAPH.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/CODEGRAPH.md): Deterministic AST dependency DAG and exported `file:line` symbol coordinates across all 9 packages.
-- [Versioning Policy & Deprecation Contract (`docs/VERSIONING.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/VERSIONING.md): 9-package leaf-import isolation matrix (`./scripts/check_leaf_imports.sh`) and strict `N + 2` minor-release deprecation window policy (`./scripts/check_deprecation.sh`).
+- [System Architecture Blueprint (`docs/ARCHITECTURE.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md): 10-package dependency isolation topology, interface contracts, and PostgreSQL DDL governance.
+- [End-to-End Execution Flows (`docs/FLOWS.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/FLOWS.md): Outbox lease fencing, Chromium/pure-Go PDF pipelines, atomic `0600` `LocalStore` + HMAC presigning, OS `flock` `FileLeaseStore` scheduling, notifications, audit hash-chaining, streaming CSV export, and staged CSV migration FSM (`dataport`).
+- [CodeGraph & Symbol Index (`docs/CODEGRAPH.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/CODEGRAPH.md): Deterministic AST dependency DAG and exported `file:line` symbol coordinates across all 10 packages.
+- [Versioning Policy & Deprecation Contract (`docs/VERSIONING.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/docs/VERSIONING.md): 10-package leaf-import isolation matrix (`./scripts/check_leaf_imports.sh`) and strict `N + 2` minor-release deprecation window policy (`./scripts/check_deprecation.sh`).
 - [Umbrella Skill (`skills/go-app-kit/SKILL.md`)](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit/SKILL.md): Cross-package transactional composition and truth-gate verification loop.
 - [Reference Microservice (`examples/invoice_service`)](https://github.com/abeta-dev/go-app-kit/tree/main/examples/invoice_service): End-to-end B2B GST invoicing service combining core packages with `go-fintech-india`.
 
@@ -147,7 +147,19 @@ npx skills add abeta-dev/go-app-kit
   - `LedgerDecision` (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`), `LedgerEntry`, `PurposePolicy`, `EffectivePurpose`, `FoldLedger(policies []PurposePolicy, entries []LedgerEntry, currentNoticeVersion string) []EffectivePurpose`, `IsPurposeAllowed(policy PurposePolicy, entries []LedgerEntry) bool`
 - **Summary**: Records immutable acknowledgement and consent receipts with salted SHA-256 IP digests, computes audience response rates, and folds append-only purpose-scoped consent ledgers with notice-version staleness detection.
 
-### 10. `examples/invoice_service` — Reference B2B GST Invoicing Service
+### 10. `dataport` — Staged CSV Data Migration & Lifecycle FSM Engine
+- **Import Path**: `github.com/abeta-dev/go-app-kit/dataport`
+- **Skill**: [`skills/go-app-kit-dataport/SKILL.md`](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit-dataport/SKILL.md)
+- **Key Types & Functions**:
+  - `Status` (`StatusDryRun`, `StatusCommitted`, `StatusRolledBack`), `ActionCommit`, `ActionRollback`, `NewLifecycleMachine() *fsm.Machine`
+  - `RowException`, `Job`, `DryRunOptions`, `DryRunResult[T any]`, `CommitOptions`
+  - `RowValidator[T any]`, `CommitFunc[T any]`, `RollbackFunc`, `JobStore`, `MemoryJobStore`, `NewMemoryJobStore() *MemoryJobStore`
+  - `Engine[T any]`, `EngineOption[T any]`, `WithClock`, `WithIDGenerator`, `NewEngine[T any](store JobStore, validator RowValidator[T], opts ...EngineOption[T]) (*Engine[T], error)`
+  - `(*Engine[T]).DryRun(ctx context.Context, r io.Reader, opts DryRunOptions) (*DryRunResult[T], error)`, `(*Engine[T]).Commit(ctx context.Context, jobID string, records []T, commitFn CommitFunc[T], opts CommitOptions) (Job, error)`, `(*Engine[T]).Rollback(ctx context.Context, jobID, reason string, rollbackFn RollbackFunc) (Job, error)`
+  - Sentinel errors: `ErrJobNotFound`, `ErrInvalidTransition`, `ErrNoValidRows`, `ErrHasRowExceptions`, `ErrInvalidDataset`, `ErrInvalidJobID`, `ErrNilStore`, `ErrNilValidator`, `ErrNilCommitter`, `ErrNilRollbacker`
+- **Summary**: Lightweight generic CSV migration engine built atop `go-libs/csvimport` and `go-libs/fsm` separating bounded dry-run validation (`DryRun`) from FSM-validated `Commit` (`dry_run -> committed`) and compensating `Rollback` (`committed -> rolled_back`), with per-job concurrency serialization and deep-cloned `MemoryJobStore` persistence.
+
+### 11. `examples/invoice_service` — Reference B2B GST Invoicing Service
 - **Import Path**: `github.com/abeta-dev/go-app-kit/examples/invoice_service`
 - **Key Types & Functions**:
   - `InvoiceService`, `NewInvoiceService(...) *InvoiceService`, `(*InvoiceService).IssueInvoice(ctx context.Context, req IssueInvoiceRequest) (*IssueInvoiceResponse, error)`
@@ -157,11 +169,11 @@ npx skills add abeta-dev/go-app-kit
 
 - `./scripts/test_bash_compat.sh`: Enforces Bash 3.2 compatibility across all `scripts/*.sh`.
 - `./scripts/check_secrets.sh`: TruffleHog verified-secret scanning and deterministic credential pattern checks.
-- `./scripts/check_leaf_imports.sh`: Verifies zero cross-package sibling coupling across all 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies via `go list -deps` and isolated `go.mod` sandboxes that `export`, `pdf`, `notifications`, `storage`, and `scheduler` never pull `pgx`, `gin`, or `go-fintech-india`, and `audit` and `outbox` never pull `gin` or `go-fintech-india`.
+- `./scripts/check_leaf_imports.sh`: Verifies zero cross-package sibling coupling across all 10 core packages (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies via `go list -deps` and isolated `go.mod` sandboxes that `consent`, `dataport`, `expirywatch`, `export`, `pdf`, `notifications`, `storage`, and `scheduler` never pull `pgx`, `gin`, or `go-fintech-india`, and `audit` and `outbox` never pull `gin` or `go-fintech-india`.
 - `./scripts/check_deprecation.sh`: Enforces the strict `N + 2` Minor-Release Deprecation Window Policy (`// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.`, documented in `docs/VERSIONING.md`).
 - `./scripts/check_version.sh`: Verifies version parity (`v0.13.0`), `CHANGELOG.md` symbol accuracy, package inventory, and documentation truth.
-- `./scripts/check_coverage.sh`: Enforces `100.0%` statement coverage across all 9 core packages and `examples/invoice_service`.
-- `./scripts/module_agent_review.sh`: Runs the 10 Module Code-Owner Agents and Multi-Skill quality review.
+- `./scripts/check_coverage.sh`: Enforces `100.0%` statement coverage across all 10 core packages and `examples/invoice_service`.
+- `./scripts/module_agent_review.sh`: Runs the 11 Module Code-Owner Agents and Multi-Skill quality review.
 - `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, & `.github/agents/*.agent.md`: GitHub Copilot repository instructions, path-scoped Go/docs/workflow rules, and 4 official Custom Agents (`pr-reviewer`, `security-auditor`, `docs-sync`, `go-module-engineer`).
 - `.github/workflows/copilot-setup-steps.yml`: Prepares Go `1.26.0`, `golangci-lint`, `govulncheck`, and SHA-256-verified `impeccable` for Copilot Coding Agent sessions.
 - `.github/workflows/ai-pr-review.yml` (`/ai-review`): Maintainer-gated, fork-safe advisory AI PR review (checks out trusted `main` only, never executes PR code or approves/merges PRs) paired with zero-secret deterministic triage in `.github/workflows/issue-triage.yml`.
@@ -172,7 +184,7 @@ npx skills add abeta-dev/go-app-kit
   - Docs: https://abeta-dev.github.io/go-libs/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-libs
 - **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.9.0`): Zero-dependency Indian FinTech & statutory compliance engine (318 exported symbols across 23 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff D5, IFSC, VPA/UPI, exact `Money` paise math, GST/TDS incl. Section 194R & FY-aware thresholds, EPF/ESIC, Form 24Q, Tally Prime XML, bulk PII scanner/redactor, Razorpay/Cashfree/PhonePe webhooks, Indian FY & AP/AR aging).
   - Docs: https://abeta-dev.github.io/go-fintech-india/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-fintech-india
-- **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.13.0`): Enterprise application infrastructure (9 core packages: `outbox`, `pdf`, `notifications`, `audit`, `export`, `storage`, `scheduler`, `expirywatch`, `consent`).
+- **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.13.0`): Enterprise application infrastructure (10 core packages: `outbox`, `pdf`, `notifications`, `audit`, `export`, `storage`, `scheduler`, `expirywatch`, `consent`, `dataport`).
   - Docs: https://abeta-dev.github.io/go-app-kit/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-app-kit
 - **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.6.0`): Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices.
   - Docs: https://abeta-dev.github.io/cloud-native-observability/ | Repo: https://github.com/abeta-dev/cloud-native-observability

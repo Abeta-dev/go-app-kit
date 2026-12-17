@@ -15,7 +15,7 @@ applyTo: "{README.md,AGENTS.md,CHANGELOG.md,SECURITY.md,llms.txt,docs/**}"
    - `./scripts/verify_changelog_symbols.sh` verifies every backticked Go symbol under `### Added` against non-test `.go` files.
    - Place CI, workflow, documentation, agent, or dependency changes under `### Changed` or `### Fixed`, not under `### Added`.
 4. **Package Count, Skills & CodeGraph Parity**:
-   - Keep the live core package count (`9`) consistent across `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/VERSIONING.md`, `llms.txt`, `docs/llms.txt`, `docs/index.html`, and `.github/PULL_REQUEST_TEMPLATE.md`.
+   - Keep the live core package count (`10`) consistent across `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/VERSIONING.md`, `llms.txt`, `docs/llms.txt`, `docs/index.html`, and `.github/PULL_REQUEST_TEMPLATE.md`.
    - Keep `skills/go-app-kit-*/SKILL.md`, `.github/CODEOWNERS`, `.github/module-agents.json`, and `docs/CODEGRAPH.md` synchronized whenever packages or exported symbols change.
 5. **Path-Agnostic Hygiene**:
    - Never commit absolute machine-specific or home-directory paths anywhere in tracked Markdown, HTML, JSON, or YAML files. Use repository-relative paths or canonical GitHub URLs only.

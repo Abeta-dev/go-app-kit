@@ -124,6 +124,7 @@ jobs:
           package_skills = {
               "audit": "skills/go-app-kit-audit/SKILL.md",
               "consent": "skills/go-app-kit-consent/SKILL.md",
+              "dataport": "skills/go-app-kit-dataport/SKILL.md",
               "expirywatch": "skills/go-app-kit-expirywatch/SKILL.md",
               "export": "skills/go-app-kit-export/SKILL.md",
               "notifications": "skills/go-app-kit-notifications/SKILL.md",

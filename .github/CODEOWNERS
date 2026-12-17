@@ -76,7 +76,14 @@
 /consent/               @umesh0492
 
 # ------------------------------------------------------------------------------
-# 10. @go-app-kit-platform-governance-agent (skills/go-app-kit/SKILL.md)
+# 10. @go-app-kit-dataport-agent (skills/go-app-kit-dataport/SKILL.md)
+#     Generic CSV data-migration and staged ingestion engine with dry-run
+#     validation, go-libs/fsm lifecycle transitions, and reversible rollbacks.
+# ------------------------------------------------------------------------------
+/dataport/              @umesh0492
+
+# ------------------------------------------------------------------------------
+# 11. @go-app-kit-platform-governance-agent (skills/go-app-kit/SKILL.md)
 #    Cross-package composition (examples/invoice_service), CI/CD workflows,
 #    truth gates, companion skills, documentation, and dependency governance.
 # ------------------------------------------------------------------------------

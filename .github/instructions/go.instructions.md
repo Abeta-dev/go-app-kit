@@ -7,8 +7,8 @@ applyTo: "**/*.go"
 1. **Grounding Before Editing**:
    - Follow `AGENTS.md` → `docs/ARCHITECTURE.md` → `docs/FLOWS.md` → matching `skills/go-app-kit-<pkg>/SKILL.md` → `docs/CODEGRAPH.md` → targeted `.go` source reads.
 2. **Ports & Adapters + Leaf-Import Isolation**:
-   - Keep each of the 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) strictly independent with **zero cross-sibling imports** (`./scripts/check_leaf_imports.sh`).
-   - Lightweight packages (`consent`, `expirywatch`, `export`, `notifications`, `pdf`, `scheduler`, `storage`) must never import or transitively pull `github.com/jackc/pgx`, `github.com/gin-gonic/gin`, or `github.com/abeta-dev/go-fintech-india`.
+   - Keep each of the 10 core packages (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) strictly independent with **zero cross-sibling imports** (`./scripts/check_leaf_imports.sh`).
+   - Lightweight packages (`consent`, `dataport`, `expirywatch`, `export`, `notifications`, `pdf`, `scheduler`, `storage`) must never import or transitively pull `github.com/jackc/pgx`, `github.com/gin-gonic/gin`, or `github.com/abeta-dev/go-fintech-india`.
    - PostgreSQL packages (`audit`, `outbox`) may depend on `pgx/v5` only; never import `gin` or `go-fintech-india`.
    - Multi-package composition belongs in `examples/invoice_service`.
 3. **Concurrency, Resource Hygiene & Context Discipline**:
@@ -21,11 +21,12 @@ applyTo: "**/*.go"
    - `export`: Keep CSV formula-injection escaping (`=`, `+`, `-`, `@`, `\t`, `\r`) enabled by default and sanitize `Content-Disposition` filenames against CRLF and path traversal.
    - `storage` / `scheduler`: Enforce strict `ValidateKey` traversal checks, bounded `io.LimitReader` size limits, atomic sibling temp-file + `0600` + `fsync` + `os.Rename` writes, constant-time HMAC presign verification, and OS `flock` + `0600` PID lease fencing.
    - `consent`: Never store raw client IP addresses; store salted SHA-256 hashes via `HashIP`.
+   - `dataport`: Enforce `NewLifecycleMachine` FSM transitions (`dry_run -> committed -> rolled_back`), serialize concurrent transitions per job ID, and deep-clone mutable job slices/timestamps in `MemoryJobStore`.
 5. **Strict `N + 2` Deprecation Window**:
    - Format all deprecations in non-test `.go` files as:
      `// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.`
    - Never remove a deprecated symbol until the target version reaches `>= vA.B.C` (`./scripts/check_deprecation.sh`).
 6. **Linting, Formatting & 100.0% Coverage**:
    - Format with `gofmt`, wrap errors with `%w` (`errorlint`), keep cyclomatic complexity `<= 15` (`gocyclo`), and pass `go vet ./...` and `golangci-lint run ./...` (`.golangci.yml`).
-   - Maintain **100.0% statement coverage** across all 9 core packages and `examples/invoice_service` (`./scripts/check_coverage.sh`), updating `README.md` coverage metrics only if measured totals change.
+   - Maintain **100.0% statement coverage** across all 10 core packages and `examples/invoice_service` (`./scripts/check_coverage.sh`), updating `README.md` coverage metrics only if measured totals change.
    - Never add `replace` directives to `go.mod`.
