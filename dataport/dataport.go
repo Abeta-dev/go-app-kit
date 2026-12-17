@@ -386,6 +386,10 @@ func (e *Engine[T]) Commit(ctx context.Context, jobID string, records []T, commi
 	unlock := e.lockJob(trimmedID)
 	defer unlock()
 
+	if err := ctx.Err(); err != nil {
+		return Job{}, err
+	}
+
 	job, err := e.store.Get(ctx, trimmedID)
 	if err != nil {
 		return Job{}, fmt.Errorf("dataport: load job: %w", err)
@@ -396,7 +400,7 @@ func (e *Engine[T]) Commit(ctx context.Context, jobID string, records []T, commi
 	if !opts.SkipInvalid && job.ErrorCount > 0 {
 		return Job{}, fmt.Errorf("%w: %d invalid row(s)", ErrHasRowExceptions, job.ErrorCount)
 	}
-	if len(records) == 0 {
+	if job.ValidCount == 0 || len(records) == 0 {
 		return Job{}, ErrNoValidRows
 	}
 
@@ -411,7 +415,7 @@ func (e *Engine[T]) Commit(ctx context.Context, jobID string, records []T, commi
 	job.CommittedAt = &committedAt
 
 	if err := e.store.Save(ctx, job); err != nil {
-		return Job{}, fmt.Errorf("dataport: save committed job: %w", err)
+		return cloneJob(job), fmt.Errorf("dataport: save committed job: %w", err)
 	}
 	return cloneJob(job), nil
 }
@@ -435,6 +439,10 @@ func (e *Engine[T]) Rollback(ctx context.Context, jobID, reason string, rollback
 	unlock := e.lockJob(trimmedID)
 	defer unlock()
 
+	if err := ctx.Err(); err != nil {
+		return Job{}, err
+	}
+
 	job, err := e.store.Get(ctx, trimmedID)
 	if err != nil {
 		return Job{}, fmt.Errorf("dataport: load job: %w", err)
@@ -454,7 +462,7 @@ func (e *Engine[T]) Rollback(ctx context.Context, jobID, reason string, rollback
 	job.RolledBackAt = &rolledBackAt
 
 	if err := e.store.Save(ctx, job); err != nil {
-		return Job{}, fmt.Errorf("dataport: save rolled-back job: %w", err)
+		return cloneJob(job), fmt.Errorf("dataport: save rolled-back job: %w", err)
 	}
 	return cloneJob(job), nil
 }

@@ -573,12 +573,16 @@ func TestEngine_ErrorPathsAndFailureInjection(t *testing.T) {
 		t.Fatalf("Commit callback err = %v, want commitBoom", err)
 	}
 
-	// Store Save fails during Commit
+	// Store Save fails during Commit: returns updated Job with CommittedIDs so caller can recover/rollback
 	failStore.saveErr = saveBoom
-	if _, err := failEngine.Commit(ctx, res.Job.ID, res.ValidRecords, func(context.Context, Job, []ledgerRecord) ([]string, error) {
+	partialCommit, err := failEngine.Commit(ctx, res.Job.ID, res.ValidRecords, func(context.Context, Job, []ledgerRecord) ([]string, error) {
 		return []string{"A"}, nil
-	}, CommitOptions{}); !errors.Is(err, saveBoom) {
+	}, CommitOptions{})
+	if !errors.Is(err, saveBoom) {
 		t.Fatalf("Commit save err = %v, want saveBoom", err)
+	}
+	if partialCommit.Status != StatusCommitted || len(partialCommit.CommittedIDs) != 1 || partialCommit.CommittedIDs[0] != "A" {
+		t.Fatalf("expected partial committed job with CommittedIDs on Save error, got %+v", partialCommit)
 	}
 
 	// Allow Commit to succeed, then exercise Rollback error paths
@@ -617,10 +621,69 @@ func TestEngine_ErrorPathsAndFailureInjection(t *testing.T) {
 	}
 
 	failStore.saveErr = saveBoom
-	if _, err := failEngine.Rollback(ctx, committed.ID, "r", func(context.Context, Job, []string, string) error {
+	partialRollback, err := failEngine.Rollback(ctx, committed.ID, "recovery reason", func(context.Context, Job, []string, string) error {
 		return nil
-	}); !errors.Is(err, saveBoom) {
+	})
+	if !errors.Is(err, saveBoom) {
 		t.Fatalf("Rollback save err = %v, want saveBoom", err)
+	}
+	if partialRollback.Status != StatusRolledBack || partialRollback.RollbackReason != "recovery reason" {
+		t.Fatalf("expected partial rolled-back job on Save error, got %+v", partialRollback)
+	}
+
+	// Dry-run job with ValidCount == 0 must reject Commit even if fabricated records are passed
+	failStore.saveErr = nil
+	zeroValidRes, err := engine.DryRun(ctx, strings.NewReader("code,amount\n,-1\n"), DryRunOptions{Dataset: "zero_valid"})
+	if err != nil {
+		t.Fatalf("DryRun zero valid: %v", err)
+	}
+	if _, err := engine.Commit(ctx, zeroValidRes.Job.ID, []ledgerRecord{{Code: "FAB", Amount: 1}}, func(context.Context, Job, []ledgerRecord) ([]string, error) {
+		return []string{"FAB"}, nil
+	}, CommitOptions{SkipInvalid: true}); !errors.Is(err, ErrNoValidRows) {
+		t.Fatalf("Commit on ValidCount==0 job = %v, want ErrNoValidRows", err)
+	}
+
+	// Post-lock cancellation during Commit and Rollback
+	lockCancelRes, err := engine.DryRun(ctx, strings.NewReader("code,amount\nLC-1,5\n"), DryRunOptions{Dataset: "lock_cancel"})
+	if err != nil {
+		t.Fatalf("DryRun lock_cancel: %v", err)
+	}
+	unlockCommit := engine.lockJob(lockCancelRes.Job.ID)
+	waitCommitCtx, cancelWaitCommit := context.WithCancel(ctx)
+	commitErrCh := make(chan error, 1)
+	go func() {
+		_, cErr := engine.Commit(waitCommitCtx, lockCancelRes.Job.ID, lockCancelRes.ValidRecords, func(context.Context, Job, []ledgerRecord) ([]string, error) {
+			return []string{"LC-1"}, nil
+		}, CommitOptions{})
+		commitErrCh <- cErr
+	}()
+	time.Sleep(15 * time.Millisecond)
+	cancelWaitCommit()
+	unlockCommit()
+	if cErr := <-commitErrCh; !errors.Is(cErr, context.Canceled) {
+		t.Fatalf("post-lock Commit cancel = %v, want context.Canceled", cErr)
+	}
+
+	committedLC, err := engine.Commit(ctx, lockCancelRes.Job.ID, lockCancelRes.ValidRecords, func(context.Context, Job, []ledgerRecord) ([]string, error) {
+		return []string{"LC-1"}, nil
+	}, CommitOptions{})
+	if err != nil {
+		t.Fatalf("Commit lock_cancel: %v", err)
+	}
+	unlockRollback := engine.lockJob(committedLC.ID)
+	waitRollbackCtx, cancelWaitRollback := context.WithCancel(ctx)
+	rollbackErrCh := make(chan error, 1)
+	go func() {
+		_, rErr := engine.Rollback(waitRollbackCtx, committedLC.ID, "cancel", func(context.Context, Job, []string, string) error {
+			return nil
+		})
+		rollbackErrCh <- rErr
+	}()
+	time.Sleep(15 * time.Millisecond)
+	cancelWaitRollback()
+	unlockRollback()
+	if rErr := <-rollbackErrCh; !errors.Is(rErr, context.Canceled) {
+		t.Fatalf("post-lock Rollback cancel = %v, want context.Canceled", rErr)
 	}
 }
 
