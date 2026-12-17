@@ -1168,7 +1168,7 @@
       <a href="#" class="brand">
         <div class="brand-logo" aria-hidden="true">G</div>
         <span>go-app-kit</span>
-        <span class="brand-badge">v0.12.0</span>
+        <span class="brand-badge">v0.13.0</span>
       </a>
       <ul class="nav-links">
         <li><a href="#features">Features</a></li>
@@ -1204,13 +1204,13 @@
       <!-- Terminal Install Block -->
       <div class="install-box">
         <span class="install-prompt">$</span>
-        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.12.0</code>
-        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.12.0', this)">Copy</button>
+        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.13.0</code>
+        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.13.0', this)">Copy</button>
       </div>
 
       <!-- Badges Row -->
       <div class="badges-row">
-        <img src="https://img.shields.io/badge/release-v0.12.0-38bdf8.svg?logo=go" alt="Release v0.12.0">
+        <img src="https://img.shields.io/badge/release-v0.13.0-38bdf8.svg?logo=go" alt="Release v0.13.0">
         <img src="https://img.shields.io/badge/CI-passing-10b981.svg?logo=github-actions" alt="CI: Passing">
         <img src="https://img.shields.io/badge/Go-1.26.0-00ADD8.svg?logo=go" alt="Go 1.26.0">
         <img src="https://img.shields.io/badge/govulncheck-0%20vulns-10b981.svg" alt="0 Vulns">
@@ -1310,7 +1310,7 @@
               <span class="module-name">audit</span>
               <span class="module-cov">100.0%</span>
             </div>
-            <div class="module-summary">Range-partitioned PostgreSQL compliance audit trails with SHA-256 hash chaining, trigger-enforced append-only constraints, and JSON diffing.</div>
+            <div class="module-summary">Range-partitioned PostgreSQL compliance audit trails with SHA-256 hash chaining, constant-time VerifyChain verification, trigger-enforced append-only constraints, and JSON diffing.</div>
           </div>
           <div class="module-item">
             <div class="module-item-top">
@@ -1371,12 +1371,12 @@
         <div class="layer-card" style="border-color: rgba(16, 185, 129, 0.35); background: rgba(30, 41, 59, 0.7);">
           <div class="layer-header">
             <span class="layer-title">
-              <span style="color: #10b981;">●</span> Layer 1: go-libs (v0.10.0)
+              <span style="color: #10b981;">●</span> Layer 1: go-libs (v0.11.0)
             </span>
-            <span class="layer-pill" style="color: #10b981; border-color: rgba(16, 185, 129, 0.3);">50 Packages · Systems Engineering</span>
+            <span class="layer-pill" style="color: #10b981; border-color: rgba(16, 185, 129, 0.3);">53 Packages · Systems Engineering</span>
           </div>
           <div class="layer-desc">
-            50 foundational packages for hardened concurrency and systems engineering: bounded workerpool, circuit breakers, sliding window rate limiters, Brotli/Gzip compression, AES-256-GCM field crypto, sharded SSE pub/sub, and SRE logging.
+            53 foundational packages for hardened concurrency and systems engineering: bounded workerpool, circuit breakers, sliding window rate limiters, Brotli/Gzip compression, AES-256-GCM field crypto, sharded SSE pub/sub, and SRE logging.
           </div>
         </div>
       </div>
@@ -1540,7 +1540,7 @@
             Enterprise compliance audit logging with partitioned PostgreSQL persistence, append-only triggers, and JSON state diffing.
           </p>
           <ul class="feat-highlights">
-            <li><strong>Partitioned Storage:</strong> Range-partitioned by <code>created_at</code> with trigger-enforced append-only constraints.</li>
+            <li><strong>Partitioned Storage &amp; SHA-256 Chain Verification:</strong> Range-partitioned by <code>created_at</code> with append-only triggers plus <code>ComputeHash</code>, <code>ResolveEventHashes</code>, and constant-time <code>VerifyChain</code> tamper detection.</li>
             <li><strong>JSON State Diffing:</strong> <code>ComputeDiff</code> automatically calculates field-level before-and-after property deltas.</li>
             <li><strong>Context Extraction:</strong> Automatically captures Actor identity, IP address, and comments without polluting domain interfaces.</li>
             <li><strong>Asynchronous Ingestion:</strong> Decoupled queue prevents slow audit queries from slowing down business transactions.</li>
@@ -2275,7 +2275,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>audit</code></strong></td>
-            <td>Partitioned PostgreSQL audit logging with automated JSON diffing, hash-chaining & append-only triggers</td>
+            <td>Partitioned PostgreSQL audit logging with automated JSON diffing, SHA-256 hash-chaining &amp; <code>VerifyChain</code> tamper verification, and append-only triggers</td>
             <td><code>jackc/pgx/v5</code></td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
@@ -2342,7 +2342,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <div class="brand">
             <div class="brand-logo">G</div>
             <span>go-app-kit</span>
-            <span class="brand-badge">v0.12.0</span>
+            <span class="brand-badge">v0.13.0</span>
           </div>
           <p>
             Production-grade enterprise application and business domain accelerator kit for Go. Hardened statutory validations, transactional outbox, multi-channel alerts, zero-disk document compilation, presigned object storage, and lease-fenced job scheduling.
@@ -2368,9 +2368,9 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
         <div class="footer-col">
           <h4>Ecosystem &amp; Grounding</h4>
           <ul>
-            <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (50 Packages · v0.10.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (53 Packages · v0.11.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (23 Domain Files · v0.9.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (9 Packages · v0.12.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (9 Packages · v0.13.0)</a></li>
             <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.6.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>

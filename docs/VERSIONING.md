@@ -1,14 +1,14 @@
 # Versioning Policy, Leaf-Import Isolation & Deprecation Contract
 
-This document defines the Semantic Versioning contract, the 9-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.12.0`, toolchain baseline: `Go 1.26.0`).
+This document defines the Semantic Versioning contract, the 9-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.13.0`, toolchain baseline: `Go 1.26.0`).
 
 ---
 
-## 1. Semantic Versioning Contract (`v0.12.0`)
+## 1. Semantic Versioning Contract (`v0.13.0`)
 
 `go-app-kit` adheres to [Semantic Versioning 2.0.0](https://semver.org/):
 
-- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.12.0` (built on `github.com/abeta-dev/go-libs` `v0.10.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.9.0`).
+- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.13.0` (built on `github.com/abeta-dev/go-libs` `v0.11.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.9.0`).
 - **Minor Releases (`v0.X.0`)**: Introduce new enterprise application capabilities, package enhancements, or scheduled removals of deprecated symbols whose `N + 2` minor-release deprecation window has elapsed.
 - **Patch Releases (`v0.x.Y`)**: Strictly reserved for backward-compatible bug fixes, security hardening, and performance optimizations. Zero breaking API changes or symbol removals are permitted in patch releases.
 - **Changelog Symbol Parity**: Enforced automatically on every commit by `./scripts/verify_changelog_symbols.sh` and `./scripts/check_version.sh`.
@@ -52,7 +52,7 @@ Every core package in `go-app-kit` is designed as an independent, self-contained
 
 | Package | Maturity Tier | Measured Coverage | Sibling `go-app-kit` Imports | Forbidden Transitive Dependencies (`check_leaf_imports.sh`) | API Status & Production Guarantee |
 | :--- | :--- | :---: | :---: | :--- | :--- |
-| **`audit`** | **Stable** | **100.0%** | `0` | Zero `gin`, zero `go-fintech-india` | Partitioned PostgreSQL compliance audit trail, SHA-256 hash chaining (`ComputeHash`), JSON `ComputeDiff`, append-only trigger DDL. |
+| **`audit`** | **Stable** | **100.0%** | `0` | Zero `gin`, zero `go-fintech-india` | Partitioned PostgreSQL compliance audit trail, SHA-256 hash chaining (`ComputeHash`) & constant-time chain verification (`VerifyChain`, `ResolveEventHashes`, `ChainVerification`), JSON `ComputeDiff`, append-only trigger DDL. |
 | **`export`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Constant-memory RFC 4180 CSV streaming (`CSVStreamer[T]`, `RenderCSVBytes[T]`, `SanitizeCSVRow`, `StreamHTTP[T]`, `StreamHTTPCompressed[T]`, `NegotiateEncoding`), Brotli/Gzip pool hygiene, Excel UTF-8 BOM, hardened CWE-1236 formula-injection defense. |
 | **`notifications`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Multi-channel broker (`Send`, `SendWithFallback`, `SendAsync`), pure-stdlib RFC 8291/8292 Web Push (`NewWebPushSender`) & FCM HTTP v1 (`NewFCMSender`, `NewServiceAccountTokenProvider`), `PushDispatcher` + `PushDeviceStore`, recipient-timezone `QuietHours` deferral, 24h cascade router (`EvaluateCascade`, `EvaluateCascadeWithPush`), SMTP Email, Brevo v3 API (HTML-escaped), Resend HTTP API (`NewResendSender`), Meta WhatsApp Cloud API v20+ (text & templates), Indian DLT SMS, Slack, 1 MiB response caps, and HMAC-SHA256 replay-protected Webhooks. |
 | **`outbox`** | **Stable** | **100.0%** | `0` | Zero `gin`, zero `go-fintech-india` | PostgreSQL transactional outbox (`Store`, `NewPGStore`, `Relay`) with `SELECT FOR UPDATE SKIP LOCKED`, UUID `lease_token` fencing, and full-jitter exponential backoff. |

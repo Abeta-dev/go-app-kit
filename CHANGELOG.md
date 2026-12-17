@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-16
+
+### Added
+- audit: Added cryptographic hash-chain tamper verification (`ChainVerification`, `ResolveEventHashes`, `VerifyChain`, `ErrEmptyHash`, `ErrPrevHashMismatch`, `ErrHashMismatch`) supporting constant-time link and SHA-256 digest verification against `ComputeHash`, JSONB `metadata` fallback rehydration (`prev_hash` and `hash`), and paginated chain continuation via `initialPrevHash`.
+
+### Changed
+- dependencies: Upgraded companion dependency `github.com/abeta-dev/go-libs` from `v0.10.0` to `v0.11.0` (53 foundational packages, updating `golang.org/x/crypto` to `v0.61.0`, `golang.org/x/sys` to `v0.51.0`, and `golang.org/x/text` to `v0.45.0`) while retaining `github.com/abeta-dev/go-fintech-india v0.9.0`.
+- governance: Updated dependency truth pins in `scripts/check_version.sh`, `.github/module-agents.json`, `.github/copilot-instructions.md`, `.github/agents/*.agent.md`, and `.github/instructions/docs.instructions.md` to `go-libs v0.11.0`.
+
+### Documentation
+- docs: Regenerated `docs/CODEGRAPH.md` across all 9 core packages + `examples/invoice_service` (`481` exported `file:line` AST symbols) and synchronized `README.md`, `AGENTS.md`, `SECURITY.md` (`0.13.x` Active / Current), `CONTRIBUTING.md`, `audit/README.md`, `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/VERSIONING.md`, `docs/index.html`, `llms.txt`, `docs/llms.txt`, `skills/go-app-kit/SKILL.md`, `skills/go-app-kit-audit/SKILL.md`, and Copilot agent instructions to `v0.13.0`.
+
 ## [0.12.0] - 2026-12-16
 
 ### Added

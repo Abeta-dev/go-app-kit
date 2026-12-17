@@ -1,16 +1,16 @@
-# CodeGraph & Exported Symbol Index — `go-app-kit` (v0.12.0)
+# CodeGraph & Exported Symbol Index — `go-app-kit` (v0.13.0)
 
 > **Step 5 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> **`docs/CODEGRAPH.md`** -> targeted source reads only for verification).
 
-This deterministic AST index maps every production package, internal/external dependency edge, and exported symbol with exact `file:line` coordinates for `github.com/abeta-dev/go-app-kit` (`v0.12.0`, Go `1.26.0`). Use it to jump directly to verified targets instead of scanning entire source trees.
+This deterministic AST index maps every production package, internal/external dependency edge, and exported symbol with exact `file:line` coordinates for `github.com/abeta-dev/go-app-kit` (`v0.13.0`, Go `1.26.0`). Use it to jump directly to verified targets instead of scanning entire source trees.
 
 ## 1. Graph Summary
 
 | Metric | Measured Value |
 | :--- | :--- |
-| **Module** | `github.com/abeta-dev/go-app-kit` (`v0.12.0`) |
+| **Module** | `github.com/abeta-dev/go-app-kit` (`v0.13.0`) |
 | **Indexed Go Packages** | `10` (`9` Depth-0 internal leaf packages) |
-| **Exported AST Symbols** | `475` (types, interfaces, structs, functions, methods, consts, vars) |
+| **Exported AST Symbols** | `481` (types, interfaces, structs, functions, methods, consts, vars) |
 | **Distinct External Packages Imported** | `8` |
 | **Local Semantic Graph (Optional)** | `graphify-out/GRAPH_REPORT.md` & `graphify-out/graph.json` (gitignored local cache) |
 
@@ -18,7 +18,7 @@ This deterministic AST index maps every production package, internal/external de
 
 | Package | DAG Depth | Fan-In | Internal Imports (`github.com/abeta-dev/go-app-kit/*`) | External Imports | Exported Symbols |
 | :--- | :---: | :---: | :--- | :--- | :---: |
-| `audit` | 0 | 1 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/workerpool`, `github.com/google/uuid`, `github.com/jackc/pgx/v5/pgconn` | 27 |
+| `audit` | 0 | 1 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/workerpool`, `github.com/google/uuid`, `github.com/jackc/pgx/v5/pgconn` | 33 |
 | `consent` | 0 | 0 | _none (pure leaf)_ | `github.com/google/uuid` | 26 |
 | `examples/invoice_service` | 1 | 0 | `audit`, `export`, `notifications`, `outbox`, `pdf` | `github.com/abeta-dev/go-fintech-india` | 6 |
 | `expirywatch` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 10 |
@@ -41,11 +41,11 @@ This deterministic AST index maps every production package, internal/external de
 
 Use these exact `file:line` coordinates in **Step 6** to verify signatures and edge cases without broad directory scans.
 
-### `audit` (27 symbols)
+### `audit` (33 symbols)
 
-- **Types / Interfaces / Structs**: `DBOperator` (`audit/audit.go:32`), `Actor` (`audit/audit.go:37`), `FieldDiff` (`audit/audit.go:75`), `Event` (`audit/audit.go:81`), `Recorder` (`audit/audit.go:165`), `QueueFullPolicy` (`audit/audit.go:172`), `Option` (`audit/audit.go:190`), `Config` (`audit/audit.go:216`)
-- **Functions / Methods**: `ContextWithActor` (`audit/audit.go:46`), `ActorFromContext` (`audit/audit.go:51`), `WithComment` (`audit/audit.go:58`), `Comment` (`audit/audit.go:63`), `ComputeHash` (`audit/audit.go:98`), `ComputeDiff` (`audit/audit.go:114`), `NewEvent` (`audit/audit.go:140`), `WithTableName` (`audit/audit.go:195`), `WithSyncFallbackTimeout` (`audit/audit.go:207`), `NewPGRecorder` (`audit/audit.go:240`), `*pgRecorder.Record` (`audit/audit.go:304`), `*pgRecorder.RecordAsync` (`audit/audit.go:374`), `*pgRecorder.Close` (`audit/audit.go:423`)
-- **Constants / Vars**: `ErrMissingDB` (`audit/audit.go:22`), `ErrInvalidTableName` (`audit/audit.go:23`), `PolicyFallbackSync` (`audit/audit.go:177`), `PolicyBlock` (`audit/audit.go:180`), `PolicyDrop` (`audit/audit.go:183`), `DefaultSyncFallbackTimeout` (`audit/audit.go:187`)
+- **Types / Interfaces / Structs**: `DBOperator` (`audit/audit.go:32`), `Actor` (`audit/audit.go:37`), `FieldDiff` (`audit/audit.go:75`), `Event` (`audit/audit.go:81`), `Recorder` (`audit/audit.go:165`), `QueueFullPolicy` (`audit/audit.go:172`), `Option` (`audit/audit.go:190`), `Config` (`audit/audit.go:216`), `ChainVerification` (`audit/verify.go:21`)
+- **Functions / Methods**: `ContextWithActor` (`audit/audit.go:46`), `ActorFromContext` (`audit/audit.go:51`), `WithComment` (`audit/audit.go:58`), `Comment` (`audit/audit.go:63`), `ComputeHash` (`audit/audit.go:98`), `ComputeDiff` (`audit/audit.go:114`), `NewEvent` (`audit/audit.go:140`), `WithTableName` (`audit/audit.go:195`), `WithSyncFallbackTimeout` (`audit/audit.go:207`), `NewPGRecorder` (`audit/audit.go:240`), `*pgRecorder.Record` (`audit/audit.go:304`), `*pgRecorder.RecordAsync` (`audit/audit.go:374`), `*pgRecorder.Close` (`audit/audit.go:423`), `ResolveEventHashes` (`audit/verify.go:35`), `VerifyChain` (`audit/verify.go:54`)
+- **Constants / Vars**: `ErrMissingDB` (`audit/audit.go:22`), `ErrInvalidTableName` (`audit/audit.go:23`), `PolicyFallbackSync` (`audit/audit.go:177`), `PolicyBlock` (`audit/audit.go:180`), `PolicyDrop` (`audit/audit.go:183`), `DefaultSyncFallbackTimeout` (`audit/audit.go:187`), `ErrEmptyHash` (`audit/verify.go:12`), `ErrPrevHashMismatch` (`audit/verify.go:14`), `ErrHashMismatch` (`audit/verify.go:16`)
 
 ### `consent` (26 symbols)
 

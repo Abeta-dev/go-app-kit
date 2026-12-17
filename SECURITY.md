@@ -6,9 +6,9 @@
 
 | Version Series | Security Updates        | Status                                    |
 | -------------- | ----------------------- | ----------------------------------------- |
-| 0.12.x         | :white_check_mark: Yes  | **Active / Current** (currently v0.12.0)  |
-| 0.11.x         | :white_check_mark: Yes  | Maintenance                               |
-| < 0.11.0       | :x: No                  | End-of-Life                               |
+| 0.13.x         | :white_check_mark: Yes  | **Active / Current** (currently v0.13.0)  |
+| 0.12.x         | :white_check_mark: Yes  | Maintenance                               |
+| < 0.12.0       | :x: No                  | End-of-Life                               |
 
 ---
 
@@ -49,7 +49,7 @@ As a focused engineering team, we commit to the following response timeline:
 
 ### 1. Database DDL & Partitioning (`audit`, `outbox`)
 - **Safe Migrations & Partitioning**: The audit log schema (`audit/ddl/001_audit_logs.sql`) uses PostgreSQL declarative range partitioning (`PARTITION BY RANGE (created_at)`). A catch-all default partition (`audit_logs_default`) is mandatory to guarantee fail-safe, unblocked ingestion even before date-specific partitions are provisioned.
-- **Append-Only Enforcement & Tamper-Evident Hash Chaining**: Database triggers (`prevent_audit_log_modification`) prohibit `UPDATE` and `DELETE` operations on audit tables for application roles (`app_user`, `PUBLIC`). In addition, `audit.ComputeHash` and `NewPGRecorder` compute a deterministic SHA-256 hash chain (`PrevHash` and `Hash` persisted in `metadata`) so privileged tampering is cryptographically detectable.
+- **Append-Only Enforcement & Tamper-Evident Hash Chaining**: Database triggers (`prevent_audit_log_modification`) prohibit `UPDATE` and `DELETE` operations on audit tables for application roles (`app_user`, `PUBLIC`). In addition, `audit.ComputeHash` and `NewPGRecorder` compute a deterministic SHA-256 hash chain (`PrevHash` and `Hash` persisted in `metadata`), and `audit.VerifyChain` (with `audit.ResolveEventHashes`) validates chronological chains and paginated slices using constant-time byte comparisons (`subtle.ConstantTimeCompare`) so privileged tampering, row deletion, or missing digests are cryptographically detectable (`ErrEmptyHash`, `ErrPrevHashMismatch`, `ErrHashMismatch`).
 - **Row-Level Lease Fencing & Overflow-Safe Backoff**: The transactional outbox engine (`outbox/store.go`, `outbox/relay.go`) coordinates concurrent workers using `SELECT ... FOR UPDATE SKIP LOCKED`. State transitions (`MarkPublished`, `MarkFailed`) enforce atomic row-level lease token fencing (`lease_token UUID`), rejecting stale or pre-empted workers with `ErrLeaseExpired` to eliminate double-publishing race conditions. `BackoffWithJitter` caps bit-shifts (`attempt > 30`) and `int64` multiplication against overflow.
 - **Table Identifier Sanitization**: To guard against SQL injection in dynamic table configurations, `WithTableName` strictly validates all table and schema names against the identifier regular expression `^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)?$` prior to query interpolation.
 

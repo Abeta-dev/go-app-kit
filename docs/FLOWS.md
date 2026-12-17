@@ -1,8 +1,8 @@
-# End-to-End Execution Flows — `go-app-kit` (`v0.12.0`)
+# End-to-End Execution Flows — `go-app-kit` (`v0.13.0`)
 
 > **Step 3 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> **`docs/FLOWS.md`** -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document traces the runtime flows across all 9 packages in `github.com/abeta-dev/go-app-kit` (`v0.12.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
+This document traces the runtime flows across all 9 packages in `github.com/abeta-dev/go-app-kit` (`v0.13.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
 
 ---
 
@@ -101,12 +101,13 @@ flowchart LR
 
 ---
 
-## 6. Hash-Chained Compliance Audit Trail (`audit`)
+## 6. Hash-Chained Compliance Audit Trail & Tamper Verification (`audit`)
 
-1. Domain service constructs `audit.NewEvent(actor, action, entityType, entityID)`.
-2. `ComputeDiff(beforeJSON, afterJSON)` generates a structured field-level change map.
+1. Domain service constructs `audit.NewEvent(ctx, action, entityType, entityID, before, after)`.
+2. `ComputeDiff(before, after)` generates a structured field-level change map.
 3. `ComputeHash(prevHash, event)` links the entry into a tamper-evident SHA-256 chain.
-4. `PGRecorder.Record(ctx, event)` (or `RecordAsync`) inserts into the monthly range-partitioned `audit_logs` table protected by PostgreSQL's append-only trigger (`001_audit_logs.sql`).
+4. `PGRecorder.Record(ctx, event)` (or `RecordAsync`) inserts into the monthly range-partitioned `audit_logs` table protected by PostgreSQL's append-only trigger (`001_audit_logs.sql`), storing `prev_hash` and `hash` inside `metadata` JSONB.
+5. Compliance verifiers call `VerifyChain(events, initialPrevHash)` over chronological or paginated slices: `ResolveEventHashes` extracts `(prevHash, hash)` from direct struct fields or `Metadata["prev_hash"]`/`Metadata["hash"]`, and each link and recomputed SHA-256 digest is checked via `subtle.ConstantTimeCompare`, returning a `ChainVerification` reporting exact `FailedIndex`, `FailedEventID`, `ExpectedHash`, `ActualHash`, and sentinel errors (`ErrEmptyHash`, `ErrPrevHashMismatch`, `ErrHashMismatch`).
 
 ---
 
