@@ -1,8 +1,8 @@
-# System Architecture & Design Blueprint — `go-app-kit` (`v0.14.0`)
+# System Architecture & Design Blueprint — `go-app-kit` (`v0.15.0`)
 
 > **Step 2 of the Mandatory Grounding Order** (`AGENTS.md` -> **`docs/ARCHITECTURE.md`** -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.14.0`, Go `1.26.0`, `100.0%` statement coverage).
+This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.15.0`, Go `1.26.0`, `100.0%` statement coverage).
 
 ---
 
@@ -10,9 +10,9 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 
 `go-app-kit` sits in the **Application Infrastructure Layer** above `github.com/abeta-dev/go-libs` and alongside `github.com/abeta-dev/go-fintech-india`:
 
-- **10 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 10 core packages (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
+- **12 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
 - **Strict Dependency Isolation**: Enforced on every PR by `./scripts/check_leaf_imports.sh` via `go list -deps` and isolated temporary consumer `go.mod` sandboxes.
-- **Ports & Adapters**: Every external boundary (`outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `outbox.Publisher`, `audit.Store`/`Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`/`Copier`, `scheduler.LeaseStore`/`LeaseRenewer`, `dataport.JobStore`) is defined as a minimal Go interface with production (`audit/pgstore`, `outbox/pgstore`) and zero-dependency in-memory/local implementations.
+- **Ports & Adapters**: Every external boundary (`outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `outbox.Publisher`, `audit.Store`/`Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`/`Copier`, `scheduler.LeaseStore`/`LeaseRenewer`, `dataport.JobStore`, `avscan.Scanner`, `linkpreview.Fetcher`) is defined as a minimal Go interface with production (`audit/pgstore`, `outbox/pgstore`, `avscan.ClamAVScanner`, `linkpreview.HTTPFetcher`) and zero-dependency in-memory/local implementations.
 - **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.12.0`, `github.com/abeta-dev/go-fintech-india v0.10.0`); local multi-module work uses a caller-owned `go.work`.
 - **Strict `N + 2` Deprecation Contract**: Legacy `pdf.WkhtmlRenderer` / `pdf.NewWkhtmlRenderer` (deprecated since `v0.8.0`, remove in `>= v0.10.0`), `audit.NewPGRecorder` (deprecated since `v0.14.0`, remove in `>= v0.16.0`), and `outbox.NewPGStore` (deprecated since `v0.14.0`, remove in `>= v0.16.0`) are enforced by `./scripts/check_deprecation.sh` and [`docs/VERSIONING.md`](VERSIONING.md).
 
@@ -22,7 +22,7 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 
 ```mermaid
 flowchart TB
-    subgraph "10 Independent Core Packages (Zero Cross-Sibling Imports)"
+    subgraph "12 Independent Core Packages (Zero Cross-Sibling Imports)"
         direction LR
         subgraph "Database-Backed Tier (pgx/v5 allowed; zero gin / zero go-fintech-india)"
             Outbox["outbox\n(PGStore + Relay +\nSKIP LOCKED DDL)"]
@@ -37,6 +37,8 @@ flowchart TB
             Expiry["expirywatch\n(Evaluate + Alerts +\nCompliancePct)"]
             Consent["consent\n(NewReceipt + HashIP +\nSummarize)"]
             DataPort["dataport\n(Engine[T] + csvimport +\nFSM DryRun/Commit/Rollback)"]
+            AVScan["avscan\n(Scanner + ClamAVScanner\nzPING/zINSTREAM + Noop/Func)"]
+            LinkPrev["linkpreview\n(HTTPFetcher + urlguard SSRF +\nBounded O(n) OpenGraph Parser)"]
         end
     end
 
@@ -59,6 +61,8 @@ flowchart TB
 | **`expirywatch`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-expirywatch/SKILL.md`](../skills/go-app-kit-expirywatch/SKILL.md) |
 | **`consent`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-consent/SKILL.md`](../skills/go-app-kit-consent/SKILL.md) |
 | **`dataport`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-dataport/SKILL.md`](../skills/go-app-kit-dataport/SKILL.md) |
+| **`avscan`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-avscan/SKILL.md`](../skills/go-app-kit-avscan/SKILL.md) |
+| **`linkpreview`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-linkpreview/SKILL.md`](../skills/go-app-kit-linkpreview/SKILL.md) |
 | **`audit`** (+ `audit/pgstore`) | Forbidden (adapter imports parent only) | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
 | **`outbox`** (+ `outbox/pgstore`) | Forbidden (adapter imports parent only) | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-outbox/SKILL.md`](../skills/go-app-kit-outbox/SKILL.md) |
 
@@ -78,6 +82,8 @@ flowchart TB
 | **`expirywatch`** | Stateless (`Evaluate`) | Standard-library pure evaluator | Zero external dependencies; classifies `Item` expirations into `StatusVerified`, `StatusExpiring`, `StatusExpired`, and `StatusPending` with soonest-first `Alerts` and `CompliancePct`. |
 | **`consent`** | Stateless (`NewReceipt`, `Summarize`, `FoldLedger`, `IsPurposeAllowed`) | Standard-library consent ledger | Zero external dependencies; validates `Decision`, records salted SHA-256 `HashIP` digests, computes audience `ResponseRatePct`, and folds append-only purpose-scoped `LedgerEntry` transitions with fail-closed empty-policy handling and notice staleness checks. |
 | **`dataport`** | `JobStore`, `RowValidator[T]`, `CommitFunc[T]`, `RollbackFunc` | `Engine[T]`, `MemoryJobStore`, `NewLifecycleMachine` | Built atop `go-libs/csvimport` and `go-libs/fsm` (zero `pgx`/`gin`/`go-fintech-india`); enforces `dry_run -> committed -> rolled_back` FSM transitions, exception/empty-batch guards (`SkipInvalid`, `ErrHasRowExceptions`, `ErrNoValidRows`), per-job transition serialization, and deep-cloned `MemoryJobStore` records. |
+| **`avscan`** | `Scanner` (`Scan`, `Ping`), `DialFunc` | `ClamAVScanner`, `NoopScanner`, `FuncScanner` | Zero external dependencies; TCP `zPING`/`zINSTREAM` chunked framing (`MinChunkSize..MaxChunkSize`), fail-closed default (`WithFailOpen(false)`), strict `WithMaxBytes` & `MaxResponseBytes` caps, immediate `context.AfterFunc` socket cancellation, and malware/oversize verdicts that never fail open. |
+| **`linkpreview`** | `Fetcher` (`Fetch`) | `HTTPFetcher` (`NewFetcher`) | Built atop `go-libs/urlguard` + Go stdlib only; SSRF validation via `urlguard.Validate` + `SafeDialContext` + `SafeCheckRedirect` + single-label hostname blocking, redirect credential stripping, bounded `</head>` scanning (`MaxBodyBytes`), and extracted URL re-validation (`http`/`https` only). |
 
 ---
 

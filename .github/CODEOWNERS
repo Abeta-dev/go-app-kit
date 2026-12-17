@@ -85,7 +85,21 @@
 /dataport/              @umesh0492
 
 # ------------------------------------------------------------------------------
-# 11. @go-app-kit-platform-governance-agent (skills/go-app-kit/SKILL.md)
+# 11. @go-app-kit-avscan-agent (skills/go-app-kit-avscan/SKILL.md)
+#     Zero-dependency pluggable malware/antivirus scanner port (Scanner) with
+#     ClamAV TCP zPING/zINSTREAM adapter, fail-closed defaults, and context cancel.
+# ------------------------------------------------------------------------------
+/avscan/                @umesh0492
+
+# ------------------------------------------------------------------------------
+# 12. @go-app-kit-linkpreview-agent (skills/go-app-kit-linkpreview/SKILL.md)
+#     SSRF-hardened OpenGraph/HTML link metadata fetcher atop go-libs/urlguard
+#     with bounded </head> scanning and extracted URL sanitization.
+# ------------------------------------------------------------------------------
+/linkpreview/           @umesh0492
+
+# ------------------------------------------------------------------------------
+# 13. @go-app-kit-platform-governance-agent (skills/go-app-kit/SKILL.md)
 #    Cross-package composition (examples/invoice_service), CI/CD workflows,
 #    truth gates, companion skills, documentation, and dependency governance.
 # ------------------------------------------------------------------------------

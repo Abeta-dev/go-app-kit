@@ -6,9 +6,9 @@
 
 | Version Series | Security Updates        | Status                                    |
 | -------------- | ----------------------- | ----------------------------------------- |
-| 0.14.x         | :white_check_mark: Yes  | **Active / Current** (currently v0.14.0)  |
-| 0.13.x         | :white_check_mark: Yes  | Maintenance                               |
-| < 0.13.0       | :x: No                  | End-of-Life                               |
+| 0.15.x         | :white_check_mark: Yes  | **Active / Current** (currently v0.15.0)  |
+| 0.14.x         | :white_check_mark: Yes  | Maintenance                               |
+| < 0.14.0       | :x: No                  | End-of-Life                               |
 
 ---
 
@@ -77,13 +77,17 @@ As a focused engineering team, we commit to the following response timeline:
 - **Control-Character, Unicode Format & Non-Decimal Evasion Immunity**: The sanitizer strips all leading ASCII/Unicode control characters, Unicode whitespace, and all Unicode format (`unicode.Cf`) characters (including NBSP `\u00a0`, zero-width chars `\u200b`–`\u200d`/`\u2060`, soft hyphen `\u00ad`, BiDi marks, BOM `\ufeff`, and `\u3000`) before evaluating formula triggers. Non-decimal numeric literals accepted by `strconv.ParseFloat` (`+Inf`, `-Inf`, `+NaN`, `-NaN`, `+1_000`, `+0x1p2`) and numbers prefixed by control characters are escaped; only strict finite negative decimals (`^-?\d+(?:\.\d+)?$`) without leading control characters are preserved unescaped.
 - **HTTP Header & Filename Sanitization (`StreamHTTP`)**: `export.StreamHTTP` and `export.StreamHTTPCompressed` strip semicolons (`;`), single/double quotes (`'`, `"`), path-traversal separators (`/`, `\`, whitespace-padded `..`/`.`), ASCII/Unicode C1 control characters, and Unicode format/BiDi override characters (`unicode.Cf`) from `Content-Disposition` filenames and set `X-Content-Type-Options: nosniff`.
 
-### 6. Companion Indian Localized Fintech (`github.com/abeta-dev/go-fintech-india`)
+### 6. Malware Scanning & SSRF-Hardened Link Previews (`avscan`, `linkpreview`)
+- **Fail-Closed Antivirus Scanning (`avscan`)**: `NewClamAVScanner` defaults to **fail-closed (`WithFailOpen(false)`)**, enforces strict `WithMaxBytes` stream limits before transmitting excess chunks over `zINSTREAM`, bounds daemon replies to `MaxResponseBytes` (`4096`), and cancels in-flight sockets immediately via `context.AfterFunc`. Even with `WithFailOpen(true)` enabled, detected signatures (`ErrInfected`), oversized payloads (`ErrMaxSizeExceeded`), malformed replies (`ErrInvalidResponse`), and caller cancellations (`ctx.Err()`) never fail open.
+- **SSRF & XSS-Hardened Link Previews (`linkpreview`)**: `NewFetcher` enforces `go-libs/urlguard.Validate`, `urlguard.SafeDialContext` (DNS-rebinding defense with ambient HTTP proxies disabled), `urlguard.SafeCheckRedirect`, and single-label hostname rejection across initial requests and every redirect hop, strips `Authorization`, `Cookie`, and `Proxy-Authorization` headers on redirect, caps response reads at `WithMaxBodyBytes` (`256 KiB` default, stopping immediately at `</head>`), and re-validates resolved `CanonicalURL`, `ImageURL`, and `FaviconURL` fields (`http`/`https` only, stripping `javascript:`, `data:`, `file:`, and internal targets).
+
+### 7. Companion Indian Localized Fintech (`github.com/abeta-dev/go-fintech-india`)
 - **Algorithmic Integrity (Zero External Dependencies)**: Statutory Indian financial and identity algorithms in companion module `github.com/abeta-dev/go-fintech-india` run completely in-memory with zero third-party dependencies:
   - **Aadhaar**: Validated using the UIDAI-mandated Verhoeff Dihedral ($D_5$) permutation algorithm (`ValidateAadhaar`) and masked by default (`MaskAadhaar` -> `XXXX-XXXX-1234`).
   - **GSTIN**: Validated using the official 15-character Goods and Services Tax format and statutory Mod-36 check digit calculation (`ValidateGSTIN`, `CalculateGSTINCheckDigit`) across 38 state/UT alphanumeric codes.
   - **PAN**: Validated using strict alphanumeric pattern matching (`^[A-Z]{5}[0-9]{4}[A-Z]$`) and statutory 4th-character legal entity mapping (Company, Individual, LLP, HUF, Trust, Government Agency).
   - **Integer Paise Arithmetic**: `Money` stores monetary values as 64-bit integer paise (`int64`), preventing IEEE 754 floating-point rounding errors across GST split calculations, invoices, and ledgers.
 
-### 7. Secret Scanning & Supply-Chain Verification (`scripts/check_secrets.sh`)
+### 8. Secret Scanning & Supply-Chain Verification (`scripts/check_secrets.sh`)
 - **Automated Secret Gate**: `./scripts/check_secrets.sh` runs TruffleHog (`trufflehog git file://. --only-verified --fail`) alongside deterministic high-confidence credential regex scanning across all git-tracked files, enforced in `./scripts/check_version.sh` and CI (`test` and `docs-match-tree`).
 - **Vulnerability & SBOM Gate**: CI runs `govulncheck ./...` and generates a CycloneDX 1.5 SBOM (`bom.json`) on every code change.

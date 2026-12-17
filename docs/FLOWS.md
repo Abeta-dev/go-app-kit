@@ -1,8 +1,8 @@
-# End-to-End Execution Flows — `go-app-kit` (`v0.14.0`)
+# End-to-End Execution Flows — `go-app-kit` (`v0.15.0`)
 
 > **Step 3 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> **`docs/FLOWS.md`** -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document traces the runtime flows across all 10 packages (and `audit/pgstore` / `outbox/pgstore` adapters) in `github.com/abeta-dev/go-app-kit` (`v0.14.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
+This document traces the runtime flows across all 12 packages (and `audit/pgstore` / `outbox/pgstore` adapters) in `github.com/abeta-dev/go-app-kit` (`v0.15.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
 
 ---
 
@@ -141,3 +141,19 @@ flowchart LR
 1. **`DryRun(ctx, r, opts)`**: Validates `opts.Dataset` and streams the bounded CSV input through `go-libs/csvimport.Parse` (UTF-8 BOM stripping, column alias resolution, row/byte/column limits, 1-based line tracking). Runs `RowValidator[T]` per row, collects typed `ValidRecords` and per-row `RowException` diagnostics without mutating live tables, and persists a `StatusDryRun` `Job` into `JobStore`.
 2. **`Commit(ctx, jobID, records, commitFn, opts)`**: Acquires the per-job mutex to serialize concurrent transitions on `jobID`, loads the `Job`, validates `dry_run -> committed` (`ActionCommit`) via `NewLifecycleMachine` (`go-libs/fsm`), blocks on `ErrHasRowExceptions` when `job.ErrorCount > 0 && !opts.SkipInvalid`, enforces `len(records) > 0` (`ErrNoValidRows`), invokes `commitFn` to persist live rows and capture `CommittedIDs`, and saves `StatusCommitted` with UTC `CommittedAt`.
 3. **`Rollback(ctx, jobID, reason, rollbackFn)`**: Acquires the per-job mutex, validates `committed -> rolled_back` (`ActionRollback`) via `NewLifecycleMachine`, invokes `rollbackFn` with cloned `CommittedIDs` and trimmed `reason`, and saves terminal `StatusRolledBack` with UTC `RolledBackAt` (leaving the job in `StatusCommitted` if `rollbackFn` fails so operators can retry).
+
+---
+
+## 11. Streaming ClamAV Malware Scanning (`avscan`)
+
+1. **Dial & Cancel Binding (`openConn`)**: `ClamAVScanner` dials `clamd` with `WithDialTimeout`, applies the tighter of `WithIOTimeout` and `ctx.Deadline()` on the `net.Conn`, and registers `context.AfterFunc` to immediately set a past deadline and close the socket if `ctx` cancels mid-stream.
+2. **Bounded `zINSTREAM` Framing (`streamInstream`)**: Writes `zINSTREAM\x00`, streams chunks using a single `4 + chunkSize` buffer (4-byte big-endian `uint32` length header + payload), aborts immediately with `ErrMaxSizeExceeded` before sending any chunk that would exceed `WithMaxBytes`, and terminates with `0x00000000`.
+3. **Verdict & Fail-Closed Enforcement**: Reads at most `MaxResponseBytes` (`4096`) up to `\x00`/`EOF`, checks `ctx.Err()` before parsing, and maps `stream: OK` -> `Clean: true`, `stream: <sig> FOUND` -> `ErrInfected` (never failing open), `stream: <msg> ERROR` -> `ErrScannerUnavailable` (or clean only when `WithFailOpen(true)`), and malformed replies -> `ErrInvalidResponse`. `Ping` executes `zPING\x00` -> `PONG` and always reports live daemon health regardless of `WithFailOpen`.
+
+---
+
+## 12. SSRF-Hardened OpenGraph & Link Metadata Previewing (`linkpreview`)
+
+1. **Target & Redirect Validation**: `HTTPFetcher.Fetch` validates the initial URL via `urlguard.Validate` + `http`/`https` scheme enforcement + single-label hostname rejection (blocking internal service names like `redis:6379` when private IPs are not explicitly enabled). Every redirect hop is bounded by `WithMaxRedirects`, re-validated via `urlguard.SafeCheckRedirect`, and stripped of `Authorization`, `Cookie`, and `Proxy-Authorization` headers.
+2. **DNS-Rebinding-Safe Dial & Bounded Head Read**: The default `http.Transport` disables ambient proxies (`Proxy: nil`) and connects via `urlguard.SafeDialContext`. After confirming a `2xx` status and an allowed HTML/XHTML `Content-Type`, `readHeadBounded` streams at most `WithMaxBodyBytes` (`256 KiB` default) and halts immediately upon seeing `</head>`.
+3. **Pure-Stdlib Extraction & Extracted URL Re-Validation**: `extractHTMLMetadata` scans `<meta>`, `<title>`, and `<link>` tags in a single `O(n)` pass (skipping comments, `<script>`, and `<style>`), resolves OpenGraph -> Twitter Card -> HTML fallbacks with HTML entity unescaping and rune-safe truncation, and re-validates resolved `CanonicalURL`, `ImageURL`, and `FaviconURL` fields through `urlguard` (stripping `javascript:`, `data:`, `file:`, and internal SSRF targets cleanly).

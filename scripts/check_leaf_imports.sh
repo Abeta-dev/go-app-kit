@@ -6,19 +6,20 @@ set -euo pipefail
 #
 # Guarantees that:
 #   1. Gate 1 — Zero Cross-Package Sibling Coupling:
-#      None of the 10 core packages (audit, consent, dataport, expirywatch, export,
-#      notifications, outbox, pdf, scheduler, storage) import any sibling github.com/abeta-dev/go-app-kit/*
-#      package across production, internal test, or external test files (only
-#      examples/invoice_service composes multiple go-app-kit packages).
+#      None of the 12 core packages (audit, avscan, consent, dataport, expirywatch,
+#      export, linkpreview, notifications, outbox, pdf, scheduler, storage) import
+#      any sibling github.com/abeta-dev/go-app-kit/* package across production,
+#      internal test, or external test files (only examples/invoice_service composes
+#      multiple go-app-kit packages).
 #      Driver adapter subpackages (audit/pgstore, outbox/pgstore) may import only
 #      their own parent package and never any sibling core package.
 #   2. Gate 2 — Heavy Dependency & Domain Isolation per Package:
 #      Verified via both `go list -deps` and isolated temporary `go.mod`
 #      consumer sandboxes:
-#        - consent, dataport, expirywatch, export, pdf, notifications, storage, scheduler never pull
-#          github.com/jackc/pgx, github.com/gin-gonic/gin, or
-#          github.com/abeta-dev/go-fintech-india into a consumer's dependency
-#          graph or go.sum.
+#        - avscan, consent, dataport, expirywatch, export, linkpreview, pdf,
+#          notifications, storage, scheduler never pull github.com/jackc/pgx,
+#          github.com/gin-gonic/gin, or github.com/abeta-dev/go-fintech-india
+#          into a consumer's dependency graph or go.sum.
 #        - audit, audit/pgstore, outbox, outbox/pgstore never pull github.com/gin-gonic/gin or
 #          github.com/abeta-dev/go-fintech-india into a consumer's dependency
 #          graph or go.sum.
@@ -31,7 +32,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}"
 
 readonly MODULE="github.com/abeta-dev/go-app-kit"
-CORE_PACKAGES=("audit" "consent" "dataport" "expirywatch" "export" "notifications" "outbox" "pdf" "scheduler" "storage")
+CORE_PACKAGES=("audit" "avscan" "consent" "dataport" "expirywatch" "export" "linkpreview" "notifications" "outbox" "pdf" "scheduler" "storage")
 ADAPTER_PACKAGES=("audit/pgstore" "outbox/pgstore")
 ALL_CHECKED_PACKAGES=("${CORE_PACKAGES[@]}" "${ADAPTER_PACKAGES[@]}")
 
@@ -72,7 +73,7 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 
 for pkg in "${ALL_CHECKED_PACKAGES[@]}"; do
   case "${pkg}" in
-    consent|dataport|expirywatch|export|pdf|notifications|storage|scheduler)
+    avscan|consent|dataport|expirywatch|export|linkpreview|pdf|notifications|storage|scheduler)
       FORBIDDEN_PATTERN='github\.com/jackc/pgx|github\.com/gin-gonic/gin|github\.com/abeta-dev/go-fintech-india'
       FORBIDDEN_DESC='pgx, gin, go-fintech-india'
       ;;

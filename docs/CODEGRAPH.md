@@ -1,16 +1,16 @@
-# CodeGraph & Exported Symbol Index — `go-app-kit` (v0.14.0)
+# CodeGraph & Exported Symbol Index — `go-app-kit` (v0.15.0)
 
 > **Step 5 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> **`docs/CODEGRAPH.md`** -> targeted source reads only for verification).
 
-This deterministic AST index maps every production package, internal/external dependency edge, and exported symbol with exact `file:line` coordinates for `github.com/abeta-dev/go-app-kit` (`v0.14.0`, Go `1.26.0`). Use it to jump directly to verified targets instead of scanning entire source trees.
+This deterministic AST index maps every production package, internal/external dependency edge, and exported symbol with exact `file:line` coordinates for `github.com/abeta-dev/go-app-kit` (`v0.15.0`, Go `1.26.0`). Use it to jump directly to verified targets instead of scanning entire source trees.
 
 ## 1. Graph Summary
 
 | Metric | Measured Value |
 | :--- | :--- |
-| **Module** | `github.com/abeta-dev/go-app-kit` (`v0.14.0`) |
-| **Indexed Go Packages** | `13` (`10` Depth-0 internal leaf packages + `2` driver adapter subpackages + `examples/invoice_service`) |
-| **Exported AST Symbols** | `625` (types, interfaces, structs, functions, methods, consts, vars) |
+| **Module** | `github.com/abeta-dev/go-app-kit` (`v0.15.0`) |
+| **Indexed Go Packages** | `15` (`12` Depth-0 internal leaf packages + `2` driver adapter subpackages + `examples/invoice_service`) |
+| **Exported AST Symbols** | `683` (types, interfaces, structs, functions, methods, consts, vars) |
 | **Distinct External Packages Imported** | `10` |
 | **Local Semantic Graph (Optional)** | `graphify-out/GRAPH_REPORT.md` & `graphify-out/graph.json` (gitignored local cache) |
 
@@ -20,11 +20,13 @@ This deterministic AST index maps every production package, internal/external de
 | :--- | :---: | :---: | :--- | :--- | :---: |
 | `audit` | 0 | 2 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/workerpool`, `github.com/google/uuid`, `github.com/jackc/pgx/v5`, `github.com/jackc/pgx/v5/pgconn` | 58 |
 | `audit/pgstore` | 1 | 0 | `audit` | `github.com/google/uuid`, `github.com/jackc/pgx/v5`, `github.com/jackc/pgx/v5/pgconn` | 9 |
+| `avscan` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 33 |
 | `consent` | 0 | 0 | _none (pure leaf)_ | `github.com/google/uuid` | 26 |
 | `dataport` | 0 | 0 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/csvimport`, `github.com/abeta-dev/go-libs/fsm`, `github.com/google/uuid` | 39 |
 | `examples/invoice_service` | 1 | 0 | `audit`, `export`, `notifications`, `outbox`, `pdf` | `github.com/abeta-dev/go-fintech-india` | 6 |
 | `expirywatch` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 10 |
 | `export` | 0 | 1 | _none (pure leaf)_ | `github.com/andybalholm/brotli` | 26 |
+| `linkpreview` | 0 | 0 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/urlguard` | 25 |
 | `notifications` | 0 | 1 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/urlguard`, `github.com/abeta-dev/go-libs/workerpool`, `github.com/google/uuid` | 198 |
 | `outbox` | 0 | 2 | _none (pure leaf)_ | `github.com/google/uuid`, `github.com/jackc/pgx/v5`, `github.com/jackc/pgx/v5/pgconn` | 70 |
 | `outbox/pgstore` | 1 | 0 | `outbox` | `github.com/google/uuid`, `github.com/jackc/pgx/v5`, `github.com/jackc/pgx/v5/pgconn` | 14 |
@@ -55,6 +57,12 @@ Use these exact `file:line` coordinates in **Step 6** to verify signatures and e
 - **Types / Interfaces / Structs**: `DBOperator` (`audit/pgstore/pgstore.go:20`), `Option` (`audit/pgstore/pgstore.go:26`), `Store` (`audit/pgstore/pgstore.go:41`), `Config` (`audit/pgstore/pgstore.go:180`)
 - **Functions / Methods**: `WithTableName` (`audit/pgstore/pgstore.go:30`), `NewStore` (`audit/pgstore/pgstore.go:53`), `*Store.Append` (`audit/pgstore/pgstore.go:95`), `*Store.LastHash` (`audit/pgstore/pgstore.go:161`), `NewRecorder` (`audit/pgstore/pgstore.go:192`)
 
+### `avscan` (33 symbols)
+
+- **Types / Interfaces / Structs**: `Scanner` (`avscan/avscan.go:43`), `Result` (`avscan/avscan.go:53`), `DialFunc` (`avscan/avscan.go:62`), `Option` (`avscan/avscan.go:65`), `NoopScanner` (`avscan/avscan.go:139`), `FuncScanner` (`avscan/avscan.go:175`), `ClamAVScanner` (`avscan/clamav.go:23`)
+- **Functions / Methods**: `WithDialTimeout` (`avscan/avscan.go:87`), `WithIOTimeout` (`avscan/avscan.go:94`), `WithChunkSize` (`avscan/avscan.go:102`), `WithMaxBytes` (`avscan/avscan.go:113`), `WithDialer` (`avscan/avscan.go:121`), `WithFailOpen` (`avscan/avscan.go:131`), `NewNoopScanner` (`avscan/avscan.go:142`), `*NoopScanner.Ping` (`avscan/avscan.go:147`), `*NoopScanner.Scan` (`avscan/avscan.go:152`), `*FuncScanner.Scan` (`avscan/avscan.go:181`), `*FuncScanner.Ping` (`avscan/avscan.go:189`), `NewClamAVScanner` (`avscan/clamav.go:29`), `*ClamAVScanner.Ping` (`avscan/clamav.go:70`), `*ClamAVScanner.Scan` (`avscan/clamav.go:99`)
+- **Constants / Vars**: `DefaultDialTimeout` (`avscan/avscan.go:14`), `DefaultIOTimeout` (`avscan/avscan.go:16`), `DefaultChunkSize` (`avscan/avscan.go:18`), `MinChunkSize` (`avscan/avscan.go:20`), `MaxChunkSize` (`avscan/avscan.go:22`), `DefaultMaxBytes` (`avscan/avscan.go:24`), `MaxResponseBytes` (`avscan/avscan.go:26`), `ErrInfected` (`avscan/avscan.go:31`), `ErrScannerUnavailable` (`avscan/avscan.go:33`), `ErrMaxSizeExceeded` (`avscan/avscan.go:35`), `ErrInvalidResponse` (`avscan/avscan.go:37`), `ErrInvalidConfig` (`avscan/avscan.go:39`)
+
 ### `consent` (26 symbols)
 
 - **Types / Interfaces / Structs**: `Decision` (`consent/consent.go:20`), `Receipt` (`consent/consent.go:38`), `Option` (`consent/consent.go:51`), `Summary` (`consent/consent.go:154`), `LedgerDecision` (`consent/consent.go:198`), `LedgerEntry` (`consent/consent.go:208`), `PurposePolicy` (`consent/consent.go:218`), `EffectivePurpose` (`consent/consent.go:224`)
@@ -82,6 +90,12 @@ Use these exact `file:line` coordinates in **Step 6** to verify signatures and e
 
 - **Types / Interfaces / Structs**: `CSVOptions` (`export/csv.go:14`), `CSVOption` (`export/csv.go:23`), `Option` (`export/csv.go:26`), `CSVStreamer` (`export/csv.go:65`), `Column` (`export/export.go:6`), `Exporter` (`export/export.go:12`), `WriterFlusher` (`export/export.go:21`)
 - **Functions / Methods**: `DefaultCSVOptions` (`export/csv.go:29`), `WithDelimiter` (`export/csv.go:40`), `WithCRLF` (`export/csv.go:45`), `WithBOM` (`export/csv.go:50`), `WithFlushInterval` (`export/csv.go:55`), `WithFormulaSanitization` (`export/csv.go:60`), `NewCSVStreamer` (`export/csv.go:75`), `*CSVStreamer[T].WriteHeader` (`export/csv.go:96`), `SanitizeCSVCell` (`export/csv.go:151`), `SanitizeCSVRow` (`export/csv.go:180`), `RenderCSVBytes` (`export/csv.go:206`), `*CSVStreamer[T].WriteRow` (`export/csv.go:215`), `*CSVStreamer[T].WriteRows` (`export/csv.go:250`), `*CSVStreamer[T].RowCount` (`export/csv.go:260`), `*CSVStreamer[T].Flush` (`export/csv.go:265`), `*CSVStreamer[T].Close` (`export/csv.go:271`), `NegotiateEncoding` (`export/http.go:76`), `StreamHTTP` (`export/http.go:168`), `StreamHTTPCompressed` (`export/http.go:176`)
+
+### `linkpreview` (25 symbols)
+
+- **Types / Interfaces / Structs**: `Fetcher` (`linkpreview/linkpreview.go:49`), `Preview` (`linkpreview/linkpreview.go:54`), `Option` (`linkpreview/linkpreview.go:66`), `HTTPFetcher` (`linkpreview/linkpreview.go:160`)
+- **Functions / Methods**: `WithHTTPClient` (`linkpreview/linkpreview.go:94`), `WithURLGuardOptions` (`linkpreview/linkpreview.go:102`), `WithTimeout` (`linkpreview/linkpreview.go:109`), `WithMaxBodyBytes` (`linkpreview/linkpreview.go:116`), `WithMaxTitleLength` (`linkpreview/linkpreview.go:123`), `WithMaxDescriptionLength` (`linkpreview/linkpreview.go:130`), `WithUserAgent` (`linkpreview/linkpreview.go:137`), `WithAllowedContentTypes` (`linkpreview/linkpreview.go:145`), `WithMaxRedirects` (`linkpreview/linkpreview.go:152`), `NewFetcher` (`linkpreview/linkpreview.go:174`), `*HTTPFetcher.Fetch` (`linkpreview/linkpreview.go:281`)
+- **Constants / Vars**: `DefaultTimeout` (`linkpreview/linkpreview.go:22`), `DefaultMaxBodyBytes` (`linkpreview/linkpreview.go:24`), `DefaultMaxTitleLength` (`linkpreview/linkpreview.go:26`), `DefaultMaxDescriptionLength` (`linkpreview/linkpreview.go:28`), `DefaultMaxRedirects` (`linkpreview/linkpreview.go:30`), `DefaultUserAgent` (`linkpreview/linkpreview.go:32`), `ErrUnsafeURL` (`linkpreview/linkpreview.go:37`), `ErrUnsupportedContentType` (`linkpreview/linkpreview.go:39`), `ErrHTTPStatus` (`linkpreview/linkpreview.go:41`), `ErrInvalidConfig` (`linkpreview/linkpreview.go:43`)
 
 ### `notifications` (198 symbols)
 
