@@ -1,0 +1,26 @@
+name: Abeta AI-DLC Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aidlc-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene-and-skills:
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-hygiene-gate.yml@ba0f6e4da41d4c003a8190019fb9c0d4945f9084 # v0.3.0
+    with:
+      check_llms_parity: true
+      check_skills_and_ide_configs: true
+
+  wire-parity:
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-wire-parity.yml@ba0f6e4da41d4c003a8190019fb9c0d4945f9084 # v0.3.0
+    with:
+      repo_id: go-app-kit
