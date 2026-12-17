@@ -176,6 +176,24 @@
       ]
     },
     {
+      "id": "go-app-kit-dataport-agent",
+      "name": "Staged CSV Data Migration & Lifecycle FSM Module Agent",
+      "handle": "@go-app-kit-dataport-agent",
+      "skill": "skills/go-app-kit-dataport/SKILL.md",
+      "owner": "@umesh0492",
+      "paths": [
+        "dataport/"
+      ],
+      "packages": [
+        "./dataport"
+      ],
+      "rules": [
+        "100.0% statement coverage across dataport package (dataport.go, doc.go)",
+        "Lightweight leaf-import isolation (go-libs/csvimport and go-libs/fsm only; zero pgx, gin, go-fintech-india, or sibling imports verified by scripts/check_leaf_imports.sh)",
+        "FSM-enforced lifecycle transitions (dry_run -> committed -> rolled_back via NewLifecycleMachine), exception/empty-batch commit guards, defensive cloning in MemoryJobStore, and zero data races under go test -race"
+      ]
+    },
+    {
       "id": "go-app-kit-platform-governance-agent",
       "name": "Platform Architecture, Truth Gates & Governance Module Agent",
       "handle": "@go-app-kit-platform-governance-agent",
@@ -206,7 +224,7 @@
         "./examples/invoice_service"
       ],
       "rules": [
-        "100.0% statement coverage across examples/invoice_service and all 9 core packages (./scripts/check_coverage.sh)",
+        "100.0% statement coverage across examples/invoice_service and all 10 core packages (./scripts/check_coverage.sh)",
         "Bash 3.2 static compatibility across all scripts/*.sh (./scripts/test_bash_compat.sh)",
         "Version, symbol inventory, and dependency truth gates (go-libs v0.11.0, go-fintech-india v0.9.0, zero replace directives in go.mod)",
         "SHA-pinned GitHub Actions with least-privilege permissions, Node 24 runtime enforcement, and fork-safe GitHub Agents (.github/copilot-instructions.md, .github/instructions/, .github/agents/, copilot-setup-steps.yml, ai-pr-review.yml, issue-triage.yml)"

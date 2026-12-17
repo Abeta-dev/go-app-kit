@@ -9,9 +9,9 @@ This deterministic AST index maps every production package, internal/external de
 | Metric | Measured Value |
 | :--- | :--- |
 | **Module** | `github.com/abeta-dev/go-app-kit` (`v0.13.0`) |
-| **Indexed Go Packages** | `10` (`9` Depth-0 internal leaf packages) |
-| **Exported AST Symbols** | `481` (types, interfaces, structs, functions, methods, consts, vars) |
-| **Distinct External Packages Imported** | `8` |
+| **Indexed Go Packages** | `11` (`10` Depth-0 internal leaf packages) |
+| **Exported AST Symbols** | `520` (types, interfaces, structs, functions, methods, consts, vars) |
+| **Distinct External Packages Imported** | `10` |
 | **Local Semantic Graph (Optional)** | `graphify-out/GRAPH_REPORT.md` & `graphify-out/graph.json` (gitignored local cache) |
 
 ## 2. Package Dependency Graph (DAG)
@@ -20,6 +20,7 @@ This deterministic AST index maps every production package, internal/external de
 | :--- | :---: | :---: | :--- | :--- | :---: |
 | `audit` | 0 | 1 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/workerpool`, `github.com/google/uuid`, `github.com/jackc/pgx/v5/pgconn` | 33 |
 | `consent` | 0 | 0 | _none (pure leaf)_ | `github.com/google/uuid` | 26 |
+| `dataport` | 0 | 0 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/csvimport`, `github.com/abeta-dev/go-libs/fsm`, `github.com/google/uuid` | 39 |
 | `examples/invoice_service` | 1 | 0 | `audit`, `export`, `notifications`, `outbox`, `pdf` | `github.com/abeta-dev/go-fintech-india` | 6 |
 | `expirywatch` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 10 |
 | `export` | 0 | 1 | _none (pure leaf)_ | `github.com/andybalholm/brotli` | 26 |
@@ -52,6 +53,12 @@ Use these exact `file:line` coordinates in **Step 6** to verify signatures and e
 - **Types / Interfaces / Structs**: `Decision` (`consent/consent.go:20`), `Receipt` (`consent/consent.go:38`), `Option` (`consent/consent.go:51`), `Summary` (`consent/consent.go:154`), `LedgerDecision` (`consent/consent.go:198`), `LedgerEntry` (`consent/consent.go:208`), `PurposePolicy` (`consent/consent.go:218`), `EffectivePurpose` (`consent/consent.go:224`)
 - **Functions / Methods**: `WithID` (`consent/consent.go:54`), `WithRemarks` (`consent/consent.go:63`), `WithIPHash` (`consent/consent.go:70`), `WithRecordedAt` (`consent/consent.go:77`), `ValidateDecision` (`consent/consent.go:87`), `NewReceipt` (`consent/consent.go:102`), `HashIP` (`consent/consent.go:144`), `Summarize` (`consent/consent.go:165`), `FoldLedger` (`consent/consent.go:280`), `IsPurposeAllowed` (`consent/consent.go:348`)
 - **Constants / Vars**: `DecisionAcknowledged` (`consent/consent.go:24`), `DecisionConsented` (`consent/consent.go:25`), `DecisionDeclined` (`consent/consent.go:26`), `ErrInvalidDecision` (`consent/consent.go:31`), `ErrMissingField` (`consent/consent.go:33`), `LedgerGranted` (`consent/consent.go:202`), `LedgerWithdrawn` (`consent/consent.go:203`), `LedgerRefused` (`consent/consent.go:204`)
+
+### `dataport` (39 symbols)
+
+- **Types / Interfaces / Structs**: `Status` (`dataport/dataport.go:21`), `RowException` (`dataport/dataport.go:84`), `Job` (`dataport/dataport.go:92`), `DryRunOptions` (`dataport/dataport.go:110`), `DryRunResult` (`dataport/dataport.go:119`), `CommitOptions` (`dataport/dataport.go:126`), `RowValidator` (`dataport/dataport.go:135`), `CommitFunc` (`dataport/dataport.go:139`), `RollbackFunc` (`dataport/dataport.go:143`), `JobStore` (`dataport/dataport.go:146`), `MemoryJobStore` (`dataport/dataport.go:154`), `EngineOption` (`dataport/dataport.go:237`), `Engine` (`dataport/dataport.go:265`)
+- **Functions / Methods**: `NewLifecycleMachine` (`dataport/dataport.go:67`), `NewMemoryJobStore` (`dataport/dataport.go:160`), `*MemoryJobStore.Save` (`dataport/dataport.go:167`), `*MemoryJobStore.Get` (`dataport/dataport.go:191`), `*MemoryJobStore.List` (`dataport/dataport.go:211`), `WithClock` (`dataport/dataport.go:240`), `WithIDGenerator` (`dataport/dataport.go:249`), `NewEngine` (`dataport/dataport.go:277`), `*Engine[T].DryRun` (`dataport/dataport.go:305`), `*Engine[T].Commit` (`dataport/dataport.go:374`), `*Engine[T].Rollback` (`dataport/dataport.go:423`)
+- **Constants / Vars**: `StatusDryRun` (`dataport/dataport.go:25`), `StatusCommitted` (`dataport/dataport.go:26`), `StatusRolledBack` (`dataport/dataport.go:27`), `ActionCommit` (`dataport/dataport.go:32`), `ActionRollback` (`dataport/dataport.go:33`), `ErrJobNotFound` (`dataport/dataport.go:38`), `ErrInvalidTransition` (`dataport/dataport.go:40`), `ErrNoValidRows` (`dataport/dataport.go:42`), `ErrHasRowExceptions` (`dataport/dataport.go:44`), `ErrInvalidDataset` (`dataport/dataport.go:46`), `ErrInvalidJobID` (`dataport/dataport.go:48`), `ErrNilStore` (`dataport/dataport.go:50`), `ErrNilValidator` (`dataport/dataport.go:52`), `ErrNilCommitter` (`dataport/dataport.go:54`), `ErrNilRollbacker` (`dataport/dataport.go:56`)
 
 ### `examples/invoice_service` (6 symbols)
 

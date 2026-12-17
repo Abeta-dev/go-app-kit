@@ -2,7 +2,7 @@
 
 > **Step 3 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> **`docs/FLOWS.md`** -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document traces the runtime flows across all 9 packages in `github.com/abeta-dev/go-app-kit` (`v0.13.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
+This document traces the runtime flows across all 10 packages in `github.com/abeta-dev/go-app-kit` (`v0.13.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
 
 ---
 
@@ -133,3 +133,11 @@ flowchart LR
 2. Construct immutable receipt via `consent.NewReceipt(orgID, subjectID, actorID, resourceID, decision, opts...)` validating `DecisionAcknowledged`, `DecisionConsented`, or `DecisionDeclined`.
 3. Aggregate audience progress via `consent.Summarize(receipts, totalAudience)` returning counts and `ResponseRatePct`.
 4. Fold append-only purpose-scoped `LedgerEntry` transitions (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`) against `PurposePolicy` definitions via `consent.FoldLedger` and `consent.IsPurposeAllowed` (failing closed on empty policy codes) to compute `EffectivePurpose` authorization and `StaleNotice` status.
+
+---
+
+## 10. Staged CSV Migration & Reversible Lifecycle FSM (`dataport`)
+
+1. **`DryRun(ctx, r, opts)`**: Validates `opts.Dataset` and streams the bounded CSV input through `go-libs/csvimport.Parse` (UTF-8 BOM stripping, column alias resolution, row/byte/column limits, 1-based line tracking). Runs `RowValidator[T]` per row, collects typed `ValidRecords` and per-row `RowException` diagnostics without mutating live tables, and persists a `StatusDryRun` `Job` into `JobStore`.
+2. **`Commit(ctx, jobID, records, commitFn, opts)`**: Acquires the per-job mutex to serialize concurrent transitions on `jobID`, loads the `Job`, validates `dry_run -> committed` (`ActionCommit`) via `NewLifecycleMachine` (`go-libs/fsm`), blocks on `ErrHasRowExceptions` when `job.ErrorCount > 0 && !opts.SkipInvalid`, enforces `len(records) > 0` (`ErrNoValidRows`), invokes `commitFn` to persist live rows and capture `CommittedIDs`, and saves `StatusCommitted` with UTC `CommittedAt`.
+3. **`Rollback(ctx, jobID, reason, rollbackFn)`**: Acquires the per-job mutex, validates `committed -> rolled_back` (`ActionRollback`) via `NewLifecycleMachine`, invokes `rollbackFn` with cloned `CommittedIDs` and trimmed `reason`, and saves terminal `StatusRolledBack` with UTC `RolledBackAt` (leaving the job in `StatusCommitted` if `rollbackFn` fails so operators can retry).

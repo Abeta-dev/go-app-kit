@@ -1,6 +1,6 @@
 ---
 name: go-app-kit
-description: "Compose and maintain enterprise Go application workflows using github.com/abeta-dev/go-app-kit (outbox, pdf, notifications, audit, export, storage, scheduler, expirywatch, consent). Use when building transactional outboxes, GST PDF invoices, multi-channel notifications, compliance audit logs, streaming CSV exports, presigned object storage, lease-fenced job schedulers, expiry compliance evaluators, consent ledgers, or running go-app-kit truth gates."
+description: "Compose and maintain enterprise Go application workflows using github.com/abeta-dev/go-app-kit (outbox, pdf, notifications, audit, export, storage, scheduler, expirywatch, consent, dataport). Use when building transactional outboxes, GST PDF invoices, multi-channel notifications, compliance audit logs, streaming CSV exports, presigned object storage, lease-fenced job schedulers, expiry compliance evaluators, consent ledgers, staged CSV data migrations, or running go-app-kit truth gates."
 ---
 
 # `go-app-kit` — Enterprise Application Accelerator Skill
@@ -20,6 +20,7 @@ Use this umbrella skill when integrating `github.com/abeta-dev/go-app-kit` into 
 | Distributed & local OS `flock`/PID lease-fenced periodic job scheduler (`Scheduler`, `NewScheduler`, `LeaseStore`, `NewFileLeaseStore`, `NewMemoryLeaseStore`, `Register`, `RunOnce`, `Start`) with panic recovery | `go-app-kit-scheduler` | `skills/go-app-kit-scheduler/SKILL.md` |
 | Document, certificate, and license expiry evaluator (`Evaluate`, `Item`, `Report`, `Alert`, `Status`) with soonest-first alerts & compliance score | `go-app-kit-expirywatch` | `skills/go-app-kit-expirywatch/SKILL.md` |
 | Broadcast acknowledgement, DPDP/GDPR digital consent receipts (`NewReceipt`, `HashIP`, `Summarize`, `Decision`), and append-only ledger folding (`FoldLedger`, `IsPurposeAllowed`) | `go-app-kit-consent` | `skills/go-app-kit-consent/SKILL.md` |
+| Staged CSV data migration & reversible lifecycle FSM (`Engine[T]`, `NewEngine`, `DryRun`, `Commit`, `Rollback`, `NewLifecycleMachine`, `JobStore`, `MemoryJobStore`, `RowException`) | `go-app-kit-dataport` | `skills/go-app-kit-dataport/SKILL.md` |
 | Indian GSTIN, PAN, Aadhaar Verhoeff D5, IFSC, UPI, exact paise `Money` math | `go-fintech-india` | Companion module `github.com/abeta-dev/go-fintech-india` |
 
 ---
@@ -66,7 +67,7 @@ Before finishing any code or documentation change inside `go-app-kit`, run this 
 # 2c. Run strict N+2 minor-release deprecation window gate (see docs/VERSIONING.md)
 ./scripts/check_deprecation.sh
 
-# 3. Run statement coverage gate (verifies 100.0% coverage across all 9 packages + examples/invoice_service)
+# 3. Run statement coverage gate (verifies 100.0% coverage across all 10 packages + examples/invoice_service)
 ./scripts/check_coverage.sh
 
 # 4. Run version, symbol inventory, package count, secret scan, and coverage truth gate
@@ -85,4 +86,4 @@ make check-release-readiness TAG=vX.Y.Z
 ### Common Failure Modes & Fixes
 - **Secret scan failure (`./scripts/check_secrets.sh`)**: Runs `trufflehog git file://. --only-verified --fail` (when installed) and deterministic regex checks for AWS keys, GitHub tokens, Slack tokens, Brevo keys (`xkeysib-` + 32+ chars), PEM private keys, and embedded database/Redis URL credentials. Never commit real credentials; use obvious short placeholders in docs/tests.
 - **`CHANGELOG.md` symbol check fails**: `./scripts/verify_changelog_symbols.sh` verifies every backticked symbol under `### Added` against non-test `.go` files. Put CI/doc/dependency changes under `### Changed` or `### Fixed`, never under `### Added`.
-- **Coverage mismatch in `README.md`**: `./scripts/check_coverage.sh` enforces `100.0%` statement coverage across all 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) plus `examples/invoice_service` and compares every package row and the global total in `README.md` against `go test -coverprofile=coverage.out ./...`. If statement coverage changes by even `0.1%`, update the table in `README.md` to match the measured numbers.
+- **Coverage mismatch in `README.md`**: `./scripts/check_coverage.sh` enforces `100.0%` statement coverage across all 10 core packages (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) plus `examples/invoice_service` and compares every package row and the global total in `README.md` against `go test -coverprofile=coverage.out ./...`. If statement coverage changes by even `0.1%`, update the table in `README.md` to match the measured numbers.

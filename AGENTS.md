@@ -1,6 +1,6 @@
 # `go-app-kit` — Agent Instructions (`AGENTS.md`)
 
-`github.com/abeta-dev/go-app-kit` (`v0.13.0`, `Go 1.26.0`, **100.0% statement coverage**) is the production enterprise application and domain accelerator kit for Go (`1.26.0`+). It provides 9 core enterprise application infrastructure packages built atop `github.com/abeta-dev/go-libs` (`v0.11.0`, 53 packages) and paired with statutory companion `github.com/abeta-dev/go-fintech-india` (`v0.9.0`, 23 domain files).
+`github.com/abeta-dev/go-app-kit` (`v0.13.0`, `Go 1.26.0`, **100.0% statement coverage**) is the production enterprise application and domain accelerator kit for Go (`1.26.0`+). It provides 10 core enterprise application infrastructure packages built atop `github.com/abeta-dev/go-libs` (`v0.11.0`, 53 packages) and paired with statutory companion `github.com/abeta-dev/go-fintech-india` (`v0.9.0`, 23 domain files).
 
 ---
 
@@ -33,12 +33,13 @@ When working inside or consuming `go-app-kit`, load the subskill matching the ta
 | **`scheduler`** | `github.com/abeta-dev/go-app-kit/scheduler` | `skills/go-app-kit-scheduler/SKILL.md` | Distributed & local OS flock/PID lease-fenced periodic job runner (`Scheduler`, `NewScheduler`, `LeaseStore`, `NewFileLeaseStore`, `NewMemoryLeaseStore`, `Register`, `RunOnce`, `Start`). |
 | **`expirywatch`** | `github.com/abeta-dev/go-app-kit/expirywatch` | `skills/go-app-kit-expirywatch/SKILL.md` | Zero-dependency document, certificate, and license expiry evaluator (`Evaluate`, `Item`, `Report`, `Alert`, `Status`, `CompliancePct`). |
 | **`consent`** | `github.com/abeta-dev/go-app-kit/consent` | `skills/go-app-kit-consent/SKILL.md` | Privacy-preserving broadcast acknowledgement, digital consent receipts, and append-only purpose-scoped consent ledger folding (`NewReceipt`, `HashIP`, `Summarize`, `Decision`, `ValidateDecision`, `FoldLedger`, `IsPurposeAllowed`, `LedgerEntry`, `PurposePolicy`, `EffectivePurpose`). |
+| **`dataport`** | `github.com/abeta-dev/go-app-kit/dataport` | `skills/go-app-kit-dataport/SKILL.md` | Staged CSV data-migration and ingestion engine atop `go-libs/csvimport` and `go-libs/fsm` (`Engine[T]`, `NewEngine`, `DryRun`, `Commit`, `Rollback`, `NewLifecycleMachine`, `JobStore`, `NewMemoryJobStore`, `RowException`, `Job`, `Status`). |
 
 ---
 
 ## 2. Module Code-Owner Agents & Automated PR Review
 
-Every file and package in `go-app-kit` is governed by one of **10 Module Code-Owner Agents** defined in [`.github/CODEOWNERS`](.github/CODEOWNERS) and [`.github/module-agents.json`](.github/module-agents.json), paired with its companion skill in `skills/*/SKILL.md` and enforced automatically on every PR via [`.github/workflows/module-agent-review.yml`](.github/workflows/module-agent-review.yml) and [`./scripts/module_agent_review.sh`](scripts/module_agent_review.sh):
+Every file and package in `go-app-kit` is governed by one of **11 Module Code-Owner Agents** defined in [`.github/CODEOWNERS`](.github/CODEOWNERS) and [`.github/module-agents.json`](.github/module-agents.json), paired with its companion skill in `skills/*/SKILL.md` and enforced automatically on every PR via [`.github/workflows/module-agent-review.yml`](.github/workflows/module-agent-review.yml) and [`./scripts/module_agent_review.sh`](scripts/module_agent_review.sh):
 
 | Module Code-Owner Agent | Companion Skill | Owned Modules / Scope |
 | :--- | :--- | :--- |
@@ -51,6 +52,7 @@ Every file and package in `go-app-kit` is governed by one of **10 Module Code-Ow
 | **`@go-app-kit-scheduler-agent`** | [`skills/go-app-kit-scheduler/SKILL.md`](skills/go-app-kit-scheduler/SKILL.md) | `/scheduler/` |
 | **`@go-app-kit-expirywatch-agent`** | [`skills/go-app-kit-expirywatch/SKILL.md`](skills/go-app-kit-expirywatch/SKILL.md) | `/expirywatch/` |
 | **`@go-app-kit-consent-agent`** | [`skills/go-app-kit-consent/SKILL.md`](skills/go-app-kit-consent/SKILL.md) | `/consent/` |
+| **`@go-app-kit-dataport-agent`** | [`skills/go-app-kit-dataport/SKILL.md`](skills/go-app-kit-dataport/SKILL.md) | `/dataport/` |
 | **`@go-app-kit-platform-governance-agent`** | [`skills/go-app-kit/SKILL.md`](skills/go-app-kit/SKILL.md) | `/examples/`, `/.github/`, `/scripts/`, `/docs/`, `/skills/`, `/AGENTS.md`, `/README.md`, `/CHANGELOG.md`, `/llms.txt`, `/go.mod`, `/go.sum` |
 
 Run the Module Code-Owner Agent review locally against any branch or PR diff:
@@ -88,11 +90,11 @@ Run the Module Code-Owner Agent review locally against any branch or PR diff:
    ./scripts/test_verify_release.sh
    go test -race ./...
    ```
-   - **PR Docs, `llms.txt`, CodeGraph & Path-Agnostic Guardrails (`./scripts/check_docs_guardrails.sh`)**: Automatically invoked by `check_version.sh` on every PR to enforce byte-for-byte `llms.txt` ↔ `docs/llms.txt` parity, `vX.Y.Z` lock-step across all canonical docs/portal, live 9-core-package sync across `skills/go-app-kit-*/SKILL.md`, `.github/CODEOWNERS`, `.github/module-agents.json`, `scripts/check_leaf_imports.sh`, and `docs/CODEGRAPH.md`, and zero hardcoded local or home-directory paths across all tracked files.
+   - **PR Docs, `llms.txt`, CodeGraph & Path-Agnostic Guardrails (`./scripts/check_docs_guardrails.sh`)**: Automatically invoked by `check_version.sh` on every PR to enforce byte-for-byte `llms.txt` ↔ `docs/llms.txt` parity, `vX.Y.Z` lock-step across all canonical docs/portal, live 10-core-package sync across `skills/go-app-kit-*/SKILL.md`, `.github/CODEOWNERS`, `.github/module-agents.json`, `scripts/check_leaf_imports.sh`, and `docs/CODEGRAPH.md`, and zero hardcoded local or home-directory paths across all tracked files.
    - **Secret Scanning Gate (`./scripts/check_secrets.sh`)**: Runs TruffleHog (`trufflehog git --only-verified --fail`) plus deterministic credential/token pattern checks across all tracked files (also invoked automatically by `./scripts/check_version.sh` and CI).
-   - **Leaf-Import & Dependency Isolation Gate (`./scripts/check_leaf_imports.sh`)**: Verifies zero cross-package sibling imports across all 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies via `go list -deps` and isolated temporary `go.mod` sandboxes that `consent`, `expirywatch`, `export`, `pdf`, `notifications`, `storage`, and `scheduler` never pull `pgx`, `gin`, or `go-fintech-india` into a consumer's dependency graph or `go.sum`, and `audit` and `outbox` never pull `gin` or `go-fintech-india`.
+   - **Leaf-Import & Dependency Isolation Gate (`./scripts/check_leaf_imports.sh`)**: Verifies zero cross-package sibling imports across all 10 core packages (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies via `go list -deps` and isolated temporary `go.mod` sandboxes that `consent`, `dataport`, `expirywatch`, `export`, `pdf`, `notifications`, `storage`, and `scheduler` never pull `pgx`, `gin`, or `go-fintech-india` into a consumer's dependency graph or `go.sum`, and `audit` and `outbox` never pull `gin` or `go-fintech-india`.
    - **Strict Deprecation Window Gate (`./scripts/check_deprecation.sh` & [`docs/VERSIONING.md`](docs/VERSIONING.md))**: Enforces the strict `N + 2` Minor-Release Deprecation Window Contract (`// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.`) across all non-test `.go` files and verifies against the previous release tag in Git that no deprecated symbol is removed before `CHANGELOG.md` reaches `>= vA.B.C`.
-   - **Coverage Gate (`./scripts/check_coverage.sh`)**: Enforces global statement coverage floor $\ge 88.0\%$ and per-package floor $\ge 75.0\%$, verifying **100.0%** statement coverage across all 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and `examples/invoice_service`.
+   - **Coverage Gate (`./scripts/check_coverage.sh`)**: Enforces global statement coverage floor $\ge 88.0\%$ and per-package floor $\ge 75.0\%$, verifying **100.0%** statement coverage across all 10 core packages (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and `examples/invoice_service`.
    - Every documented coverage percentage in `README.md` must match the exact `go tool cover -func=coverage.out` output.
 - **Mandatory End-to-End PR Protocol (Every PR)**: For every PR, run full code/security/lint review (`golangci-lint`, `-race`, `100.0%` coverage), `/impeccable` (`impeccable detect --json docs/index.html` = `[]`), synchronize all relative `.md` docs, `SECURITY.md`, `llms.txt` ↔ `docs/llms.txt`, `docs/CODEGRAPH.md`, `docs/index.html`, and `skills/*/SKILL.md`, apply SemVer bump when shipping features/fixes/dependency updates, verify Release/Pages/proxy after merge, sync companion docs & GitHub About metadata, and rebuild local path-agnostic `graphify-out/` knowledge graphs.
 

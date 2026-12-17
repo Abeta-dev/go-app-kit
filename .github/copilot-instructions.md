@@ -1,6 +1,6 @@
 # `go-app-kit` — GitHub Copilot Repository Instructions
 
-`github.com/abeta-dev/go-app-kit` (`v0.13.0`, Go `1.26.0`, **100.0% statement coverage**) is a production enterprise Go application infrastructure kit with **9 independent core packages** (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) plus `examples/invoice_service`.
+`github.com/abeta-dev/go-app-kit` (`v0.13.0`, Go `1.26.0`, **100.0% statement coverage**) is a production enterprise Go application infrastructure kit with **10 independent core packages** (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) plus `examples/invoice_service`.
 
 ## 1. Mandatory 6-Step Grounding Order
 
@@ -17,10 +17,10 @@ Before generating, modifying, or reviewing code in this repository, follow this 
 
 - **Go `1.26.0` Baseline**: Target Go `1.26.0` exclusively. Never add `replace` directives to `go.mod` (use a caller-owned `go.work` for local companion work). Do not recreate the removed `india` façade; import `github.com/abeta-dev/go-fintech-india` directly.
 - **Clean Architecture & Leaf-Import Isolation (`./scripts/check_leaf_imports.sh`)**:
-  - Zero cross-sibling imports among the 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`). Multi-package composition belongs in `examples/invoice_service`.
-  - Lightweight tier (`consent`, `expirywatch`, `export`, `notifications`, `pdf`, `scheduler`, `storage`) must never transitively pull `pgx`, `gin`, or `go-fintech-india`.
+  - Zero cross-sibling imports among the 10 core packages (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`). Multi-package composition belongs in `examples/invoice_service`.
+  - Lightweight tier (`consent`, `dataport`, `expirywatch`, `export`, `notifications`, `pdf`, `scheduler`, `storage`) must never transitively pull `pgx`, `gin`, or `go-fintech-india`.
   - PostgreSQL-backed tier (`audit`, `outbox`) may pull `pgx/v5` but must never pull `gin` or `go-fintech-india`.
-- **100.0% Coverage & Race Safety**: Maintain **100.0% statement coverage** across all 9 core packages and `examples/invoice_service` (`./scripts/check_coverage.sh`) with zero data races under `go test -race ./...`.
+- **100.0% Coverage & Race Safety**: Maintain **100.0% statement coverage** across all 10 core packages and `examples/invoice_service` (`./scripts/check_coverage.sh`) with zero data races under `go test -race ./...`.
 - **Strict `N + 2` Deprecation Policy (`./scripts/check_deprecation.sh`)**: Any deprecated exported symbol in non-test `.go` files must carry `// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.` with at least two minor releases before removal.
 - **Static Analysis & Security**: Pass `gofmt`, `go vet ./...`, `golangci-lint run ./...` (`.golangci.yml`, v2.13.2), `govulncheck ./...`, and `./scripts/check_secrets.sh`.
 - **Docs Portal & `/impeccable`**: Keep `docs/index.html` free of UI anti-patterns (`impeccable detect --json docs/index.html` must return `[]`) and preserve `<main>` landmark, CSS custom tokens (`--`), and canonical URLs.

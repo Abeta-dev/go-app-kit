@@ -10,9 +10,9 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 
 `go-app-kit` sits in the **Application Infrastructure Layer** above `github.com/abeta-dev/go-libs` and alongside `github.com/abeta-dev/go-fintech-india`:
 
-- **9 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 9 core packages (`audit`, `consent`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
+- **10 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 10 core packages (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
 - **Strict Dependency Isolation**: Enforced on every PR by `./scripts/check_leaf_imports.sh` via `go list -deps` and isolated temporary consumer `go.mod` sandboxes.
-- **Ports & Adapters**: Every external boundary (`outbox.Store`, `outbox.Publisher`, `audit.Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`, `scheduler.LeaseStore`) is defined as a minimal Go interface with production and zero-dependency in-memory/local implementations.
+- **Ports & Adapters**: Every external boundary (`outbox.Store`, `outbox.Publisher`, `audit.Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`, `scheduler.LeaseStore`, `dataport.JobStore`) is defined as a minimal Go interface with production and zero-dependency in-memory/local implementations.
 - **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.11.0`, `github.com/abeta-dev/go-fintech-india v0.9.0`); local multi-module work uses a caller-owned `go.work`.
 - **Strict `N + 2` Deprecation Contract**: Legacy `pdf.WkhtmlRenderer` / `pdf.NewWkhtmlRenderer` are deprecated since `v0.8.0` and scheduled for removal in `>= v0.10.0` (verified by `./scripts/check_deprecation.sh` and [`docs/VERSIONING.md`](VERSIONING.md)).
 
@@ -22,7 +22,7 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 
 ```mermaid
 flowchart TB
-    subgraph "9 Independent Core Packages (Zero Cross-Sibling Imports)"
+    subgraph "10 Independent Core Packages (Zero Cross-Sibling Imports)"
         direction LR
         subgraph "Database-Backed Tier (pgx/v5 allowed; zero gin / zero go-fintech-india)"
             Outbox["outbox\n(PGStore + Relay +\nSKIP LOCKED DDL)"]
@@ -36,6 +36,7 @@ flowchart TB
             Sched["scheduler\n(Scheduler + FileLeaseStore\nflock/PID + MemoryLeaseStore)"]
             Expiry["expirywatch\n(Evaluate + Alerts +\nCompliancePct)"]
             Consent["consent\n(NewReceipt + HashIP +\nSummarize)"]
+            DataPort["dataport\n(Engine[T] + csvimport +\nFSM DryRun/Commit/Rollback)"]
         end
     end
 
@@ -57,6 +58,7 @@ flowchart TB
 | **`scheduler`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-scheduler/SKILL.md`](../skills/go-app-kit-scheduler/SKILL.md) |
 | **`expirywatch`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-expirywatch/SKILL.md`](../skills/go-app-kit-expirywatch/SKILL.md) |
 | **`consent`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-consent/SKILL.md`](../skills/go-app-kit-consent/SKILL.md) |
+| **`dataport`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-dataport/SKILL.md`](../skills/go-app-kit-dataport/SKILL.md) |
 | **`audit`** | Forbidden | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
 | **`outbox`** | Forbidden | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-outbox/SKILL.md`](../skills/go-app-kit-outbox/SKILL.md) |
 
@@ -75,6 +77,7 @@ flowchart TB
 | **`scheduler`** | `LeaseStore` | `FileLeaseStore`, `MemoryLeaseStore` | Cross-process OS `flock` + `0600` PID-file lease fencing (`FileLeaseStore`), panic recovery barrier in `RunOnce`, graceful drain in `Start`. |
 | **`expirywatch`** | Stateless (`Evaluate`) | Standard-library pure evaluator | Zero external dependencies; classifies `Item` expirations into `StatusVerified`, `StatusExpiring`, `StatusExpired`, and `StatusPending` with soonest-first `Alerts` and `CompliancePct`. |
 | **`consent`** | Stateless (`NewReceipt`, `Summarize`, `FoldLedger`, `IsPurposeAllowed`) | Standard-library consent ledger | Zero external dependencies; validates `Decision`, records salted SHA-256 `HashIP` digests, computes audience `ResponseRatePct`, and folds append-only purpose-scoped `LedgerEntry` transitions with fail-closed empty-policy handling and notice staleness checks. |
+| **`dataport`** | `JobStore`, `RowValidator[T]`, `CommitFunc[T]`, `RollbackFunc` | `Engine[T]`, `MemoryJobStore`, `NewLifecycleMachine` | Built atop `go-libs/csvimport` and `go-libs/fsm` (zero `pgx`/`gin`/`go-fintech-india`); enforces `dry_run -> committed -> rolled_back` FSM transitions, exception/empty-batch guards (`SkipInvalid`, `ErrHasRowExceptions`, `ErrNoValidRows`), per-job transition serialization, and deep-cloned `MemoryJobStore` records. |
 
 ---
 

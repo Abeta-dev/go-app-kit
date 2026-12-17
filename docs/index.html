@@ -1198,7 +1198,7 @@
       </div>
       <h1>Enterprise Domain Acceleration with Uncompromising Engineering Rigor</h1>
       <p class="hero-sub">
-        High-velocity business capabilities: transactional outbox with SKIP LOCKED, multi-channel notifications, PDF tax invoices, partitioned audit trails, streaming CSV export, zero-leak object storage with presigned URLs, lease-fenced periodic job scheduling, and companion statutory integration (<a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline;">go-fintech-india</a>).
+        High-velocity business capabilities: transactional outbox with SKIP LOCKED, multi-channel notifications, PDF tax invoices, partitioned audit trails, streaming CSV export, staged CSV migration FSM, zero-leak object storage with presigned URLs, lease-fenced periodic job scheduling, and companion statutory integration (<a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline;">go-fintech-india</a>).
       </p>
 
       <!-- Terminal Install Block -->
@@ -1234,7 +1234,7 @@
           <div class="stat-lbl">Vulnerabilities (govulncheck)</div>
         </div>
         <div class="stat-card">
-          <div class="stat-val">9</div>
+          <div class="stat-val">10</div>
           <div class="stat-lbl">Core Enterprise Modules</div>
         </div>
         <div class="stat-card">
@@ -1347,6 +1347,13 @@
             </div>
             <div class="module-summary">Broadcast acknowledgement and DPDP/GDPR digital consent receipts with salted SHA-256 IP digests and summaries.</div>
           </div>
+          <div class="module-item">
+            <div class="module-item-top">
+              <span class="module-name">dataport</span>
+              <span class="module-cov">100.0%</span>
+            </div>
+            <div class="module-summary">Staged CSV data migration atop go-libs/csvimport and go-libs/fsm with dry-run validation, exception reporting, and reversible commit/rollback lifecycles.</div>
+          </div>
         </div>
       </div>
 
@@ -1405,21 +1412,21 @@
     </div>
   </section>
 
-  <!-- 9 Interactive Feature Cards + Companion Spotlight -->
+  <!-- 10 Interactive Feature Cards + Companion Spotlight -->
   <section id="features" class="container" style="padding: 40px 0;">
     <div class="section-head">
       <h2>Core Business Accelerators</h2>
-      <p>Seven hardened enterprise packages architected for zero data races, high concurrency, and direct statutory companion composition.</p>
+      <p>Ten hardened enterprise packages architected for zero data races, high concurrency, and direct statutory companion composition.</p>
     </div>
 
     <!-- Filter & Search Bar -->
     <div class="filter-bar">
-      <input type="text" id="featSearch" class="search-input" aria-label="Search capabilities, algorithms, and exported types" placeholder="🔍 Search capabilities, algorithms, exported types (e.g. GSTIN, SKIP LOCKED, Money, BOM, PresignGet, LeaseStore)...">
+      <input type="text" id="featSearch" class="search-input" aria-label="Search capabilities, algorithms, and exported types" placeholder="🔍 Search capabilities, algorithms, exported types (e.g. GSTIN, SKIP LOCKED, Money, BOM, PresignGet, LeaseStore, DryRun)...">
       <div class="category-pills">
-        <button class="pill-btn active" onclick="filterFeat('all', this)">All (9 Modules + Companion)</button>
+        <button class="pill-btn active" onclick="filterFeat('all', this)">All (10 Modules + Companion)</button>
         <button class="pill-btn" onclick="filterFeat('persistence', this)">Persistence & Outbox (outbox, audit, storage)</button>
         <button class="pill-btn" onclick="filterFeat('messaging', this)">Messaging & Documents (notifications, pdf)</button>
-        <button class="pill-btn" onclick="filterFeat('export', this)">Streaming & Scheduling (export, scheduler)</button>
+        <button class="pill-btn" onclick="filterFeat('export', this)">Streaming, Migration &amp; Scheduling (export, dataport, scheduler)</button>
         <button class="pill-btn" onclick="filterFeat('fintech', this)">Statutory Companion (go-fintech-india)</button>
       </div>
     </div>
@@ -1702,6 +1709,36 @@
         <div class="feat-action">
           <span style="font-size: 0.8rem; color: var(--text-muted);">DPDP/GDPR Consent Ledger</span>
           <button class="feat-btn" onclick="selectCodeTab(0)">View Code ➔</button>
+        </div>
+      </div>
+
+      <!-- 10. dataport -->
+      <div class="feat-card" data-cat="export" data-keywords="dataport csv migration import dryrun commit rollback fsm lifecycle jobstore">
+        <div>
+          <div class="feat-header">
+            <div class="feat-title-group">
+              <div class="feat-icon">🔄</div>
+              <div>
+                <div class="feat-name">dataport</div>
+              </div>
+            </div>
+            <span class="feat-badge">100.0% Coverage</span>
+          </div>
+          <div class="feat-import">
+            <span>import "github.com/abeta-dev/go-app-kit/dataport"</span>
+          </div>
+          <p class="feat-desc">
+            Lightweight generic CSV data-migration and staged ingestion engine built atop <code>go-libs/csvimport</code> and <code>go-libs/fsm</code>.
+          </p>
+          <ul class="feat-highlights">
+            <li><strong>Two-Phase Dry-Run Validation:</strong> Parses bounded CSV streams with BOM stripping and column aliases, reporting 1-based <code>RowException</code> items without mutating live tables.</li>
+            <li><strong>FSM-Enforced Lifecycle:</strong> <code>NewLifecycleMachine</code> strictly permits <code>dry_run -&gt; committed -&gt; rolled_back</code> and rejects illegal or terminal transitions (<code>ErrInvalidTransition</code>).</li>
+            <li><strong>Reversible Commits &amp; Isolation:</strong> Enforces <code>SkipInvalid</code> exception guards, serializes concurrent per-job transitions, and tracks <code>CommittedIDs</code> for compensating rollbacks.</li>
+          </ul>
+        </div>
+        <div class="feat-action">
+          <span style="font-size: 0.8rem; color: var(--text-muted);">CSV Migration FSM</span>
+          <button class="feat-btn" onclick="selectCodeTab(5)">View Code ➔</button>
         </div>
       </div>
 
@@ -2310,6 +2347,12 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
           <tr>
+            <td><strong><code>dataport</code></strong></td>
+            <td>Staged CSV data migration with dry-run validation, FSM-enforced lifecycle transitions &amp; reversible rollbacks</td>
+            <td><code>go-libs/csvimport</code>, <code>go-libs/fsm</code></td>
+            <td><span class="badge-pill badge-green">100.0%</span></td>
+          </tr>
+          <tr>
             <td><strong><code>examples/invoice_service</code></strong></td>
             <td>Reference microservice with end-to-end integration test & exact paise math</td>
             <td>Internal integration</td>
@@ -2361,6 +2404,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
             <li><a href="#features">scheduler (Lease-Fenced)</a></li>
             <li><a href="#features">expirywatch (Expiry Alerts)</a></li>
             <li><a href="#features">consent (Consent Ledger)</a></li>
+            <li><a href="#features">dataport (CSV Migration FSM)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (Companion) ↗</a></li>
           </ul>
         </div>
@@ -2370,7 +2414,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <ul>
             <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (53 Packages · v0.11.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (23 Domain Files · v0.9.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (9 Packages · v0.13.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (10 Packages · v0.13.0)</a></li>
             <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.6.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>
