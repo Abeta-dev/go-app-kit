@@ -97,3 +97,8 @@ Run the Module Code-Owner Agent review locally against any branch or PR diff:
    - **Coverage Gate (`./scripts/check_coverage.sh`)**: Enforces global statement coverage floor $\ge 88.0\%$ and per-package floor $\ge 75.0\%$, verifying **100.0%** statement coverage across all 10 core packages (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and `examples/invoice_service`.
    - Every documented coverage percentage in `README.md` must match the exact `go tool cover -func=coverage.out` output.
 - **Mandatory End-to-End PR Protocol (Every PR)**: For every PR, run full code/security/lint review (`golangci-lint`, `-race`, `100.0%` coverage), `/impeccable` (`impeccable detect --json docs/index.html` = `[]`), synchronize all relative `.md` docs, `SECURITY.md`, `llms.txt` ↔ `docs/llms.txt`, `docs/CODEGRAPH.md`, `docs/index.html`, and `skills/*/SKILL.md`, apply SemVer bump when shipping features/fixes/dependency updates, verify Release/Pages/proxy after merge, sync companion docs & GitHub About metadata, and rebuild local path-agnostic `graphify-out/` knowledge graphs.
+
+### Ruthless PR Review & Go 1.26 Addon Skills
+
+- **Core Ruthless PR Review Harness**: [`skills/abeta-ruthless-pr-review/SKILL.md`](skills/abeta-ruthless-pr-review/SKILL.md) — zero-leniency self-PR & external-PR audit across Architecture/Flow, SOLID, DRY, Cohesion, Footprint, Performance, Security, and Truth Gates.
+- **Go 1.26 Stack Addon**: [`skills/abeta-review-addon-go/SKILL.md`](skills/abeta-review-addon-go/SKILL.md) — zero-alloc hot paths, context-cancelable locks, Depth-0 leaf isolation, `omitzero`, `100.0%` coverage, and strict `.golangci.yml` enforcement.
