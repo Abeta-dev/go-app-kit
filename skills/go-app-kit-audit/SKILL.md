@@ -1,6 +1,6 @@
 ---
 name: go-app-kit-audit
-description: "Record and cryptographically verify tamper-evident compliance audit trails and field-level JSON state diffs using github.com/abeta-dev/go-app-kit/audit and PostgreSQL range partitioning. Use when tracking entity mutations, computing before/after state diffs, verifying SHA-256 audit hash chains, or applying append-only PostgreSQL audit DDL."
+description: "Record and cryptographically verify tamper-evident compliance audit trails and field-level JSON state diffs using github.com/abeta-dev/go-app-kit/audit (driver-agnostic Store, MemoryStore, SHA-256 v2 ComputeHashV2/VerifyChainV2) and github.com/abeta-dev/go-app-kit/audit/pgstore (PostgreSQL range partitioning). Use when tracking entity mutations, computing before/after state diffs, verifying SHA-256 v2/v1 audit hash chains, or applying append-only PostgreSQL audit DDL."
 ---
 
 # `go-app-kit/audit` — Partitioned Compliance Audit Trail Subskill
@@ -23,6 +23,7 @@ Attach actor identity, client IP, and reason metadata to `context.Context` in HT
 import (
 	"context"
 	"github.com/abeta-dev/go-app-kit/audit"
+	auditpg "github.com/abeta-dev/go-app-kit/audit/pgstore"
 )
 
 // 1. Enrich context in auth/request middleware
@@ -33,8 +34,9 @@ ctx = audit.ContextWithActor(ctx, audit.Actor{
 })
 ctx = audit.WithComment(ctx, "Approved credit note adjustment")
 
-// 2. Initialize PostgreSQL recorder with background workerpool
-recorder, err := audit.NewPGRecorder(audit.Config{
+// 2. Initialize PostgreSQL recorder (or use audit.NewRecorder(audit.NewMemoryStore()) for tests/custom stores)
+// Note: audit.NewPGRecorder is deprecated since v0.14.0 (remove in >= v0.16.0); use audit/pgstore.NewRecorder.
+recorder, err := auditpg.NewRecorder(auditpg.Config{
 	DB:        pgPool,
 	Workers:   4,
 	QueueSize: 128,
@@ -62,15 +64,15 @@ if err := recorder.RecordAsync(evt); err != nil {
 
 ---
 
-## 3. Standalone Field-Level Diffing (`ComputeDiff`), Hash Chaining (`ComputeHash`) & Tamper Verification (`VerifyChain`)
+## 3. Standalone Field-Level Diffing (`ComputeDiff`), V2/V1 Hash Chaining & Tamper Verification
 
 - Call `audit.ComputeDiff(oldState, newState)` directly to inspect property changes (`map[string]audit.FieldDiff{Old, New}`) for custom validation or change-log UI views.
-- `NewPGRecorder` automatically computes a tamper-evident SHA-256 hash chain across sequential events (`Event.PrevHash`, `Event.Hash`, and `audit.ComputeHash(prevHash, evt)`), persisting `prev_hash` and `hash` inside the `metadata` JSONB column.
-- Call `audit.VerifyChain(events, initialPrevHash)` to verify chronological audit trails or paginated slices (pass `""` for genesis, or the previous page's tail hash for continuation). It resolves hashes via `audit.ResolveEventHashes(event)` (preferring `Event.PrevHash`/`Event.Hash` and falling back to `Event.Metadata["prev_hash"]`/`Event.Metadata["hash"]`) and performs constant-time checks, returning a `ChainVerification` with `ErrEmptyHash`, `ErrPrevHashMismatch`, or `ErrHashMismatch` on tampering:
+- `audit.NewRecorder` (and `audit/pgstore.NewRecorder`) defaults to `audit.HashVersionV2`, which uses domain-separated length-prefixed framing (`ComputeHashV2`) over `PrevHash`, `ID`, `TenantID`, `Action`, `EntityType`, `EntityID`, full `Actor`, `Comment`, `CreatedAt`, and canonical JSON of `BeforeState`, `AfterState`, `Diff`, and filtered `Metadata` — eliminating delimiter-collision attacks and covering state/actor mutations. Cold-start tail hashes are loaded from the store and only advanced after persistence succeeds.
+- Call `audit.VerifyChainV2(events, initialPrevHash)` for v2 chains (or `audit.VerifyChain(events, initialPrevHash)` for legacy v1 chains). Both resolve hashes via `audit.ResolveEventHashes(event)` and perform constant-time checks, returning a `ChainVerification` with `ErrEmptyHash`, `ErrPrevHashMismatch`, or `ErrHashMismatch` on tampering:
 
 ```go
 // Rehydrated rows from audit_logs (ordered chronologically)
-res := audit.VerifyChain(events, "")
+res := audit.VerifyChainV2(events, "")
 if !res.Valid {
 	// Inspect res.FailedIndex, res.FailedEventID, res.ExpectedHash, res.ActualHash, and res.Err
 	return fmt.Errorf("audit chain failed at index %d (%s): %w", res.FailedIndex, res.FailedEventID, res.Err)

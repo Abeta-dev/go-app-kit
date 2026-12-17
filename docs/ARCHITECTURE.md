@@ -1,8 +1,8 @@
-# System Architecture & Design Blueprint — `go-app-kit` (`v0.13.0`)
+# System Architecture & Design Blueprint — `go-app-kit` (`v0.14.0`)
 
 > **Step 2 of the Mandatory Grounding Order** (`AGENTS.md` -> **`docs/ARCHITECTURE.md`** -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.13.0`, Go `1.26.0`, `100.0%` statement coverage).
+This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.14.0`, Go `1.26.0`, `100.0%` statement coverage).
 
 ---
 
@@ -12,9 +12,9 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 
 - **10 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 10 core packages (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
 - **Strict Dependency Isolation**: Enforced on every PR by `./scripts/check_leaf_imports.sh` via `go list -deps` and isolated temporary consumer `go.mod` sandboxes.
-- **Ports & Adapters**: Every external boundary (`outbox.Store`, `outbox.Publisher`, `audit.Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`, `scheduler.LeaseStore`, `dataport.JobStore`) is defined as a minimal Go interface with production and zero-dependency in-memory/local implementations.
-- **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.11.0`, `github.com/abeta-dev/go-fintech-india v0.9.0`); local multi-module work uses a caller-owned `go.work`.
-- **Strict `N + 2` Deprecation Contract**: Legacy `pdf.WkhtmlRenderer` / `pdf.NewWkhtmlRenderer` are deprecated since `v0.8.0` and scheduled for removal in `>= v0.10.0` (verified by `./scripts/check_deprecation.sh` and [`docs/VERSIONING.md`](VERSIONING.md)).
+- **Ports & Adapters**: Every external boundary (`outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `outbox.Publisher`, `audit.Store`/`Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`/`Copier`, `scheduler.LeaseStore`/`LeaseRenewer`, `dataport.JobStore`) is defined as a minimal Go interface with production (`audit/pgstore`, `outbox/pgstore`) and zero-dependency in-memory/local implementations.
+- **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.12.0`, `github.com/abeta-dev/go-fintech-india v0.10.0`); local multi-module work uses a caller-owned `go.work`.
+- **Strict `N + 2` Deprecation Contract**: Legacy `pdf.WkhtmlRenderer` / `pdf.NewWkhtmlRenderer` (deprecated since `v0.8.0`, remove in `>= v0.10.0`), `audit.NewPGRecorder` (deprecated since `v0.14.0`, remove in `>= v0.16.0`), and `outbox.NewPGStore` (deprecated since `v0.14.0`, remove in `>= v0.16.0`) are enforced by `./scripts/check_deprecation.sh` and [`docs/VERSIONING.md`](VERSIONING.md).
 
 ---
 
@@ -59,8 +59,8 @@ flowchart TB
 | **`expirywatch`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-expirywatch/SKILL.md`](../skills/go-app-kit-expirywatch/SKILL.md) |
 | **`consent`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-consent/SKILL.md`](../skills/go-app-kit-consent/SKILL.md) |
 | **`dataport`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-dataport/SKILL.md`](../skills/go-app-kit-dataport/SKILL.md) |
-| **`audit`** | Forbidden | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
-| **`outbox`** | Forbidden | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-outbox/SKILL.md`](../skills/go-app-kit-outbox/SKILL.md) |
+| **`audit`** (+ `audit/pgstore`) | Forbidden (adapter imports parent only) | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
+| **`outbox`** (+ `outbox/pgstore`) | Forbidden (adapter imports parent only) | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-outbox/SKILL.md`](../skills/go-app-kit-outbox/SKILL.md) |
 
 ---
 
@@ -68,13 +68,13 @@ flowchart TB
 
 | Package | Primary Port Interface | Built-In Adapters | Security / Reliability Invariant |
 | :--- | :--- | :--- | :--- |
-| **`outbox`** | `Store`, `Publisher`, `DBOperator` | `PGStore`, `Relay`, `PublisherFunc` | `SELECT ... FOR UPDATE SKIP LOCKED` + UUID `lease_token` fencing against stale workers. |
-| **`audit`** | `Recorder`, `DBOperator` | `PGRecorder` | Tamper-evident SHA-256 hash chain (`ComputeHash`, `PrevHash`, `Hash`), constant-time chain verification (`VerifyChain`, `ResolveEventHashes`, `ChainVerification`, `ErrEmptyHash`, `ErrPrevHashMismatch`, `ErrHashMismatch`), JSON diffing (`ComputeDiff`), append-only trigger DDL. |
+| **`outbox`** (+ `outbox/pgstore`) | `RelayStore`, `Enqueuer`, `Rescheduler`, `Store`, `Publisher` | `outbox/pgstore.Store`, `MemoryStore`, legacy `PGStore`, `Relay`, `PublisherFunc` | `SELECT ... FOR UPDATE SKIP LOCKED` + UUID `lease_token` fencing, `DeferUntil`/`Reschedule` without retry increment, `DedupeKey` pending coalescing. |
+| **`audit`** (+ `audit/pgstore`) | `Store`, `Recorder`, `DBOperator` | `audit/pgstore.Store`/`NewRecorder`, `MemoryStore`, `NewRecorder`, legacy `PGRecorder` | Tamper-evident length-prefixed SHA-256 v2 (`ComputeHashV2`/`VerifyChainV2`) + legacy v1 (`ComputeHash`/`VerifyChain`), cold tail-hash loading, serialized commit-after-persist tail safety, JSON diffing (`ComputeDiff`), append-only trigger DDL. |
 | **`pdf`** | `Renderer` | `ChromiumRenderer`, `PureGoRenderer`, legacy `WkhtmlRenderer` | Ephemeral loopback HTTP server for Chromium (SSRF isolation, no `file://` access), pure-Go HTML/`RenderLines` with linear `O(N)` tag-boundary stripping, currency transliteration, `"Page N of M"` footers, and input/page DoS bounds (`ErrPureGoLimitExceeded`), bounded concurrency semaphore, `html/template` auto-escaping. |
 | **`notifications`** | `Sender`, `PushDeviceStore`, `FCMTokenProvider` | `SMTPSender`, `BrevoSender`, `ResendSender`, `WebPushSender`, `FCMSender`, `APNSSender`, `PushDispatcher`, `MemoryPushDeviceStore`, `WhatsAppSender`, `SMSSender`, `SlackSender`, `WebhookSender` | Bounded workerpool `SendAsync` (deep-cloned messages), priority fallback `SendWithFallback`, pure-stdlib RFC 8291/8292 Web Push (`aes128gcm` + ES256 VAPID), FCM HTTP v1, and direct APNs HTTP/2 (`.p8` ES256 JWT with 45m rotation) with `go-libs/urlguard` SSRF endpoint allowlisting, `ValidateClickPath` open-redirect defense, 4 KiB bounded payloads, automatic dead-token revocation (`ErrDeviceUnregistered`), recipient-timezone `QuietHours` deferral, Brevo `html.EscapeString` XSS defense, strict HTTP/HTTPS URL validation, non-redirecting default HTTP clients, secret-redacted bounded error snippets with 1 MiB drain caps, E.164 phone & strict WhatsApp template validation, constant-time HMAC-SHA256 `WebhookVerifier` with replay-window enforcement. |
 | **`export`** | `Exporter[T]`, `Column[T]` | `CSVStreamer[T]`, `RenderCSVBytes[T]`, `StreamHTTP[T]`, `StreamHTTPCompressed[T]` | Constant-memory streaming, Excel UTF-8 BOM, hardened CWE-1236 formula-injection escaping (`=,+,-,@,\t,\r,\n,|,%` across ASCII/Unicode controls, Unicode spaces, all `unicode.Cf` format/BiDi/zero-width/BOM chars, strict decimal validation), BiDi/C1-safe `Content-Disposition` filenames, `SanitizeCSVRow`, RFC 9110 `Accept-Encoding` negotiation. |
-| **`storage`** | `Store` | `LocalStore`, `MemoryStore`, `ScopedStore` | Strict `ValidateKey` traversal blocking, dual-scope `public/` vs. `private/` isolation (`ErrScopeViolation`), checksum-verified staged `Promote`, atomic sibling temp + `0600` + `fsync` + `os.Rename` writes, constant-time HMAC-SHA256 `PresignGet` / `PresignPut` / `PresignGetWithOptions` / `VerifyPresignedURL`. |
-| **`scheduler`** | `LeaseStore` | `FileLeaseStore`, `MemoryLeaseStore` | Cross-process OS `flock` + `0600` PID-file lease fencing (`FileLeaseStore`), panic recovery barrier in `RunOnce`, graceful drain in `Start`. |
+| **`storage`** | `Store`, `Copier` | `LocalStore`, `MemoryStore`, `ScopedStore` | Strict `ValidateKey` traversal blocking, dual-scope `public/` vs. `private/` isolation (`ErrScopeViolation`), optional zero-RAM `Copier` same-store promotion + bounded checksum-verified fallback, atomic `0600` + `fsync` + `os.Rename` writes, constant-time HMAC-SHA256 presigning returning `ErrInvalidSignature` on invalid signatures. |
+| **`scheduler`** | `LeaseStore`, `LeaseRenewer` | `FileLeaseStore`, `MemoryLeaseStore` | Cross-process OS `flock` + `0600` PID-file lease fencing (`FileLeaseStore`), multi-replica `WithJitter`, periodic background lease renewal (`LeaseRenewer` + `WithLeaseRenewInterval`), optional `WithReleaseOnComplete`, panic recovery barrier in `RunOnce`, graceful drain in `Start`. |
 | **`expirywatch`** | Stateless (`Evaluate`) | Standard-library pure evaluator | Zero external dependencies; classifies `Item` expirations into `StatusVerified`, `StatusExpiring`, `StatusExpired`, and `StatusPending` with soonest-first `Alerts` and `CompliancePct`. |
 | **`consent`** | Stateless (`NewReceipt`, `Summarize`, `FoldLedger`, `IsPurposeAllowed`) | Standard-library consent ledger | Zero external dependencies; validates `Decision`, records salted SHA-256 `HashIP` digests, computes audience `ResponseRatePct`, and folds append-only purpose-scoped `LedgerEntry` transitions with fail-closed empty-policy handling and notice staleness checks. |
 | **`dataport`** | `JobStore`, `RowValidator[T]`, `CommitFunc[T]`, `RollbackFunc` | `Engine[T]`, `MemoryJobStore`, `NewLifecycleMachine` | Built atop `go-libs/csvimport` and `go-libs/fsm` (zero `pgx`/`gin`/`go-fintech-india`); enforces `dry_run -> committed -> rolled_back` FSM transitions, exception/empty-batch guards (`SkipInvalid`, `ErrHasRowExceptions`, `ErrNoValidRows`), per-job transition serialization, and deep-cloned `MemoryJobStore` records. |
@@ -87,4 +87,5 @@ PostgreSQL DDL migrations are versioned alongside their owning packages and veri
 - `audit/ddl/001_audit_logs.sql` — Range-partitioned append-only audit table with immutability trigger.
 - `outbox/ddl/001_outbox_events.sql` — Outbox events state table (`pending`, `processing`, `published`, `dead_letter`).
 - `outbox/ddl/002_outbox_concurrency_index.sql` — Partial covering index optimizing `SKIP LOCKED` batch polling.
+- `outbox/ddl/003_outbox_dedupe_key.sql` — Optional additive `dedupe_key` column and partial unique index enabling pending-event coalescing.
 - Detailed state-machine rationale: [`docs/adr/0001-outbox-leasing-state-machine.md`](adr/0001-outbox-leasing-state-machine.md).

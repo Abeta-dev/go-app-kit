@@ -6,10 +6,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"time"
 )
+
+const defaultReleaseTimeout = 5 * time.Second
 
 var (
 	// ErrInvalidJobName is returned when a job name is empty or unregistered.
@@ -46,22 +49,36 @@ type LeaseStore interface {
 	Release(ctx context.Context, jobName, nodeID string) error
 }
 
+// LeaseRenewer is an optional capability interface implemented by LeaseStore backends
+// that support periodically extending an active lease while a long-running job executes.
+// If Renew returns (false, nil), Scheduler cancels the running job's context to prevent split-brain.
+type LeaseRenewer interface {
+	Renew(ctx context.Context, jobName, nodeID string, ttl time.Duration) (bool, error)
+}
+
 type leaseRecord struct {
 	nodeID    string
 	expiresAt time.Time
 }
 
-// MemoryLeaseStore is a thread-safe in-memory LeaseStore tracking active lease holders
-// and expiration timestamps for single-node deployments and deterministic unit testing.
+// MemoryLeaseStore is a thread-safe in-memory LeaseStore and LeaseRenewer tracking active lease
+// holders and expiration timestamps for single-node deployments and deterministic unit testing.
 type MemoryLeaseStore struct {
 	mu     sync.Mutex
 	leases map[string]leaseRecord
+	now    func() time.Time
 }
+
+var (
+	_ LeaseStore   = (*MemoryLeaseStore)(nil)
+	_ LeaseRenewer = (*MemoryLeaseStore)(nil)
+)
 
 // NewMemoryLeaseStore creates an initialized MemoryLeaseStore.
 func NewMemoryLeaseStore() *MemoryLeaseStore {
 	return &MemoryLeaseStore{
 		leases: make(map[string]leaseRecord),
+		now:    time.Now,
 	}
 }
 
@@ -95,6 +112,37 @@ func (m *MemoryLeaseStore) TryAcquire(ctx context.Context, jobName, nodeID strin
 		nodeID:    holder,
 		expiresAt: now.Add(ttl),
 	}
+	return true, nil
+}
+
+// Renew extends an active lease currently held by nodeID by ttl from the current time.
+// Returns (false, nil) if the lease no longer exists or is owned by another node.
+func (m *MemoryLeaseStore) Renew(ctx context.Context, jobName, nodeID string, ttl time.Duration) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	name := strings.TrimSpace(jobName)
+	if name == "" {
+		return false, ErrInvalidJobName
+	}
+	holder := strings.TrimSpace(nodeID)
+	if holder == "" {
+		return false, ErrEmptyNodeID
+	}
+	if ttl <= 0 {
+		return false, ErrInvalidLeaseTTL
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rec, exists := m.leases[name]
+	if !exists || rec.nodeID != holder {
+		return false, nil
+	}
+
+	rec.expiresAt = m.now().UTC().Add(ttl)
+	m.leases[name] = rec
 	return true, nil
 }
 
@@ -133,8 +181,8 @@ func WithClock(nowFunc func() time.Time) Option {
 	}
 }
 
-// WithErrorHandler registers a callback invoked whenever lease acquisition fails,
-// a job returns an error, or a job panics during execution.
+// WithErrorHandler registers a callback invoked whenever lease acquisition, renewal,
+// release, or job execution fails or panics.
 func WithErrorHandler(fn func(jobName string, err error)) Option {
 	return func(s *Scheduler) {
 		if fn != nil {
@@ -143,15 +191,59 @@ func WithErrorHandler(fn func(jobName string, err error)) Option {
 	}
 }
 
-// Scheduler orchestrates periodic lease-fenced jobs with panic recovery and graceful shutdown.
+// WithJitter configures a random stagger in [0, maxJitter] applied before startup
+// execution and between periodic ticks to prevent multi-replica thundering herds.
+// A non-positive maxJitter disables jitter (default).
+func WithJitter(maxJitter time.Duration) Option {
+	return func(s *Scheduler) {
+		if maxJitter > 0 {
+			s.maxJitter = maxJitter
+		}
+	}
+}
+
+// WithRandInt64N injects a deterministic random integer generator returning values in [0, n)
+// for testing jitter calculations without nondeterministic sleeps.
+func WithRandInt64N(fn func(n int64) int64) Option {
+	return func(s *Scheduler) {
+		if fn != nil {
+			s.randInt64N = fn
+		}
+	}
+}
+
+// WithReleaseOnComplete controls whether Scheduler releases the job lease via LeaseStore.Release
+// immediately after a job run finishes (default: false, preserving TTL-based frequency fencing).
+func WithReleaseOnComplete(release bool) Option {
+	return func(s *Scheduler) {
+		s.releaseOnComplete = release
+	}
+}
+
+// WithLeaseRenewInterval overrides the periodic background lease renewal interval when
+// the configured LeaseStore implements LeaseRenewer (default: job.LeaseTTL / 3).
+func WithLeaseRenewInterval(interval time.Duration) Option {
+	return func(s *Scheduler) {
+		if interval > 0 {
+			s.leaseRenewInterval = interval
+		}
+	}
+}
+
+// Scheduler orchestrates periodic lease-fenced jobs with panic recovery,
+// optional multi-replica jitter, background lease renewal, and graceful shutdown.
 type Scheduler struct {
-	mu           sync.RWMutex
-	store        LeaseStore
-	nodeID       string
-	jobs         map[string]JobConfig
-	order        []string
-	now          func() time.Time
-	errorHandler func(jobName string, err error)
+	mu                 sync.RWMutex
+	store              LeaseStore
+	nodeID             string
+	jobs               map[string]JobConfig
+	order              []string
+	now                func() time.Time
+	errorHandler       func(jobName string, err error)
+	maxJitter          time.Duration
+	randInt64N         func(n int64) int64
+	releaseOnComplete  bool
+	leaseRenewInterval time.Duration
 }
 
 // NewScheduler constructs a new Scheduler backed by the given LeaseStore and node identifier.
@@ -165,10 +257,11 @@ func NewScheduler(store LeaseStore, nodeID string, opts ...Option) (*Scheduler, 
 	}
 
 	sched := &Scheduler{
-		store:  store,
-		nodeID: trimmedNode,
-		jobs:   make(map[string]JobConfig),
-		now:    time.Now,
+		store:      store,
+		nodeID:     trimmedNode,
+		jobs:       make(map[string]JobConfig),
+		now:        time.Now,
+		randInt64N: rand.Int64N,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -206,8 +299,62 @@ func (s *Scheduler) Register(cfg JobConfig) error {
 	return nil
 }
 
+func (s *Scheduler) startLeaseRenewal(ctx context.Context, cfg JobConfig) (jobCtx context.Context, stop func()) {
+	renewer, ok := s.store.(LeaseRenewer)
+	if !ok {
+		return ctx, func() {}
+	}
+
+	interval := s.leaseRenewInterval
+	if interval <= 0 {
+		interval = cfg.LeaseTTL / 3
+		if interval <= 0 {
+			interval = cfg.LeaseTTL
+		}
+	}
+
+	var cancelJob context.CancelFunc
+	jobCtx, cancelJob = context.WithCancel(ctx)
+	renewCtx, cancelRenew := context.WithCancel(ctx)
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-renewCtx.Done():
+				return
+			case <-ticker.C:
+				renewed, err := renewer.Renew(renewCtx, cfg.Name, s.nodeID, cfg.LeaseTTL)
+				if err != nil {
+					if !errors.Is(err, context.Canceled) {
+						s.reportError(cfg.Name, err)
+					}
+					continue
+				}
+				if !renewed {
+					cancelJob()
+					return
+				}
+			}
+		}
+	}()
+
+	stop = func() {
+		cancelRenew()
+		<-done
+		cancelJob()
+	}
+	return jobCtx, stop
+}
+
 // RunOnce attempts to acquire the lease for jobName and, if acquired, executes the job
-// with panic recovery. Returns (false, nil) when another replica holds the active lease.
+// with panic recovery, optional background lease renewal (when LeaseStore implements
+// LeaseRenewer), and optional lease release upon completion (WithReleaseOnComplete).
+// Returns (false, nil) when another replica holds the active lease.
 func (s *Scheduler) RunOnce(ctx context.Context, jobName string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
@@ -230,12 +377,86 @@ func (s *Scheduler) RunOnce(ctx context.Context, jobName string) (bool, error) {
 		return false, nil
 	}
 
-	execErr := executeJobSafe(ctx, cfg.Name, cfg.Fn)
+	jobCtx, stopRenewal := s.startLeaseRenewal(ctx, cfg)
+	execErr := executeJobSafe(jobCtx, cfg.Name, cfg.Fn)
+	stopRenewal()
+
+	if s.releaseOnComplete {
+		relCtx, cancelRel := context.WithTimeout(context.WithoutCancel(ctx), defaultReleaseTimeout)
+		relErr := s.store.Release(relCtx, cfg.Name, s.nodeID)
+		cancelRel()
+		if relErr != nil {
+			s.reportError(cfg.Name, relErr)
+		}
+	}
+
 	if execErr != nil {
 		s.reportError(cfg.Name, execErr)
 		return true, execErr
 	}
 	return true, nil
+}
+
+func (s *Scheduler) nextJitter() time.Duration {
+	if s.maxJitter <= 0 {
+		return 0
+	}
+	v := s.randInt64N(int64(s.maxJitter) + 1)
+	if v <= 0 {
+		return 0
+	}
+	d := time.Duration(v)
+	if d > s.maxJitter {
+		return s.maxJitter
+	}
+	return d
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (s *Scheduler) runJobLoop(ctx context.Context, job JobConfig) {
+	if s.maxJitter > 0 {
+		if !sleepContext(ctx, s.nextJitter()) {
+			return
+		}
+	}
+	if job.RunOnStart {
+		_, _ = s.RunOnce(ctx, job.Name)
+	}
+
+	if s.maxJitter <= 0 {
+		ticker := time.NewTicker(job.Interval)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, _ = s.RunOnce(ctx, job.Name)
+			}
+		}
+	}
+
+	for {
+		if !sleepContext(ctx, job.Interval+s.nextJitter()) {
+			return
+		}
+		_, _ = s.RunOnce(ctx, job.Name)
+	}
 }
 
 // Start runs all registered jobs on their configured intervals (and immediately on startup
@@ -257,20 +478,7 @@ func (s *Scheduler) Start(ctx context.Context) error {
 		wg.Add(1)
 		go func(job JobConfig) {
 			defer wg.Done()
-			if job.RunOnStart {
-				_, _ = s.RunOnce(ctx, job.Name)
-			}
-			ticker := time.NewTicker(job.Interval)
-			defer ticker.Stop()
-
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					_, _ = s.RunOnce(ctx, job.Name)
-				}
-			}
+			s.runJobLoop(ctx, job)
 		}(cfg)
 	}
 

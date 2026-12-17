@@ -21,6 +21,15 @@ var ErrInvalidTableName = errors.New("outbox: invalid table name")
 // or been acquired by another worker.
 var ErrLeaseExpired = errors.New("outbox: lease expired or acquired by another worker")
 
+// ValidateTableName validates a SQL table name (optionally schema-qualified)
+// against a strict identifier regex to prevent SQL injection.
+func ValidateTableName(name string) error {
+	if !tableNameRegex.MatchString(name) {
+		return fmt.Errorf("%w: %q does not match identifier pattern '^[a-zA-Z_][a-zA-Z0-9_]*(\\.[a-zA-Z_][a-zA-Z0-9_]*)?$'", ErrInvalidTableName, name)
+	}
+	return nil
+}
+
 // DBOperator abstracts PostgreSQL operations across connection pools and transactions.
 type DBOperator interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
@@ -50,8 +59,8 @@ func WithDialect(d Dialect) StoreOption {
 // before fmt.Sprintf to prevent SQL injection.
 func WithTableName(name string) StoreOption {
 	return func(s *pgStore) {
-		if !tableNameRegex.MatchString(name) {
-			s.initErr = fmt.Errorf("%w: %q does not match identifier pattern '^[a-zA-Z_][a-zA-Z0-9_]*(\\.[a-zA-Z_][a-zA-Z0-9_]*)?$'", ErrInvalidTableName, name)
+		if err := ValidateTableName(name); err != nil {
+			s.initErr = err
 			s.tableName = name
 			return
 		}
@@ -70,12 +79,32 @@ func WithLeaseDuration(d time.Duration) StoreOption {
 	}
 }
 
-// Store defines persistence operations for outbox events.
-type Store interface {
-	Insert(ctx context.Context, op DBOperator, event Event) error
+// RelayStore is the driver-agnostic persistence adapter consumed by Relay.
+// Backends (PostgreSQL, MongoDB, SQLite, MemoryStore, etc.) implement RelayStore
+// without coupling callers to a specific SQL driver.
+type RelayStore interface {
 	FetchPendingBatch(ctx context.Context, limit int) ([]Event, error)
 	MarkPublished(ctx context.Context, id uuid.UUID, leaseToken ...uuid.UUID) error
 	MarkFailed(ctx context.Context, id uuid.UUID, lastErr string, nextRetry time.Time, finalFail bool, leaseToken ...uuid.UUID) error
+}
+
+// Enqueuer is the driver-agnostic interface for writing outbox events outside
+// a pgx-specific transaction handle.
+type Enqueuer interface {
+	Enqueue(ctx context.Context, event Event) error
+}
+
+// Rescheduler is an optional capability interface implemented by outbox stores
+// that support deferring an event to nextAttemptAt without incrementing retry_count.
+type Rescheduler interface {
+	Reschedule(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string, leaseToken ...uuid.UUID) error
+}
+
+// Store defines legacy PostgreSQL-coupled persistence operations for outbox events.
+// Every Store automatically satisfies RelayStore.
+type Store interface {
+	Insert(ctx context.Context, op DBOperator, event Event) error
+	RelayStore
 }
 
 type pgStore struct {
@@ -87,6 +116,8 @@ type pgStore struct {
 }
 
 // NewPGStore creates a PostgreSQL-backed outbox store with optional configuration.
+//
+// Deprecated: Since v0.14.0 (remove in >= v0.16.0). Use github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore instead.
 func NewPGStore(db DBOperator, opts ...StoreOption) Store {
 	s := &pgStore{
 		db:            db,
@@ -302,6 +333,50 @@ func (s *pgStore) MarkFailed(ctx context.Context, id uuid.UUID, lastErr string, 
 	tag, err := s.db.Exec(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("failed to update failed outbox event: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrLeaseExpired
+	}
+	return nil
+}
+
+// Reschedule returns a leased event to StatusPending at nextAttemptAt without incrementing retry_count.
+func (s *pgStore) Reschedule(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string, leaseToken ...uuid.UUID) error {
+	if s.initErr != nil {
+		return s.initErr
+	}
+
+	var query string
+	var args []any
+	if len(leaseToken) > 0 && leaseToken[0] != uuid.Nil {
+		query = fmt.Sprintf(`
+			UPDATE %s
+			SET status = 'PENDING',
+			    last_error = $1,
+			    scheduled_at = $2,
+			    next_retry_at = $2,
+			    locked_until = NULL,
+			    lease_token = NULL
+			WHERE id = $3 AND lease_token = $4
+		`, s.tableName)
+		args = []any{reason, nextAttemptAt, id, leaseToken[0]}
+	} else {
+		query = fmt.Sprintf(`
+			UPDATE %s
+			SET status = 'PENDING',
+			    last_error = $1,
+			    scheduled_at = $2,
+			    next_retry_at = $2,
+			    locked_until = NULL,
+			    lease_token = NULL
+			WHERE id = $3
+		`, s.tableName)
+		args = []any{reason, nextAttemptAt, id}
+	}
+
+	tag, err := s.db.Exec(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("failed to reschedule outbox event: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrLeaseExpired

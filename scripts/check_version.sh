@@ -75,8 +75,8 @@ fi
 if grep -qE '^[[:space:]]*replace[[:space:]]+' go.mod; then
   fail 'go.mod contains a replace directive; use a caller-owned go.work for local companion development'
 fi
-[[ "${golibs_version}" == 'v0.11.0' ]] || fail "go.mod must require github.com/abeta-dev/go-libs v0.11.0, got ${golibs_version:-none}"
-[[ "${fintech_version}" == 'v0.9.0' ]] || fail "go.mod must require github.com/abeta-dev/go-fintech-india v0.9.0, got ${fintech_version:-none}"
+[[ "${golibs_version}" == 'v0.12.0' ]] || fail "go.mod must require github.com/abeta-dev/go-libs v0.12.0, got ${golibs_version:-none}"
+[[ "${fintech_version}" == 'v0.10.0' ]] || fail "go.mod must require github.com/abeta-dev/go-fintech-india v0.10.0, got ${fintech_version:-none}"
 
 # Bash 3.2 has indexed arrays but not mapfile/readarray. Populate arrays with
 # newline-delimited paths; repository file names must not contain newlines.
@@ -126,7 +126,7 @@ wrong_package_claims="$(grep -nE '\b[0-9]+[[:space:]]+(core[[:space:]]+)?package
 if grep -RIn '/Users/' --include='*.md' . --exclude-dir=.git; then
   fail 'documentation contains a machine-specific /Users path'
 fi
-for path in docs/VERSIONING.md audit/ddl/001_audit_logs.sql outbox/ddl/001_outbox_events.sql outbox/ddl/002_outbox_concurrency_index.sql; do
+for path in docs/VERSIONING.md audit/ddl/001_audit_logs.sql outbox/ddl/001_outbox_events.sql outbox/ddl/002_outbox_concurrency_index.sql outbox/ddl/003_outbox_dedupe_key.sql; do
   [[ -f "${path}" ]] || fail "referenced DDL or governance doc is missing: ${path}"
 done
 

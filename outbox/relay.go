@@ -35,8 +35,9 @@ type RelayConfig struct {
 	LeaseDuration  time.Duration // Worker lease lock duration (default: 60s, minimum: 5s, must exceed PublishTimeout)
 	BackoffBase    time.Duration
 	BackoffMax     time.Duration
-	Concurrency    int // Number of parallel poller worker goroutines (default: 1)
-	Store          Store
+	Concurrency    int        // Number of parallel poller worker goroutines (default: 1)
+	Store          Store      // Legacy Store (satisfies RelayStore; used when RelayStore is nil)
+	RelayStore     RelayStore // Driver-agnostic adapter (takes precedence over Store when both are set)
 	Publisher      Publisher
 	Logger         *slog.Logger
 }
@@ -47,7 +48,10 @@ type Relay struct {
 }
 
 func validateConfig(cfg *RelayConfig) error {
-	if cfg.Store == nil {
+	if cfg.RelayStore == nil {
+		cfg.RelayStore = cfg.Store
+	}
+	if cfg.RelayStore == nil {
 		return ErrMissingStore
 	}
 	if cfg.Publisher == nil {
@@ -107,7 +111,39 @@ func (r *Relay) publishWithRecovery(ctx context.Context, event Event) (pubErr er
 	return r.cfg.Publisher.Publish(pubCtx, event)
 }
 
+func (r *Relay) handleDeferral(ctx context.Context, event Event, until time.Time, reason string) error {
+	if until.IsZero() {
+		until = time.Now().UTC().Add(r.cfg.BackoffBase)
+	}
+	if reason == "" {
+		reason = ErrDeferred.Error()
+	}
+
+	r.cfg.Logger.Info("outbox event deferred",
+		"id", event.ID,
+		"event_type", event.EventType,
+		"next_attempt_at", until,
+		"reason", reason,
+	)
+
+	if rescheduler, ok := r.cfg.RelayStore.(Rescheduler); ok {
+		if event.LeaseToken != nil {
+			return rescheduler.Reschedule(ctx, event.ID, until, reason, *event.LeaseToken)
+		}
+		return rescheduler.Reschedule(ctx, event.ID, until, reason)
+	}
+
+	if event.LeaseToken != nil {
+		return r.cfg.RelayStore.MarkFailed(ctx, event.ID, reason, until, false, *event.LeaseToken)
+	}
+	return r.cfg.RelayStore.MarkFailed(ctx, event.ID, reason, until, false)
+}
+
 func (r *Relay) handlePublishFailure(ctx context.Context, event Event, pubErr error) error {
+	if deferUntil, reason, ok := AsDeferUntil(pubErr); ok {
+		return r.handleDeferral(ctx, event, deferUntil, reason)
+	}
+
 	newRetryCount := event.RetryCount + 1
 	isPoisonPill := IsNonRetryable(pubErr)
 	finalFail := newRetryCount >= event.MaxRetries || isPoisonPill
@@ -127,15 +163,15 @@ func (r *Relay) handlePublishFailure(ctx context.Context, event Event, pubErr er
 	)
 
 	if event.LeaseToken != nil {
-		return r.cfg.Store.MarkFailed(ctx, event.ID, pubErr.Error(), nextRetry, finalFail, *event.LeaseToken)
+		return r.cfg.RelayStore.MarkFailed(ctx, event.ID, pubErr.Error(), nextRetry, finalFail, *event.LeaseToken)
 	}
-	return r.cfg.Store.MarkFailed(ctx, event.ID, pubErr.Error(), nextRetry, finalFail)
+	return r.cfg.RelayStore.MarkFailed(ctx, event.ID, pubErr.Error(), nextRetry, finalFail)
 }
 
 // ProcessBatch retrieves and dispatches a single batch of events.
 // Returns the count of processed events in this iteration.
 func (r *Relay) ProcessBatch(ctx context.Context) (int, error) {
-	events, err := r.cfg.Store.FetchPendingBatch(ctx, r.cfg.BatchSize)
+	events, err := r.cfg.RelayStore.FetchPendingBatch(ctx, r.cfg.BatchSize)
 	if err != nil {
 		return 0, fmt.Errorf("relay batch fetch failed: %w", err)
 	}
@@ -163,9 +199,9 @@ func (r *Relay) ProcessBatch(ctx context.Context) (int, error) {
 		if pubErr == nil {
 			var markErr error
 			if event.LeaseToken != nil {
-				markErr = r.cfg.Store.MarkPublished(ctx, event.ID, *event.LeaseToken)
+				markErr = r.cfg.RelayStore.MarkPublished(ctx, event.ID, *event.LeaseToken)
 			} else {
-				markErr = r.cfg.Store.MarkPublished(ctx, event.ID)
+				markErr = r.cfg.RelayStore.MarkPublished(ctx, event.ID)
 			}
 			if markErr != nil {
 				r.cfg.Logger.Error("failed to mark outbox event published", "id", event.ID, "error", markErr)

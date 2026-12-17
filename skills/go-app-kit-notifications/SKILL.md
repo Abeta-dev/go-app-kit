@@ -69,14 +69,21 @@ err := broker.SendAsync(ctx, notifications.Message{
 
 ---
 
-## 3. Outbound & Inbound Webhook Security (HMAC-SHA256 + Replay Defense)
+## 3. Outbound & Inbound Webhook Security (HMAC-SHA256, Standard Webhooks / Svix & Replay Defense)
 
-`NewWebhookSender` signs payloads with `X-Signature-SHA256` and binds the timestamp. On the receiving end, always verify using `WebhookVerifier` (enforces constant-time HMAC comparison and a mandatory 5-minute replay window):
+`NewWebhookSender` signs payloads with `X-Signature-SHA256` and binds the timestamp. On the receiving end, verify custom webhooks with `WebhookVerifier` or verify Standard Webhooks / Svix providers (e.g., Resend, Clerk, Svix) with `StandardWebhookVerifier` (`whsec_<base64>` secret format, `webhook-*` and `svix-*` headers, space-delimited multi-signature key rotation `v1,<base64>`, constant-time HMAC-SHA256, configurable replay window):
 
 ```go
 verifier := notifications.NewWebhookVerifier(sharedSecret, 5*time.Minute)
-
 if err := verifier.Verify(timestampHeader, signatureHeader, payloadBytes); err != nil {
+	// Reject with HTTP 401 Unauthorized
+}
+
+// Standard Webhooks / Svix verification (Resend, Svix, etc.)
+svixVerifier, _ := notifications.NewStandardWebhookVerifier(whsecSecret,
+	notifications.WithStandardWebhookTolerance(5*time.Minute),
+)
+if err := svixVerifier.Verify(r.Header, rawBody); err != nil {
 	// Reject with HTTP 401 Unauthorized
 }
 ```
@@ -104,16 +111,18 @@ decision := notifications.EvaluateCascade(
 
 ---
 
-## 5. Resend HTTP API Sender & Recipient-Timezone Quiet-Hours Deferrer
+## 5. Resend HTTP API Sender (`Tags`, `SendWithResult`, `*ProviderError`) & Quiet-Hours (`*time.Location`)
 
-Use `NewResendSender` for pure-stdlib `POST /emails` dispatch (validating strict HTTP/HTTPS `BaseURL` via `ErrResendInvalidBaseURL`, rejecting control characters in `APIKey` via `ErrResendInvalidAPIKey`, refusing HTTP redirects on the default client, supporting `HTMLBody` or `Metadata["html"]`, `Metadata["reply_to"]`, `Metadata["idempotency_key"]`, attachments, and API-key-redacted bounded error snippets) and `NewQuietHours` to defer non-urgent notifications across daytime, overnight, and DST spring-forward/fall-back transitions until the recipient's local quiet window ends:
+Use `NewResendSender` for pure-stdlib `POST /emails` dispatch (validating strict HTTP/HTTPS `BaseURL` via `ErrResendInvalidBaseURL`, rejecting control characters in `APIKey` via `ErrResendInvalidAPIKey`, refusing HTTP redirects on the default client, supporting `HTMLBody` or `Metadata["html"]`, `Metadata["reply_to"]`, `Metadata["idempotency_key"]`, typed `ResendTag` via `DefaultTags` / `Metadata["tags"]` / `Metadata["tag:<name>"]`, message ID capture via `SendWithResult` or `OnSent`, and PII-free structured `*ProviderError` never leaking raw HTTP bodies). Use `NewQuietHours` (`IsQuiet`/`NextAllowedTime` by IANA string or `IsQuietIn`/`NextAllowedTimeIn` by pre-loaded `*time.Location`) to defer non-urgent notifications across daytime, overnight, and DST transitions:
 
 ```go
 resendSender, err := notifications.NewResendSender(notifications.ResendConfig{
-	APIKey:    "re_test_key",
-	FromEmail: "alerts@example.com",
-	FromName:  "Platform Notifications",
-	Timeout:   10 * time.Second,
+	APIKey:      "re_test_key",
+	FromEmail:   "alerts@example.com",
+	FromName:    "Platform Notifications",
+	DefaultTags: []notifications.ResendTag{{Name: "service", Value: "billing"}},
+	OnSent:      func(_ context.Context, _ notifications.Message, res notifications.ResendSendResult) { _ = res.MessageID },
+	Timeout:     10 * time.Second,
 })
 if err == nil {
 	broker.RegisterSender(resendSender)
@@ -121,8 +130,9 @@ if err == nil {
 
 qh, _ := notifications.NewQuietHours(22, 8, "UTC") // 22:00..08:00 overnight local quiet window
 now := time.Now().UTC()
-if qh.IsQuiet(now, "Asia/Kolkata") {
-	deliverAt := qh.NextAllowedTime(now, "Asia/Kolkata") // exact UTC instant at 08:00 local
+ist, _ := time.LoadLocation("Asia/Kolkata")
+if qh.IsQuietIn(now, ist) {
+	deliverAt := qh.NextAllowedTimeIn(now, ist) // exact UTC instant at 08:00 local
 	_ = deliverAt
 }
 ```

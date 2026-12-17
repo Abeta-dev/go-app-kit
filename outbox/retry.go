@@ -43,11 +43,53 @@ func BackoffWithJitter(attempt int, baseDelay, maxDelay time.Duration) time.Dura
 	return time.Duration(rand.Int64N(int64(ceiling) + 1))
 }
 
-// Sentinel errors representing non-retryable poison pill scenarios.
+// Sentinel errors representing non-retryable poison pill and deferral scenarios.
 var (
 	ErrNonRetryable = errors.New("outbox: non-retryable error")
 	ErrPoisonPill   = fmt.Errorf("%w: poison pill event", ErrNonRetryable)
+	ErrDeferred     = errors.New("outbox: event deferred")
 )
+
+// DeferError directs the outbox relay to reschedule an event to Until without
+// incrementing its retry count (e.g., recipient quiet hours or rate-window deferral).
+type DeferError struct {
+	Until  time.Time
+	Reason string
+}
+
+// Error returns a human-readable description of the deferral.
+func (e *DeferError) Error() string {
+	if e.Reason != "" {
+		return fmt.Sprintf("outbox: deferred until %s: %s", e.Until.UTC().Format(time.RFC3339), e.Reason)
+	}
+	return fmt.Sprintf("outbox: deferred until %s", e.Until.UTC().Format(time.RFC3339))
+}
+
+// Is reports whether target matches ErrDeferred.
+func (e *DeferError) Is(target error) bool {
+	return target == ErrDeferred
+}
+
+// DeferUntil constructs a *DeferError requesting that Relay reschedule the event
+// to at without incrementing retry_count.
+func DeferUntil(at time.Time, reason string) error {
+	return &DeferError{
+		Until:  at.UTC(),
+		Reason: reason,
+	}
+}
+
+// AsDeferUntil extracts deferral details if err is or wraps a *DeferError.
+func AsDeferUntil(err error) (until time.Time, reason string, ok bool) {
+	if err == nil {
+		return time.Time{}, "", false
+	}
+	var de *DeferError
+	if !errors.As(err, &de) {
+		return time.Time{}, "", false
+	}
+	return de.Until, de.Reason, true
+}
 
 // NonRetryableError marks an error as permanently unprocessable (poison pill),
 // which directs the outbox relay poller to transition the event directly

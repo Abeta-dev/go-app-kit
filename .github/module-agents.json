@@ -15,13 +15,14 @@
         "audit/"
       ],
       "packages": [
-        "./audit"
+        "./audit",
+        "./audit/pgstore"
       ],
       "rules": [
-        "100.0% statement coverage across audit package (audit.go, verify.go, doc.go)",
-        "Tamper-evident SHA-256 hash chaining (ComputeHash, Event.PrevHash, Event.Hash), constant-time chain verification (VerifyChain, ResolveEventHashes, ChainVerification), and field-level JSON state diffing (ComputeDiff)",
-        "PostgreSQL range-partitioned schema and append-only immutability trigger preservation (audit/ddl/001_audit_logs.sql)",
-        "Zero data races under go test -race across async workerpool recording (NewPGRecorder, RecordAsync)"
+        "100.0% statement coverage across audit and audit/pgstore packages (audit.go, store.go, verify.go, pgstore.go)",
+        "Tamper-evident SHA-256 hash chaining (ComputeHash, ComputeHashV2), constant-time verification (VerifyChain, VerifyChainV2, ResolveEventHashes, ChainVerification), driver-agnostic Store (NewRecorder, MemoryStore, pgstore.NewStore/NewRecorder), and field-level JSON diffing (ComputeDiff)",
+        "PostgreSQL range-partitioned schema and append-only immutability trigger preservation (audit/ddl/001_audit_logs.sql) with serialized commit-after-persist tail-hash safety",
+        "Zero data races under go test -race across async workerpool recording (NewRecorder, NewPGRecorder, RecordAsync)"
       ]
     },
     {
@@ -34,12 +35,13 @@
         "outbox/"
       ],
       "packages": [
-        "./outbox"
+        "./outbox",
+        "./outbox/pgstore"
       ],
       "rules": [
-        "100.0% statement coverage across outbox package (event.go, store.go, relay.go, retry.go)",
-        "PostgreSQL SELECT FOR UPDATE SKIP LOCKED polling and UUID lease_token fencing against stale workers",
-        "DDL schema parity across outbox/ddl/001_outbox_events.sql and outbox/ddl/002_outbox_concurrency_index.sql",
+        "100.0% statement coverage across outbox and outbox/pgstore packages (event.go, store.go, memory_store.go, relay.go, retry.go, pgstore.go)",
+        "Driver-agnostic RelayStore, Enqueuer, optional Rescheduler capability (DeferUntil/AsDeferUntil without retry_count increment), DedupeKey coalescing, and PostgreSQL SELECT FOR UPDATE SKIP LOCKED + UUID lease_token fencing",
+        "DDL schema parity across outbox/ddl/001_outbox_events.sql, 002_outbox_concurrency_index.sql, and 003_outbox_dedupe_key.sql",
         "Zero data races under go test -race across concurrent Relay polling and exponential jitter backoff"
       ]
     },
@@ -56,9 +58,9 @@
         "./notifications"
       ],
       "rules": [
-        "100.0% statement coverage across notifications package (broker, cascade, email, brevo, resend, quiet_hours, whatsapp, sms, slack, webhook)",
-        "Constant-time HMAC-SHA256 signature verification, replay-window enforcement in WebhookVerifier, Brevo HTML escaping, and 1 MiB response-body caps",
-        "ResendSender strict HTTP/HTTPS BaseURL validation, non-redirecting default client, API-key redaction, and DST-safe QuietHours wrap-around semantics",
+        "100.0% statement coverage across notifications package (broker, cascade, email, brevo, resend, quiet_hours, whatsapp, sms, slack, webhook, standard_webhook)",
+        "Constant-time HMAC-SHA256 signature verification and replay-window enforcement across WebhookVerifier and StandardWebhookVerifier/Svix (whsec_<b64>, webhook-*/svix-*, multi-sig rotation)",
+        "ResendSender strict HTTP/HTTPS BaseURL validation, non-redirecting default client, Tags support, SendWithResult/OnSent message ID capture, PII-free *ProviderError, and DST-safe QuietHours (IsQuiet/IsQuietIn/NextAllowedTime/NextAllowedTimeIn)",
         "SendWithFallback broker chains, RFC 2047 header encoding, MIME boundary hardening, Indian DLT SMS, and Meta WhatsApp Cloud API text/template payload integrity",
         "Zero data races under go test -race across bounded workerpool SendAsync fan-out, concurrent ResendSender.Send, and graceful Close"
       ]
@@ -115,9 +117,9 @@
       ],
       "rules": [
         "100.0% statement coverage across storage package (storage.go, local.go, scoped.go)",
-        "Strict object key hygiene (ValidateKey rejecting .., leading/trailing slashes, backslashes, ASCII control chars, and ?/# delimiters) and dual-scope ScopedStore isolation + bounded checksum-verified Promote",
-        "LocalStore atomic temp-file + fsync + os.Rename writes with 0600 file / 0700 dir permissions and bounded io.LimitReader size guards",
-        "Constant-time attachment-safe HMAC-SHA256 presigned GET/PUT URL generation and verification (PresignGet, PresignPut, PresignGetWithOptions, VerifyPresignedURL)"
+        "Strict object key hygiene (ValidateKey rejecting .., leading/trailing slashes, backslashes, ASCII control chars, and ?/# delimiters), optional Copier zero-RAM same-store promotion, and dual-scope ScopedStore isolation + bounded checksum-verified Promote",
+        "LocalStore atomic temp-file + fsync + os.Rename writes and streaming Copy with 0600 file / 0700 dir permissions and bounded io.LimitReader size guards",
+        "Constant-time attachment-safe HMAC-SHA256 presigned GET/PUT URL generation and verification returning ErrInvalidSignature on invalid signatures (PresignGet, PresignPut, PresignGetWithOptions, VerifyPresignedURL)"
       ]
     },
     {
@@ -134,7 +136,7 @@
       ],
       "rules": [
         "100.0% statement coverage across scheduler package (scheduler.go, file_lease.go, flock_unix.go)",
-        "Distributed and local OS flock + 0600 PID-file mutual exclusion and lease expiration fencing via LeaseStore (NewFileLeaseStore, NewMemoryLeaseStore)",
+        "Distributed and local OS flock + 0600 PID-file mutual exclusion, multi-replica WithJitter, background LeaseRenewer renewal, and optional WithReleaseOnComplete",
         "Panic recovery barrier in RunOnce converting job panics into errors forwarded to WithErrorHandler",
         "Zero data races under go test -race and graceful in-flight job draining on context cancellation in Start"
       ]
@@ -224,9 +226,9 @@
         "./examples/invoice_service"
       ],
       "rules": [
-        "100.0% statement coverage across examples/invoice_service and all 10 core packages (./scripts/check_coverage.sh)",
+        "100.0% statement coverage across examples/invoice_service, all 10 core packages, and adapter subpackages (./scripts/check_coverage.sh)",
         "Bash 3.2 static compatibility across all scripts/*.sh (./scripts/test_bash_compat.sh)",
-        "Version, symbol inventory, and dependency truth gates (go-libs v0.11.0, go-fintech-india v0.9.0, zero replace directives in go.mod)",
+        "Version, symbol inventory, and dependency truth gates (go-libs v0.12.0, go-fintech-india v0.10.0, zero replace directives in go.mod)",
         "SHA-pinned GitHub Actions with least-privilege permissions, Node 24 runtime enforcement, and fork-safe GitHub Agents (.github/copilot-instructions.md, .github/instructions/, .github/agents/, copilot-setup-steps.yml, ai-pr-review.yml, issue-triage.yml)"
       ]
     }

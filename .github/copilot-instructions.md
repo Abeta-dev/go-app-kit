@@ -1,6 +1,6 @@
 # `go-app-kit` — GitHub Copilot Repository Instructions
 
-`github.com/abeta-dev/go-app-kit` (`v0.13.0`, Go `1.26.0`, **100.0% statement coverage**) is a production enterprise Go application infrastructure kit with **10 independent core packages** (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) plus `examples/invoice_service`.
+`github.com/abeta-dev/go-app-kit` (`v0.14.0`, Go `1.26.0`, **100.0% statement coverage**) is a production enterprise Go application infrastructure kit with **10 independent core packages** (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`), dedicated PostgreSQL driver adapters (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service`.
 
 ## 1. Mandatory 6-Step Grounding Order
 
@@ -10,7 +10,7 @@ Before generating, modifying, or reviewing code in this repository, follow this 
 2. **`docs/ARCHITECTURE.md`** (and `docs/VERSIONING.md`, `docs/adr/`) — Verify Clean Architecture Ports & Adapters contracts, dependency isolation tiers, and zero cross-sibling imports.
 3. **`docs/FLOWS.md`** — Trace runtime execution flows (outbox lease fencing, Chromium/pure-Go PDF pipelines, atomic `0600` `LocalStore` + HMAC presigning, OS `flock` `FileLeaseStore` scheduling, notifications, audit hash chaining, streaming CSV export).
 4. **`docs/CODEGRAPH.md`** (and package subskills `skills/go-app-kit-*/SKILL.md`) — Pinpoint exact exported symbol `file:line` coordinates, DAG edges, and idiomatic usage patterns.
-5. **`llms.txt`** — Confirm published API inventory, companion module versions (`go-libs v0.11.0`, `go-fintech-india v0.9.0`), and governance gates.
+5. **`llms.txt`** — Confirm published API inventory, companion module versions (`go-libs v0.12.0`, `go-fintech-india v0.10.0`), and governance gates.
 6. **Targeted Source Reads** — Open raw `.go`, `.sql`, or workflow files only to verify exact signatures, edge cases, and tests before editing.
 
 ## 2. Architecture & Quality Invariants
@@ -19,8 +19,8 @@ Before generating, modifying, or reviewing code in this repository, follow this 
 - **Clean Architecture & Leaf-Import Isolation (`./scripts/check_leaf_imports.sh`)**:
   - Zero cross-sibling imports among the 10 core packages (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`). Multi-package composition belongs in `examples/invoice_service`.
   - Lightweight tier (`consent`, `dataport`, `expirywatch`, `export`, `notifications`, `pdf`, `scheduler`, `storage`) must never transitively pull `pgx`, `gin`, or `go-fintech-india`.
-  - PostgreSQL-backed tier (`audit`, `outbox`) may pull `pgx/v5` but must never pull `gin` or `go-fintech-india`.
-- **100.0% Coverage & Race Safety**: Maintain **100.0% statement coverage** across all 10 core packages and `examples/invoice_service` (`./scripts/check_coverage.sh`) with zero data races under `go test -race ./...`.
+  - PostgreSQL-backed tier (`audit`, `audit/pgstore`, `outbox`, `outbox/pgstore`) may pull `pgx/v5` (with adapter subpackages importing only their parent package) and must never pull `gin` or `go-fintech-india`.
+- **100.0% Coverage & Race Safety**: Maintain **100.0% statement coverage** across all 10 core packages, PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service` (`./scripts/check_coverage.sh`) with zero data races under `go test -race ./...`.
 - **Strict `N + 2` Deprecation Policy (`./scripts/check_deprecation.sh`)**: Any deprecated exported symbol in non-test `.go` files must carry `// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.` with at least two minor releases before removal.
 - **Static Analysis & Security**: Pass `gofmt`, `go vet ./...`, `golangci-lint run ./...` (`.golangci.yml`, v2.13.2), `govulncheck ./...`, and `./scripts/check_secrets.sh`.
 - **Docs Portal & `/impeccable`**: Keep `docs/index.html` free of UI anti-patterns (`impeccable detect --json docs/index.html` must return `[]`) and preserve `<main>` landmark, CSS custom tokens (`--`), and canonical URLs.

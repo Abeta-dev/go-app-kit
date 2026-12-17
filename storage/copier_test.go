@@ -1,0 +1,318 @@
+package storage
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestMemoryStore_Copy(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store, err := NewMemoryStore()
+	if err != nil {
+		t.Fatalf("NewMemoryStore: %v", err)
+	}
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := store.Copy(canceledCtx, "a/1.txt", "a/2.txt"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if err := store.Copy(ctx, "../bad", "a/2.txt"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey for bad srcKey, got %v", err)
+	}
+	if err := store.Copy(ctx, "a/1.txt", "../bad"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey for bad dstKey, got %v", err)
+	}
+	if err := store.Copy(ctx, "a/1.txt", "a/1.txt"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey for identical keys, got %v", err)
+	}
+	if err := store.Copy(ctx, "a/missing.txt", "a/2.txt"); !errors.Is(err, ErrObjectNotFound) {
+		t.Fatalf("expected ErrObjectNotFound, got %v", err)
+	}
+
+	_, err = store.Put(ctx, PutInput{
+		Key:         "a/src.txt",
+		ContentType: "text/plain",
+		Body:        strings.NewReader("copy-me"),
+		Metadata:    map[string]string{"owner": "team"},
+	})
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := store.Copy(ctx, "a/src.txt", "b/dst.txt"); err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	rc, meta, err := store.Get(ctx, "b/dst.txt")
+	if err != nil {
+		t.Fatalf("Get copied: %v", err)
+	}
+	data, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(data) != "copy-me" || meta.Key != "b/dst.txt" || meta.Metadata["owner"] != "team" {
+		t.Fatalf("unexpected copied object: data=%q meta=%+v", data, meta)
+	}
+}
+
+func TestLocalStore_Copy(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	store, err := NewLocalStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStore: %v", err)
+	}
+
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := store.Copy(canceledCtx, "a/1.txt", "a/2.txt"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if err := store.Copy(ctx, "../bad", "a/2.txt"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey for bad srcKey, got %v", err)
+	}
+	if err := store.Copy(ctx, "a/1.txt", "../bad"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey for bad dstKey, got %v", err)
+	}
+	if err := store.Copy(ctx, "a/1.txt", "a/1.txt"); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey for identical keys, got %v", err)
+	}
+	if err := store.Copy(ctx, "a/missing.txt", "a/2.txt"); !errors.Is(err, ErrObjectNotFound) {
+		t.Fatalf("expected ErrObjectNotFound, got %v", err)
+	}
+
+	_, err = store.Put(ctx, PutInput{
+		Key:         "private/src.bin",
+		ContentType: "application/octet-stream",
+		Body:        bytes.NewReader([]byte("local-stream-copy")),
+		Metadata:    map[string]string{"k": "v"},
+	})
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := store.Copy(ctx, "private/src.bin", "public/dst.bin"); err != nil {
+		t.Fatalf("LocalStore.Copy: %v", err)
+	}
+	rc, meta, err := store.Get(ctx, "public/dst.bin")
+	if err != nil {
+		t.Fatalf("Get copied: %v", err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(got) != "local-stream-copy" || meta.Key != "public/dst.bin" || meta.Metadata["k"] != "v" {
+		t.Fatalf("unexpected local copy: %q %+v", got, meta)
+	}
+
+	// Missing payload file with intact metadata -> ErrObjectNotFound
+	objPath, _ := store.objectPaths("private/src.bin")
+	_ = os.Remove(objPath)
+	if err := store.Copy(ctx, "private/src.bin", "public/missing-obj.bin"); !errors.Is(err, ErrObjectNotFound) {
+		t.Fatalf("expected ErrObjectNotFound when payload missing, got %v", err)
+	}
+
+	// Non-ErrNotExist open error
+	simOpenErr := errors.New("permission denied")
+	origOpen := store.fs.open
+	store.fs.open = func(string) (*os.File, error) { return nil, simOpenErr }
+	if err := store.Copy(ctx, "public/dst.bin", "public/dst2.bin"); !errors.Is(err, simOpenErr) {
+		t.Fatalf("expected simOpenErr, got %v", err)
+	}
+	store.fs.open = origOpen
+
+	// writeAtomicStream failure on object write and on meta write
+	simWriteErr := errors.New("disk full")
+	origCreateTemp := store.fs.createTemp
+	store.fs.createTemp = func(string, string) (*os.File, error) { return nil, simWriteErr }
+	if err := store.Copy(ctx, "public/dst.bin", "public/dst3.bin"); !errors.Is(err, simWriteErr) {
+		t.Fatalf("expected simWriteErr on payload write, got %v", err)
+	}
+
+	calls := 0
+	store.fs.createTemp = func(dir, pattern string) (*os.File, error) {
+		calls++
+		if calls == 2 {
+			return nil, simWriteErr
+		}
+		return origCreateTemp(dir, pattern)
+	}
+	if err := store.Copy(ctx, "public/dst.bin", "public/dst4.bin"); !errors.Is(err, simWriteErr) {
+		t.Fatalf("expected simWriteErr on meta write, got %v", err)
+	}
+	store.fs.createTemp = origCreateTemp
+}
+
+type nonComparableStore struct {
+	tags []string // makes struct non-comparable
+	Store
+}
+
+type spyCopierStore struct {
+	Store
+	copyCalls     int
+	getCalls      int
+	copyErr       error
+	headHook      func(ctx context.Context, key string) (ObjectMeta, error)
+	deleteErr     error
+	overrideBytes int64
+}
+
+func (s *spyCopierStore) Get(ctx context.Context, key string) (io.ReadCloser, ObjectMeta, error) {
+	s.getCalls++
+	return s.Store.Get(ctx, key)
+}
+
+func (s *spyCopierStore) Head(ctx context.Context, key string) (ObjectMeta, error) {
+	if s.headHook != nil {
+		return s.headHook(ctx, key)
+	}
+	meta, err := s.Store.Head(ctx, key)
+	if err == nil && s.overrideBytes > 0 {
+		meta.SizeBytes = s.overrideBytes
+	}
+	return meta, err
+}
+
+func (s *spyCopierStore) Copy(ctx context.Context, srcKey, dstKey string) error {
+	s.copyCalls++
+	if s.copyErr != nil {
+		return s.copyErr
+	}
+	return s.Store.(Copier).Copy(ctx, srcKey, dstKey)
+}
+
+func (s *spyCopierStore) Delete(ctx context.Context, key string) error {
+	if s.deleteErr != nil {
+		return s.deleteErr
+	}
+	return s.Store.Delete(ctx, key)
+}
+
+func TestScopedStore_Promote_CopierFastPathAndFallbacks(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+
+	// Verify sameStore handles nil & non-comparable structs safely without panic
+	mem, _ := NewMemoryStore()
+	if sameStore(nil, mem) || sameStore(mem, nil) {
+		t.Fatalf("sameStore(nil, ...) must be false")
+	}
+	nc := nonComparableStore{tags: []string{"a"}, Store: mem}
+	if sameStore(nc, nc) {
+		t.Fatalf("non-comparable Store value must safely return false")
+	}
+
+	// 1. Shared store implementing Copier uses zero-RAM Copy (Get is NEVER called!)
+	baseMem, _ := NewMemoryStore()
+	spy := &spyCopierStore{Store: baseMem}
+	scoped, err := NewScopedStore(spy, spy)
+	if err != nil {
+		t.Fatalf("NewScopedStore: %v", err)
+	}
+
+	payload := []byte("zero-ram-promoted-payload")
+	sum := sha256.Sum256(payload)
+	hexSum := hex.EncodeToString(sum[:])
+
+	_, err = scoped.Put(ctx, PutInput{
+		Key:         "private/staging/file.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader(payload),
+	})
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+
+	// Wrong checksum fails before Copy or Get
+	if _, err := scoped.Promote(ctx, "private/staging/file.pdf", "public/live/file.pdf", strings.Repeat("f", 64)); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch, got %v", err)
+	}
+	if spy.copyCalls != 0 || spy.getCalls != 0 {
+		t.Fatalf("expected 0 Copy and 0 Get on checksum mismatch, got copy=%d get=%d", spy.copyCalls, spy.getCalls)
+	}
+
+	// Oversized object rejected via Head before Copy
+	spy.overrideBytes = defaultMaxObjectBytes + 1
+	if _, err := scoped.Promote(ctx, "private/staging/file.pdf", "public/live/file.pdf", hexSum); !errors.Is(err, ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge, got %v", err)
+	}
+	spy.overrideBytes = 0
+
+	// Valid promotion uses Copier with 0 Get calls
+	info, err := scoped.Promote(ctx, "private/staging/file.pdf", "public/live/file.pdf", hexSum)
+	if err != nil {
+		t.Fatalf("Promote via Copier failed: %v", err)
+	}
+	if info.Key != "public/live/file.pdf" || spy.copyCalls != 1 || spy.getCalls != 0 {
+		t.Fatalf("expected 1 Copy and 0 Get calls, got copy=%d get=%d info=%+v", spy.copyCalls, spy.getCalls, info)
+	}
+
+	// 2. When Head omits SHA256Hex and expectedSHA256 != "", falls back to streaming verification
+	_, _ = scoped.Put(ctx, PutInput{
+		Key:         "private/staging/nohash.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader(payload),
+	})
+	spy.headHook = func(ctx context.Context, key string) (ObjectMeta, error) {
+		m, err := baseMem.Head(ctx, key)
+		m.SHA256Hex = ""
+		return m, err
+	}
+	if _, err := scoped.Promote(ctx, "private/staging/nohash.pdf", "public/live/nohash.pdf", hexSum); err != nil {
+		t.Fatalf("Promote fallback failed: %v", err)
+	}
+	if spy.getCalls != 1 {
+		t.Fatalf("expected streaming fallback Get when Head omits SHA256Hex, got getCalls=%d", spy.getCalls)
+	}
+	spy.headHook = nil
+
+	// 3. Copy error, dst Head error, and src Delete error on Copier path
+	_, _ = scoped.Put(ctx, PutInput{
+		Key:         "private/staging/errs.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader(payload),
+	})
+	simCopyErr := errors.New("copy failed")
+	spy.copyErr = simCopyErr
+	if _, err := scoped.Promote(ctx, "private/staging/errs.pdf", "public/live/errs.pdf", ""); !errors.Is(err, simCopyErr) {
+		t.Fatalf("expected simCopyErr, got %v", err)
+	}
+	spy.copyErr = nil
+
+	simHeadErr := errors.New("dst head failed")
+	spy.headHook = func(ctx context.Context, key string) (ObjectMeta, error) {
+		if key == "public/live/errs2.pdf" {
+			return ObjectMeta{}, simHeadErr
+		}
+		return baseMem.Head(ctx, key)
+	}
+	if _, err := scoped.Promote(ctx, "private/staging/errs.pdf", "public/live/errs2.pdf", ""); !errors.Is(err, simHeadErr) {
+		t.Fatalf("expected simHeadErr, got %v", err)
+	}
+	spy.headHook = nil
+
+	simDelErr := errors.New("delete failed")
+	spy.deleteErr = simDelErr
+	gotInfo, err := scoped.Promote(ctx, "private/staging/errs.pdf", "public/live/errs3.pdf", "")
+	if !errors.Is(err, simDelErr) || gotInfo.Key != "public/live/errs3.pdf" {
+		t.Fatalf("expected simDelErr with dstMeta, got info=%+v err=%v", gotInfo, err)
+	}
+
+	// Cross-store fallback when source key is missing covers srcStore.Get error path
+	otherPub, _ := NewMemoryStore()
+	otherPriv, _ := NewMemoryStore()
+	crossScoped, _ := NewScopedStore(otherPub, otherPriv)
+	if _, err := crossScoped.Promote(ctx, "private/missing.pdf", "public/dst.pdf", ""); !errors.Is(err, ErrObjectNotFound) {
+		t.Fatalf("expected ErrObjectNotFound on cross-store missing src, got %v", err)
+	}
+	_ = time.Second
+}

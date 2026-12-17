@@ -264,7 +264,12 @@ func TestPGRecorder_RecordAsync_QueueFullPolicy(t *testing.T) {
 		// 2. Submit QUEUED_EVT: sits in the 1-capacity queue
 		_ = recorder.RecordAsync(audit.Event{Action: "QUEUED_EVT", EntityType: "Test", EntityID: "2"})
 
-		// 3. Submit FALLBACK_SYNC_LOG: queue is full, triggers PolicyFallbackSync synchronously
+		// 3. Submit FALLBACK_SYNC_LOG: queue is full, triggers PolicyFallbackSync synchronously.
+		// Unblock BLOCKING_EVT shortly so serialized chain persistence completes without deadlock.
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			close(blockCh)
+		}()
 		fallbackEvt := audit.Event{
 			Action:     "FALLBACK_SYNC_LOG",
 			EntityType: "Order",
@@ -275,8 +280,7 @@ func TestPGRecorder_RecordAsync_QueueFullPolicy(t *testing.T) {
 			t.Fatalf("expected RecordAsync with PolicyFallbackSync to succeed, got: %v", err)
 		}
 
-		// Unblock the worker so clean drain occurs
-		close(blockCh)
+		// Clean drain occurs
 		recorder.Close()
 
 		mockDB.mu.Lock()

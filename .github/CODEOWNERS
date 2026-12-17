@@ -15,6 +15,7 @@
 #    append-only immutability triggers, and field-level JSON state diffing.
 # ------------------------------------------------------------------------------
 /audit/                 @umesh0492
+/audit/pgstore/         @umesh0492
 
 # ------------------------------------------------------------------------------
 # 2. @go-app-kit-outbox-agent (skills/go-app-kit-outbox/SKILL.md)
@@ -22,6 +23,7 @@
 #    UUID lease-token fencing, and exponential jitter backoff relay.
 # ------------------------------------------------------------------------------
 /outbox/                @umesh0492
+/outbox/pgstore/        @umesh0492
 
 # ------------------------------------------------------------------------------
 # 3. @go-app-kit-notifications-agent (skills/go-app-kit-notifications/SKILL.md)

@@ -10,6 +10,8 @@ set -euo pipefail
 #      notifications, outbox, pdf, scheduler, storage) import any sibling github.com/abeta-dev/go-app-kit/*
 #      package across production, internal test, or external test files (only
 #      examples/invoice_service composes multiple go-app-kit packages).
+#      Driver adapter subpackages (audit/pgstore, outbox/pgstore) may import only
+#      their own parent package and never any sibling core package.
 #   2. Gate 2 — Heavy Dependency & Domain Isolation per Package:
 #      Verified via both `go list -deps` and isolated temporary `go.mod`
 #      consumer sandboxes:
@@ -17,7 +19,7 @@ set -euo pipefail
 #          github.com/jackc/pgx, github.com/gin-gonic/gin, or
 #          github.com/abeta-dev/go-fintech-india into a consumer's dependency
 #          graph or go.sum.
-#        - audit, outbox never pull github.com/gin-gonic/gin or
+#        - audit, audit/pgstore, outbox, outbox/pgstore never pull github.com/gin-gonic/gin or
 #          github.com/abeta-dev/go-fintech-india into a consumer's dependency
 #          graph or go.sum.
 #
@@ -30,23 +32,26 @@ cd "${ROOT_DIR}"
 
 readonly MODULE="github.com/abeta-dev/go-app-kit"
 CORE_PACKAGES=("audit" "consent" "dataport" "expirywatch" "export" "notifications" "outbox" "pdf" "scheduler" "storage")
+ADAPTER_PACKAGES=("audit/pgstore" "outbox/pgstore")
+ALL_CHECKED_PACKAGES=("${CORE_PACKAGES[@]}" "${ADAPTER_PACKAGES[@]}")
 
 echo "========================================================"
 echo "🍃 Verifying Leaf-Package Import & Dependency Isolation"
-echo "   Checking ${#CORE_PACKAGES[@]} core packages: ${CORE_PACKAGES[*]}"
+echo "   Checking ${#CORE_PACKAGES[@]} core packages + ${#ADAPTER_PACKAGES[@]} adapter subpackages"
 echo "========================================================"
 
 FAILED_COUNT=0
 
 # ------------------------------------------------------------------------------
-# Gate 1: Zero Cross-Package Sibling Coupling Across All 10 Core Packages
+# Gate 1: Zero Cross-Package Sibling Coupling Across All Core & Adapter Packages
 # ------------------------------------------------------------------------------
 echo "🔍 Gate 1: Verifying zero cross-package sibling coupling..."
-for pkg in "${CORE_PACKAGES[@]}"; do
+for pkg in "${ALL_CHECKED_PACKAGES[@]}"; do
+  PARENT_PKG="${pkg%%/*}"
   ALL_IMPORTS="$(go list -f '{{join .Imports "\n"}}{{"\n"}}{{join .TestImports "\n"}}{{"\n"}}{{join .XTestImports "\n"}}' "./${pkg}")"
   SIBLING_IMPORTS="$(printf '%s\n' "${ALL_IMPORTS}" \
     | grep -E "^${MODULE}/" \
-    | grep -vE "^${MODULE}/${pkg}(/|$)" \
+    | grep -vE "^${MODULE}/${PARENT_PKG}(/|$)" \
     | sort -u || true)"
 
   if [ -n "${SIBLING_IMPORTS}" ]; then
@@ -65,18 +70,18 @@ echo "🔍 Gate 2: Verifying transitive dependency & isolated go.mod sandbox res
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
-for pkg in "${CORE_PACKAGES[@]}"; do
+for pkg in "${ALL_CHECKED_PACKAGES[@]}"; do
   case "${pkg}" in
     consent|dataport|expirywatch|export|pdf|notifications|storage|scheduler)
       FORBIDDEN_PATTERN='github\.com/jackc/pgx|github\.com/gin-gonic/gin|github\.com/abeta-dev/go-fintech-india'
       FORBIDDEN_DESC='pgx, gin, go-fintech-india'
       ;;
-    audit|outbox)
+    audit|audit/pgstore|outbox|outbox/pgstore)
       FORBIDDEN_PATTERN='github\.com/gin-gonic/gin|github\.com/abeta-dev/go-fintech-india'
       FORBIDDEN_DESC='gin, go-fintech-india'
       ;;
     *)
-      echo "❌ Error: unknown core package '${pkg}'" >&2
+      echo "❌ Error: unknown package '${pkg}'" >&2
       exit 1
       ;;
   esac
@@ -90,11 +95,12 @@ for pkg in "${CORE_PACKAGES[@]}"; do
   fi
 
   # 2b. Isolated temporary go.mod consumer sandbox check
-  PKG_DIR="${TMP_DIR}/${pkg}"
+  PKG_SLUG="$(printf '%s' "${pkg}" | tr '/' '_')"
+  PKG_DIR="${TMP_DIR}/${PKG_SLUG}"
   mkdir -p "${PKG_DIR}"
   (
     cd "${PKG_DIR}"
-    GOWORK=off go mod init "verify_leaf_${pkg}" >/dev/null 2>&1
+    GOWORK=off go mod init "verify_leaf_${PKG_SLUG}" >/dev/null 2>&1
     cat << EOF > main.go
 package main
 
@@ -132,5 +138,5 @@ if [ "${FAILED_COUNT}" -ne 0 ]; then
   exit 1
 fi
 
-echo "✅ All ${#CORE_PACKAGES[@]} core packages satisfy zero sibling coupling and minimal-footprint dependency isolation!"
+echo "✅ All ${#CORE_PACKAGES[@]} core packages and ${#ADAPTER_PACKAGES[@]} adapter subpackages satisfy zero sibling coupling and minimal-footprint dependency isolation!"
 echo "========================================================"

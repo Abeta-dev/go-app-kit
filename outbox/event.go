@@ -33,6 +33,7 @@ type Event struct {
 	AggregateType string     `json:"aggregate_type"`
 	AggregateID   string     `json:"aggregate_id"`
 	EventType     string     `json:"event_type"`
+	DedupeKey     string     `json:"dedupe_key,omitempty"`
 	Payload       []byte     `json:"payload"`
 	Status        Status     `json:"status"`
 	RetryCount    int        `json:"retry_count"`

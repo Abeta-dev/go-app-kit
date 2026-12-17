@@ -326,8 +326,8 @@ func TestMemoryStore_PresignAndVerify(t *testing.T) {
 	if err := store.VerifyPresignedURL("https://objects.abeta.dev/public/%2e%2e/secret.pdf?expires=1&sig=abc", http.MethodGet, baseTime); !errors.Is(err, storage.ErrInvalidKey) {
 		t.Fatalf("expected ErrInvalidKey for encoded traversal key in URL, got %v", err)
 	}
-	if err := store.VerifyPresignedURL("https://objects.abeta.dev/invoices/INV-1.pdf?expires=1&sig=abc&bad=%zz", http.MethodGet, baseTime); !errors.Is(err, storage.ErrEmptySigningSecret) {
-		t.Fatalf("expected ErrEmptySigningSecret for malformed query string, got %v", err)
+	if err := store.VerifyPresignedURL("https://objects.abeta.dev/invoices/INV-1.pdf?expires=1&sig=abc&bad=%zz", http.MethodGet, baseTime); !errors.Is(err, storage.ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature for malformed query string, got %v", err)
 	}
 	if err := store.VerifyPresignedURL("https://objects.abeta.dev/invoices/INV-1.pdf", http.MethodGet, baseTime); !errors.Is(err, storage.ErrInvalidExpiry) {
 		t.Fatalf("expected ErrInvalidExpiry for missing query params, got %v", err)
@@ -342,8 +342,11 @@ func TestMemoryStore_PresignAndVerify(t *testing.T) {
 		t.Fatalf("expected ErrEmptyContentType when verifying GET URL as PUT without content_type, got %v", err)
 	}
 	tamperedURL := strings.Replace(getURL.URL, "sig="+getURL.Signature, "sig=00000000", 1)
-	if err := store.VerifyPresignedURL(tamperedURL, http.MethodGet, baseTime); !errors.Is(err, storage.ErrEmptySigningSecret) {
-		t.Fatalf("expected ErrEmptySigningSecret for tampered signature, got %v", err)
+	if err := store.VerifyPresignedURL(tamperedURL, http.MethodGet, baseTime); !errors.Is(err, storage.ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature for tampered signature, got %v", err)
+	}
+	if errors.Is(store.VerifyPresignedURL(tamperedURL, http.MethodGet, baseTime), storage.ErrEmptySigningSecret) {
+		t.Fatalf("invalid signature must never be misreported as ErrEmptySigningSecret")
 	}
 }
 

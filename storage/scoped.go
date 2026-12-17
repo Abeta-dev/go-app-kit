@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -279,10 +280,54 @@ func escapeKeyPath(key string) string {
 	return strings.Join(segments, "/")
 }
 
+func sameStore(a, b Store) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
+
+func (s *ScopedStore) tryPromoteViaCopier(ctx context.Context, store Store, copier Copier, srcKey, dstKey, expectedSHA256 string) (info ObjectInfo, handled bool, err error) {
+	srcMeta, err := store.Head(ctx, srcKey)
+	if err != nil {
+		return ObjectInfo{}, true, err
+	}
+	if maxBytes := inferStoreMaxObjectBytes(store); srcMeta.SizeBytes > maxBytes {
+		return ObjectInfo{}, true, ErrObjectTooLarge
+	}
+	if expectedSHA256 != "" {
+		if srcMeta.SHA256Hex == "" {
+			return ObjectInfo{}, false, nil
+		}
+		expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
+		if !hmac.Equal([]byte(strings.ToLower(srcMeta.SHA256Hex)), []byte(expected)) {
+			return ObjectInfo{}, true, ErrChecksumMismatch
+		}
+	}
+
+	if err := copier.Copy(ctx, srcKey, dstKey); err != nil {
+		return ObjectInfo{}, true, err
+	}
+	dstMeta, err := store.Head(ctx, dstKey)
+	if err != nil {
+		return ObjectInfo{}, true, err
+	}
+	if err := store.Delete(ctx, srcKey); err != nil {
+		return dstMeta, true, err
+	}
+	return dstMeta, true, nil
+}
+
 // Promote safely promotes a staged object at srcKey to dstKey (within or across scopes).
 // Both keys are validated via ValidateKey and scope prefix rules; if expectedSHA256 is non-empty,
 // the payload's actual SHA-256 hex digest is verified in constant time before writing to dstKey
-// (returning ErrChecksumMismatch on mismatch). Once dstKey is durably written, srcKey is deleted.
+// (returning ErrChecksumMismatch on mismatch). When srcKey and dstKey share the same backing
+// Store implementing Copier, Promote performs a zero-RAM server-side copy; otherwise it falls
+// back to bounded streaming copy. Once dstKey is durably written, srcKey is deleted.
 func (s *ScopedStore) Promote(ctx context.Context, srcKey, dstKey, expectedSHA256 string) (ObjectInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return ObjectInfo{}, err
@@ -298,6 +343,15 @@ func (s *ScopedStore) Promote(ctx context.Context, srcKey, dstKey, expectedSHA25
 	}
 	if srcKey == dstKey {
 		return ObjectInfo{}, ErrInvalidKey
+	}
+
+	if sameStore(srcStore, dstStore) {
+		if copier, ok := srcStore.(Copier); ok {
+			info, handled, copyErr := s.tryPromoteViaCopier(ctx, srcStore, copier, srcKey, dstKey, expectedSHA256)
+			if handled {
+				return info, copyErr
+			}
+		}
 	}
 
 	rc, srcMeta, err := srcStore.Get(ctx, srcKey)

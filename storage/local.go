@@ -312,6 +312,62 @@ func (s *LocalStore) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+var _ Copier = (*LocalStore)(nil)
+
+// Copy streams srcKey to dstKey on disk via atomic temp-file writes with zero full-object RAM buffering.
+func (s *LocalStore) Copy(ctx context.Context, srcKey, dstKey string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := ValidateKey(srcKey); err != nil {
+		return err
+	}
+	if err := ValidateKey(dstKey); err != nil {
+		return err
+	}
+	if srcKey == dstKey {
+		return ErrInvalidKey
+	}
+
+	srcObjPath, srcMetaPath := s.objectPaths(srcKey)
+	dstObjPath, dstMetaPath := s.objectPaths(dstKey)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	srcMeta, err := s.readMetaFile(srcMetaPath)
+	if err != nil {
+		return err
+	}
+	srcFile, err := s.fs.open(srcObjPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrObjectNotFound
+		}
+		return err
+	}
+	defer func() { _ = s.fs.closeFile(srcFile) }()
+
+	sizeBytes, digestHex, err := s.writeAtomicStream(dstObjPath, ".obj-*.tmp", s.maxObjectBytes, srcFile)
+	if err != nil {
+		return err
+	}
+
+	dstMeta := ObjectMeta{
+		Key:         dstKey,
+		ContentType: srcMeta.ContentType,
+		SizeBytes:   sizeBytes,
+		SHA256Hex:   digestHex,
+		CreatedAt:   s.now().UTC(),
+		Metadata:    cloneMetadata(srcMeta.Metadata),
+	}
+	metaJSON, _ := json.Marshal(dstMeta)
+	if _, _, err := s.writeAtomicStream(dstMetaPath, ".meta-*.tmp", int64(len(metaJSON)), bytes.NewReader(metaJSON)); err != nil {
+		return err
+	}
+	return nil
+}
+
 // PresignGet generates a deterministic HMAC-SHA256 presigned GET URL for downloading an object.
 func (s *LocalStore) PresignGet(ctx context.Context, key string, ttl time.Duration) (PresignedURL, error) {
 	return presignGet(ctx, s.baseURL, s.signingSecret, s.now, key, ttl)

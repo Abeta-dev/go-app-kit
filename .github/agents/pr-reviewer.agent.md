@@ -17,7 +17,7 @@ Before reviewing any diff, ground yourself in this fixed sequence:
 2. `docs/ARCHITECTURE.md` & `docs/VERSIONING.md` — Dependency isolation tiers, Ports & Adapters interfaces, and `N + 2` deprecation contract.
 3. `docs/FLOWS.md` — Concurrency, fencing, atomicity, and failure paths.
 4. `docs/CODEGRAPH.md` & matching `skills/go-app-kit-<pkg>/SKILL.md` — Exported symbols and package idioms.
-5. `llms.txt` — Published API inventory and companion pins (`go-libs v0.11.0`, `go-fintech-india v0.9.0`).
+5. `llms.txt` — Published API inventory and companion pins (`go-libs v0.12.0`, `go-fintech-india v0.10.0`).
 6. Targeted source/diff inspection to verify exact signatures, edge cases, and tests.
 
 ## Review Checklist
@@ -26,7 +26,7 @@ Before reviewing any diff, ground yourself in this fixed sequence:
 2. **Clean Architecture & Leaf-Import Isolation**:
    - Zero cross-sibling imports among the 10 core packages (`audit`, `consent`, `dataport`, `expirywatch`, `export`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`).
    - Lightweight packages (`consent`, `dataport`, `expirywatch`, `export`, `notifications`, `pdf`, `scheduler`, `storage`) never pull `pgx`, `gin`, or `go-fintech-india`.
-   - `audit` and `outbox` never pull `gin` or `go-fintech-india`.
+   - `audit`, `audit/pgstore`, `outbox`, and `outbox/pgstore` never pull `gin` or `go-fintech-india` (and adapter subpackages only import their parent package).
    - Zero `replace` directives in `go.mod`.
 3. **Concurrency & Resource Hygiene**:
    - Data-race freedom (`go test -race ./...`), mutex/channel lifecycle safety, graceful worker draining on `Close()` / context cancel, HTTP body closure (`bodyclose`), and `sync.Pool` `io.Discard` resets.

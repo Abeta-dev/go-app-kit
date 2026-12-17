@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -197,10 +198,13 @@ func TestResendSender_Send_ErrorPathsAndKeyRedaction(t *testing.T) {
 
 	const secretKey = "re_test_super_secret_token"
 
-	// 1. Non-2xx response with large body echoing API key (must be bounded and redacted)
+	// 1. Non-2xx response with large body echoing API key and recipient PII:
+	// must return structured *ProviderError without leaking raw body or PII!
+	const recipientPII = "sensitive-customer@example.com"
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "45")
 		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte("rate_limit_exceeded token=" + secretKey + " " + strings.Repeat("x", 2048)))
+		_, _ = w.Write([]byte(`{"name":"rate_limit_exceeded","message":"Too many requests for ` + recipientPII + ` token=` + secretKey + ` ` + strings.Repeat("x", 2048) + `"}`))
 	}))
 	defer ts.Close()
 
@@ -215,13 +219,19 @@ func TestResendSender_Send_ErrorPathsAndKeyRedaction(t *testing.T) {
 	err = sender.Send(context.Background(), Message{
 		Title:      "Rate Limit Test",
 		Body:       "Hello",
-		Recipients: []string{"user@example.com"},
+		Recipients: []string{recipientPII},
 	})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "resend api error (status 429)")
-	assert.Contains(t, err.Error(), "[REDACTED]")
+	var provErr *ProviderError
+	require.True(t, errors.As(err, &provErr))
+	assert.Equal(t, "resend", provErr.Provider)
+	assert.Equal(t, http.StatusTooManyRequests, provErr.StatusCode)
+	assert.Equal(t, "rate_limit_exceeded", provErr.Code)
+	assert.True(t, provErr.Retryable)
+	assert.Equal(t, 45*time.Second, provErr.RetryAfter)
+	assert.Contains(t, err.Error(), "resend api error (status 429, code rate_limit_exceeded)")
 	assert.NotContains(t, err.Error(), secretKey)
-	assert.LessOrEqual(t, len(err.Error()), maxResendErrorBodyBytes+128)
+	assert.NotContains(t, err.Error(), recipientPII)
 
 	// 2. Context canceled
 	ctx, cancel := context.WithCancel(context.Background())

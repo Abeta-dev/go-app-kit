@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-17
+
+### Added
+- audit: Added canonical length-prefixed hash-chaining v2 (`HashVersion`, `HashVersionV1`, `HashVersionV2`, `ComputeHashV2`, `VerifyChainV2`) covering the full event integrity envelope (`TenantID`, `Actor`, `BeforeState`, `AfterState`, `Diff`, `Metadata`, `PrevHash`), driver-agnostic persistence (`Store`, `ErrMissingStore`, `MemoryStore`, `NewMemoryStore`, `RecorderOption`, `WithWorkers`, `WithQueueSize`, `WithLogger`, `WithQueueFullPolicy`, `WithRecorderSyncFallbackTimeout`, `WithHashVersion`, `NewRecorder`), and `ValidateTableName`.
+- audit/pgstore: Added dedicated PostgreSQL adapter subpackage (`DBOperator`, `Option`, `WithTableName`, `Store`, `NewStore`, `Config`, `NewRecorder`) implementing `audit.Store` with cold-start tail-hash loading and tenant-scoped chain lookups.
+- outbox: Added driver-agnostic relay and enqueue adapters (`RelayStore`, `Enqueuer`, `Rescheduler`, `MemoryStore`, `MemoryStoreOption`, `WithMemoryLeaseDuration`, `WithMemoryClock`, `NewMemoryStore`, `ValidateTableName`), deferral without retry increment (`ErrDeferred`, `DeferError`, `DeferUntil`, `AsDeferUntil`), and pending-event coalescing via `DedupeKey`.
+- outbox/pgstore: Added dedicated PostgreSQL adapter subpackage (`ErrMissingDB`, `DBOperator`, `Option`, `WithTableName`, `WithLeaseDuration`, `WithDedupeKeySupport`, `Store`, `NewStore`) implementing `outbox.RelayStore`, `outbox.Rescheduler`, and `outbox.Enqueuer` with optional `DedupeKey` upsert coalescing (`outbox/ddl/003_outbox_dedupe_key.sql`).
+- storage: Added `ErrInvalidSignature` sentinel error and optional zero-RAM `Copier` capability interface (`Copy` implemented on `MemoryStore` and `LocalStore` and automatically utilized by `ScopedStore.Promote` when source and destination share a backing store).
+- notifications: Added structured PII-free provider errors and Resend metadata upgrades (`ProviderError`, `ResendTag`, `ResendSendResult`, `ErrResendInvalidTags`, `SendWithResult`), pre-resolved timezone methods on `QuietHours` (`IsQuietIn`, `NextAllowedTimeIn`), and Standard Webhooks / Svix signature verification (`HeaderStandardWebhookID`, `HeaderStandardWebhookTimestamp`, `HeaderStandardWebhookSignature`, `HeaderSvixID`, `HeaderSvixTimestamp`, `HeaderSvixSignature`, `ErrInvalidWebhookSecret`, `ErrMissingWebhookID`, `StandardWebhookOption`, `WithStandardWebhookTolerance`, `WithStandardWebhookClock`, `StandardWebhookVerifier`, `NewStandardWebhookVerifier`, `SignStandardWebhook`, `VerifyStandardWebhook`).
+- scheduler: Added multi-replica thundering-herd jitter (`WithJitter`, `WithRandInt64N`), optional periodic background lease renewal (`LeaseRenewer`, `WithLeaseRenewInterval`, implemented on `MemoryLeaseStore`), and completion lease release (`WithReleaseOnComplete`).
+
+### Fixed
+- audit: Fixed `pgRecorder` chain corruption bug by serializing writes under a context-cancelable semaphore, loading the persisted tail hash on cold start when the operator supports `QueryRow`, and never advancing in-memory `lastHash` before database persistence succeeds.
+- storage: Fixed `verifyPresignedURL` returning `ErrEmptySigningSecret` instead of `ErrInvalidSignature` on invalid HMAC signatures, malformed/duplicated signed query parameters, or unsafe control characters.
+- notifications: Removed raw upstream HTTP response bodies from `ResendSender` error strings so recipient PII and tokens can never leak into application logs, returning typed `*ProviderError` instead.
+
+### Deprecated
+- audit: Deprecated `audit.NewPGRecorder` since `v0.14.0` (remove in `>= v0.16.0`); use `github.com/abeta-dev/go-app-kit/audit/pgstore.NewRecorder` instead.
+- outbox: Deprecated `outbox.NewPGStore` since `v0.14.0` (remove in `>= v0.16.0`); use `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore` instead.
+
+### Changed
+- dependencies: Upgraded companion dependencies in `go.mod` to `github.com/abeta-dev/go-libs v0.12.0` (55 foundational packages) and `github.com/abeta-dev/go-fintech-india v0.10.0` (26 domain files, ITA 1961 ↔ ITA 2025 `taxref` concordance).
+- governance: Registered `audit/pgstore` and `outbox/pgstore` adapter subpackages across `scripts/check_leaf_imports.sh`, `scripts/check_docs_guardrails.sh`, `scripts/check_version.sh`, `.github/CODEOWNERS`, and `.github/module-agents.json`, and updated dependency truth pins to `go-libs v0.12.0` and `go-fintech-india v0.10.0`.
+
+### Documentation
+- docs: Regenerated `docs/CODEGRAPH.md` across all 10 core packages, 2 adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service` (`625` exported `file:line` AST symbols) and synchronized `README.md`, `AGENTS.md`, `SECURITY.md` (`0.14.x` Active / Current), `CONTRIBUTING.md`, `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/VERSIONING.md`, `docs/index.html`, `llms.txt`, `docs/llms.txt`, package READMEs, skills, and Copilot instructions to `v0.14.0`.
+
 ## [0.13.0] - 2026-12-16
 
 ### Added

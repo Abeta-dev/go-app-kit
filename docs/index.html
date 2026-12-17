@@ -1168,7 +1168,7 @@
       <a href="#" class="brand">
         <div class="brand-logo" aria-hidden="true">G</div>
         <span>go-app-kit</span>
-        <span class="brand-badge">v0.13.0</span>
+        <span class="brand-badge">v0.14.0</span>
       </a>
       <ul class="nav-links">
         <li><a href="#features">Features</a></li>
@@ -1204,13 +1204,13 @@
       <!-- Terminal Install Block -->
       <div class="install-box">
         <span class="install-prompt">$</span>
-        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.13.0</code>
-        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.13.0', this)">Copy</button>
+        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.14.0</code>
+        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.14.0', this)">Copy</button>
       </div>
 
       <!-- Badges Row -->
       <div class="badges-row">
-        <img src="https://img.shields.io/badge/release-v0.13.0-38bdf8.svg?logo=go" alt="Release v0.13.0">
+        <img src="https://img.shields.io/badge/release-v0.14.0-38bdf8.svg?logo=go" alt="Release v0.14.0">
         <img src="https://img.shields.io/badge/CI-passing-10b981.svg?logo=github-actions" alt="CI: Passing">
         <img src="https://img.shields.io/badge/Go-1.26.0-00ADD8.svg?logo=go" alt="Go 1.26.0">
         <img src="https://img.shields.io/badge/govulncheck-0%20vulns-10b981.svg" alt="0 Vulns">
@@ -1289,7 +1289,7 @@
               <span class="module-name">outbox</span>
               <span class="module-cov">100.0%</span>
             </div>
-            <div class="module-summary">PostgreSQL Transactional Outbox with SKIP LOCKED leasing, token fencing, and exponential backoff.</div>
+            <div class="module-summary">Driver-agnostic (RelayStore, MemoryStore) &amp; PostgreSQL (outbox/pgstore) Transactional Outbox with SKIP LOCKED leasing, DeferUntil rescheduling, and DedupeKey coalescing.</div>
           </div>
           <div class="module-item">
             <div class="module-item-top">
@@ -1303,14 +1303,14 @@
               <span class="module-name">notifications</span>
               <span class="module-cov">100.0%</span>
             </div>
-            <div class="module-summary">Multi-channel broker (SMTP, Brevo, Resend HTTP API, recipient QuietHours, 24h cascade, WhatsApp, SMS, Slack, HMAC Webhooks) via workerpool.</div>
+            <div class="module-summary">Multi-channel broker (Web Push, FCM, APNs, SMTP, Brevo, Resend tags/ProviderError, QuietHours *time.Location, 24h cascade, WhatsApp, SMS, Slack, HMAC &amp; Standard Webhooks/Svix) via workerpool.</div>
           </div>
           <div class="module-item">
             <div class="module-item-top">
               <span class="module-name">audit</span>
               <span class="module-cov">100.0%</span>
             </div>
-            <div class="module-summary">Range-partitioned PostgreSQL compliance audit trails with SHA-256 hash chaining, constant-time VerifyChain verification, trigger-enforced append-only constraints, and JSON diffing.</div>
+            <div class="module-summary">Driver-agnostic (Store, MemoryStore) &amp; partitioned PostgreSQL (audit/pgstore) compliance audit trails with SHA-256 v2 hash chaining (ComputeHashV2/VerifyChainV2), append-only triggers, and JSON diffing.</div>
           </div>
           <div class="module-item">
             <div class="module-item-top">
@@ -1324,14 +1324,14 @@
               <span class="module-name">storage</span>
               <span class="module-cov">100.0%</span>
             </div>
-            <div class="module-summary">In-memory, local atomic 0600 filesystem, &amp; dual-scope public/private storage with checksum Promote and attachment-safe HMAC-SHA256 presigned URLs.</div>
+            <div class="module-summary">In-memory, local atomic 0600 filesystem, &amp; dual-scope public/private storage with Copier zero-RAM checksum Promote and attachment-safe HMAC-SHA256 presigned URLs.</div>
           </div>
           <div class="module-item">
             <div class="module-item-top">
               <span class="module-name">scheduler</span>
               <span class="module-cov">100.0%</span>
             </div>
-            <div class="module-summary">Distributed &amp; local OS flock/PID-file lease-fenced periodic job scheduler with panic recovery and graceful draining.</div>
+            <div class="module-summary">Distributed &amp; local OS flock/PID-file lease-fenced periodic job scheduler with anti-herd jitter, LeaseRenewer background renewal, release-on-complete, panic recovery, and graceful draining.</div>
           </div>
           <div class="module-item">
             <div class="module-item-top">
@@ -1366,24 +1366,24 @@
         <div class="layer-card" style="border-color: rgba(245, 158, 11, 0.35); background: rgba(30, 41, 59, 0.7);">
           <div class="layer-header">
             <span class="layer-title">
-              <span style="color: #f59e0b;">●</span> Companion: go-fintech-india (v0.9.0)
+              <span style="color: #f59e0b;">●</span> Companion: go-fintech-india (v0.10.0)
             </span>
-            <span class="layer-pill" style="color: #f59e0b; border-color: rgba(245, 158, 11, 0.3);">23 Domain Files · Zero Deps</span>
+            <span class="layer-pill" style="color: #f59e0b; border-color: rgba(245, 158, 11, 0.3);">26 Domain Files · Zero Deps</span>
           </div>
           <div class="layer-desc">
-            Canonical statutory validation (318 exported symbols across 23 domain files): GSTIN mod-36, PAN, IFSC, Aadhaar Verhoeff D5, UPI VPAs, GST/TDS (Section 194R &amp; FY-aware thresholds), EPF/ESIC, Form 24Q, Tally Prime XML, Razorpay/Cashfree/PhonePe webhooks, and zero-allocation integer paise Money arithmetic.
+            Canonical statutory validation (26 domain files): GSTIN mod-36, PAN, IFSC, Aadhaar Verhoeff D5, UPI VPAs, GST/TDS (Section 194R &amp; FY-aware thresholds), ITA 1961 ↔ ITA 2025 taxref, EPF/ESIC, Form 24Q, Tally Prime XML, Razorpay/Cashfree/PhonePe webhooks, and zero-allocation integer paise Money arithmetic.
           </div>
         </div>
 
         <div class="layer-card" style="border-color: rgba(16, 185, 129, 0.35); background: rgba(30, 41, 59, 0.7);">
           <div class="layer-header">
             <span class="layer-title">
-              <span style="color: #10b981;">●</span> Layer 1: go-libs (v0.11.0)
+              <span style="color: #10b981;">●</span> Layer 1: go-libs (v0.12.0)
             </span>
-            <span class="layer-pill" style="color: #10b981; border-color: rgba(16, 185, 129, 0.3);">53 Packages · Systems Engineering</span>
+            <span class="layer-pill" style="color: #10b981; border-color: rgba(16, 185, 129, 0.3);">55 Packages · Systems Engineering</span>
           </div>
           <div class="layer-desc">
-            53 foundational packages for hardened concurrency and systems engineering: bounded workerpool, circuit breakers, sliding window rate limiters, Brotli/Gzip compression, AES-256-GCM field crypto, sharded SSE pub/sub, and SRE logging.
+            55 foundational packages for hardened concurrency and systems engineering: bounded workerpool, circuit breakers, sliding window rate limiters, Brotli/Gzip compression, ETag, loopback/tenant guards, feature flags, impersonation, PII masking, AES-256-GCM field crypto, sharded SSE pub/sub, and SRE logging.
           </div>
         </div>
       </div>
@@ -1453,9 +1453,9 @@
             Guarantees at-least-once message delivery without dual-write race conditions using PostgreSQL row-level lease fencing.
           </p>
           <ul class="feat-highlights">
-            <li><strong>Contention-Free Polling:</strong> <code>SELECT ... FOR UPDATE SKIP LOCKED</code> allows $N$ worker replicas to poll without lock contention.</li>
-            <li><strong>Lease-Token Fencing:</strong> UUID fencing tokens prevent lease clobbering by stale workers.</li>
-            <li><strong>Full-Jitter Exponential Backoff:</strong> Automatic retry policy with graceful transition of poison pills to <code>DEAD_LETTER</code>.</li>
+            <li><strong>Driver-Agnostic &amp; PostgreSQL Adapter:</strong> Pluggable <code>RelayStore</code>, optional <code>Rescheduler</code>, <code>NewMemoryStore</code>, and dedicated <code>outbox/pgstore.NewStore</code> with <code>FOR UPDATE SKIP LOCKED</code>.</li>
+            <li><strong><code>DeferUntil</code> &amp; <code>DedupeKey</code>:</strong> Reschedule deferred work without burning <code>retry_count</code> (<code>DeferUntil</code>/<code>AsDeferUntil</code>) and coalesce duplicate pending events via <code>DedupeKey</code>.</li>
+            <li><strong>Lease-Token Fencing &amp; Full-Jitter Backoff:</strong> UUID fencing tokens prevent stale worker clobbering while poison pills transition cleanly to <code>DEAD_LETTER</code>.</li>
             <li><strong>Workerpool Integration:</strong> Directly powered by <code>go-libs/workerpool</code> for bounded background concurrency.</li>
           </ul>
         </div>
@@ -1515,11 +1515,10 @@
             Unified multi-channel alert broker supporting synchronous and asynchronous delivery powered by bounded workerpools.
           </p>
           <ul class="feat-highlights">
-            <li><strong>Web Push (RFC 8291/8292) &amp; FCM HTTP v1:</strong> Zero-dependency Go stdlib <code>aes128gcm</code> + ES256 VAPID (<code>NewWebPushSender</code>), pure-stdlib RS256 OAuth2 FCM v1 (<code>NewFCMSender</code>), <code>urlguard</code> SSRF endpoint allowlisting, <code>ValidateClickPath</code> open-redirect guard, and <code>PushDispatcher</code> dead-token auto-revocation.</li>
-            <li><strong>SMTP, Brevo, Resend, WhatsApp &amp; DLT SMS:</strong> RFC 2822 MIME, HTML-escaped Brevo v3 email, pure-stdlib Resend <code>POST /emails</code> (<code>Idempotency-Key</code>, key-redacted bounded errors), Meta WhatsApp text &amp; strict JSON template dispatch, Indian DLT SMS, non-redirecting HTTP clients, secret-redacted error snippets, and 1 MiB response-body caps.</li>
-            <li><strong>Fallback Chain, Quiet Hours &amp; Push-First Cascade:</strong> Priority <code>SendWithFallback</code>, DST-safe recipient-timezone <code>QuietHours</code> deferral, and cost-aware <code>EvaluateCascadeWithPush</code> / <code>EvaluateCascade</code> routing.</li>
-            <li><strong>Slack &amp; HMAC Webhooks:</strong> Priority-colored Slack blocks plus <code>X-Signature-SHA256</code> tamper-proofing and constant-time replay-window verification.</li>
-            <li><strong>Asynchronous Fan-out:</strong> Non-blocking broker dispatching via bounded worker queues keeping APIs sub-20ms.</li>
+            <li><strong>Web Push (RFC 8291/8292), FCM HTTP v1 &amp; APNs:</strong> Zero-dependency Go stdlib <code>aes128gcm</code> + ES256 VAPID, RS256 OAuth2 FCM v1, direct APNs HTTP/2 <code>.p8</code>, and <code>PushDispatcher</code> dead-token auto-revocation.</li>
+            <li><strong>Hardened Resend, Brevo, SMTP, WhatsApp &amp; DLT SMS:</strong> Resend <code>POST /emails</code> adds typed <code>ResendTag</code>, message ID capture (<code>SendWithResult</code>/<code>OnSent</code>), and PII-free structured <code>*ProviderError</code> alongside HTML-escaped Brevo, Meta WhatsApp templates, and Indian DLT SMS.</li>
+            <li><strong>Fallback Chain, <code>*time.Location</code> Quiet Hours &amp; Push-First Cascade:</strong> Priority <code>SendWithFallback</code>, DST-safe <code>IsQuietIn</code>/<code>NextAllowedTimeIn</code>, and cost-aware <code>EvaluateCascadeWithPush</code>.</li>
+            <li><strong>HMAC &amp; Standard Webhooks / Svix Verification:</strong> Constant-time <code>WebhookVerifier</code> plus <code>StandardWebhookVerifier</code> supporting <code>whsec_&lt;base64&gt;</code>, <code>webhook-*</code>/<code>svix-*</code> headers, multi-key rotation, and replay tolerance.</li>
           </ul>
         </div>
         <div class="feat-action">
@@ -1547,9 +1546,9 @@
             Enterprise compliance audit logging with partitioned PostgreSQL persistence, append-only triggers, and JSON state diffing.
           </p>
           <ul class="feat-highlights">
-            <li><strong>Partitioned Storage &amp; SHA-256 Chain Verification:</strong> Range-partitioned by <code>created_at</code> with append-only triggers plus <code>ComputeHash</code>, <code>ResolveEventHashes</code>, and constant-time <code>VerifyChain</code> tamper detection.</li>
-            <li><strong>JSON State Diffing:</strong> <code>ComputeDiff</code> automatically calculates field-level before-and-after property deltas.</li>
-            <li><strong>Context Extraction:</strong> Automatically captures Actor identity, IP address, and comments without polluting domain interfaces.</li>
+            <li><strong>Driver-Agnostic &amp; PostgreSQL Adapter:</strong> Pluggable <code>audit.Store</code>, <code>NewMemoryStore</code>, <code>NewRecorder</code>, and dedicated range-partitioned <code>audit/pgstore.NewRecorder</code> with cold-start tail hydration and commit-after-persist safety.</li>
+            <li><strong>Collision-Free SHA-256 V2 Hash Chaining:</strong> <code>ComputeHashV2</code> and <code>VerifyChainV2</code> use domain-separated length-prefixed framing and canonical JSON over the full event integrity envelope alongside v1 compatibility.</li>
+            <li><strong>JSON State Diffing &amp; Context Extraction:</strong> <code>ComputeDiff</code> captures before/after deltas while automatically extracting Actor identity, IP address, and comments from context.</li>
             <li><strong>Asynchronous Ingestion:</strong> Decoupled queue prevents slow audit queries from slowing down business transactions.</li>
           </ul>
         </div>
@@ -1609,10 +1608,10 @@
             Zero-leak object storage and HMAC-SHA256 presigned URL engine for archiving compiled PDF tax invoices and streaming CSV reports.
           </p>
           <ul class="feat-highlights">
-            <li><strong>Local Atomic Filesystem Store:</strong> <code>NewLocalStore</code> streams into sibling temp files with <code>0600</code> permissions, calls <code>fsync</code>, and atomically renames payload + metadata sidecar.</li>
-            <li><strong>Dual-Scope Isolation &amp; Staged Promotion:</strong> <code>NewScopedStore</code> isolates <code>public/</code> vs. <code>private/</code> stores (<code>ErrScopeViolation</code>) and promotes verified uploads via <code>Promote</code> (<code>ErrChecksumMismatch</code>).</li>
+            <li><strong>Local Atomic Filesystem Store &amp; <code>Copier</code>:</strong> <code>NewLocalStore</code> streams into sibling <code>0600</code> temp files with <code>fsync</code> + atomic rename, and both <code>LocalStore</code> and <code>MemoryStore</code> implement optional <code>Copier</code>.</li>
+            <li><strong>Dual-Scope Isolation &amp; Zero-RAM <code>Promote</code>:</strong> <code>NewScopedStore</code> isolates <code>public/</code> vs. <code>private/</code> stores (<code>ErrScopeViolation</code>) and promotes checksum-verified uploads via <code>Copier.Copy</code> when sharing a backing store (<code>ErrChecksumMismatch</code>).</li>
             <li><strong>Path-Traversal Guard &amp; SHA-256 Digests:</strong> <code>ValidateKey</code> blocks traversal segments, backslashes, and null bytes while computing <code>SHA256Hex</code> under bounded byte limits.</li>
-            <li><strong>Attachment-Safe HMAC Presigned URLs:</strong> <code>PresignGet</code>, <code>PresignPut</code>, and <code>PresignGetWithOptions</code> bind sanitized <code>Content-Disposition</code> &amp; <code>response-content-type</code> inside constant-time <code>VerifyPresignedURL</code>.</li>
+            <li><strong>Attachment-Safe HMAC Presigned URLs:</strong> <code>PresignGet</code>, <code>PresignPut</code>, and <code>PresignGetWithOptions</code> verify signatures with <code>hmac.Equal</code> and return explicit <code>ErrInvalidSignature</code> on tampering.</li>
           </ul>
         </div>
         <div class="feat-action">
@@ -1641,8 +1640,8 @@
           </p>
           <ul class="feat-highlights">
             <li><strong>Local OS <code>flock</code> + PID Store:</strong> <code>NewFileLeaseStore</code> provides crash-safe single-machine cross-process exclusion (LaunchAgent + desktop GUI/CLI) with <code>0600</code> lock files.</li>
-            <li><strong>Distributed Lease Fencing:</strong> <code>LeaseStore.TryAcquire</code> ensures only one replica executes a scheduled job per lease TTL window.</li>
-            <li><strong>Panic Recovery Barrier:</strong> Converts panics inside <code>JobFunc</code> into structured errors routed to <code>WithErrorHandler</code>.</li>
+            <li><strong>Anti-Herd Jitter &amp; Background Lease Renewal:</strong> <code>WithJitter</code> spreads multi-replica wakeups while optional <code>LeaseRenewer</code> periodically renews leases during long-running jobs and cancels on lost lease.</li>
+            <li><strong>Release-on-Complete &amp; Panic Recovery:</strong> Opt-in <code>WithReleaseOnComplete</code> releases leases immediately after runs while a <code>recover()</code> barrier routes panics to <code>WithErrorHandler</code>.</li>
             <li><strong>Graceful Shutdown:</strong> <code>Start(ctx)</code> halts tickers on context cancellation and waits for all in-flight jobs to drain.</li>
           </ul>
         </div>
@@ -1758,7 +1757,7 @@
             <span style="color: #fbbf24;">import "github.com/abeta-dev/go-fintech-india"</span>
           </div>
           <p class="feat-desc">
-            Zero-dependency statutory Indian domain primitives (v0.9.0 · 23 domain files including Section 194R &amp; FY-aware TDS, EPF/ESIC, Form 24Q, Tally Prime XML, and PII redaction): Verhoeff D5, GSTIN Mod-36, UPI VPAs, IFSC banking checks, and exact integer paise currency calculations.
+            Zero-dependency statutory Indian domain primitives (v0.10.0 · 26 domain files including Section 194R &amp; FY-aware TDS, ITA 1961 ↔ ITA 2025 taxref, EPF/ESIC, Form 24Q, Tally Prime XML, and PII redaction): Verhoeff D5, GSTIN Mod-36, UPI VPAs, IFSC banking checks, and exact integer paise currency calculations.
           </p>
           <ul class="feat-highlights">
             <li><strong>Verhoeff D5 Dihedral:</strong> Official UIDAI Aadhaar algorithm with checksum verification and privacy masking.</li>
@@ -2300,20 +2299,32 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>notifications</code></strong></td>
-            <td>Multi-channel notification broker (SMTP, Brevo, Resend HTTP API, QuietHours, 24h cascade, WhatsApp, SMS, Slack, HMAC Webhooks)</td>
+            <td>Multi-channel notification broker (Web Push, FCM, APNs, SMTP, Brevo, Resend tags/<code>*ProviderError</code>, <code>QuietHours</code>, 24h cascade, WhatsApp, SMS, Slack, HMAC &amp; Standard Webhooks/Svix)</td>
             <td><code>go-libs/workerpool</code></td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
           <tr>
             <td><strong><code>outbox</code></strong></td>
-            <td>PostgreSQL transactional outbox engine with row-level locked poller & lease fencing</td>
-            <td><code>jackc/pgx/v5</code></td>
+            <td>Driver-agnostic transactional outbox ports (<code>RelayStore</code>, <code>Rescheduler</code>, <code>MemoryStore</code>), <code>DeferUntil</code>, <code>DedupeKey</code> &amp; relay</td>
+            <td><code>jackc/pgx/v5</code> (legacy shim)</td>
+            <td><span class="badge-pill badge-green">100.0%</span></td>
+          </tr>
+          <tr>
+            <td><strong><code>outbox/pgstore</code></strong></td>
+            <td>PostgreSQL transactional outbox adapter with <code>SKIP LOCKED</code> leasing, <code>Rescheduler</code> &amp; optional <code>DedupeKey</code> coalescing</td>
+            <td><code>outbox</code>, <code>jackc/pgx/v5</code></td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
           <tr>
             <td><strong><code>audit</code></strong></td>
-            <td>Partitioned PostgreSQL audit logging with automated JSON diffing, SHA-256 hash-chaining &amp; <code>VerifyChain</code> tamper verification, and append-only triggers</td>
-            <td><code>jackc/pgx/v5</code></td>
+            <td>Driver-agnostic compliance audit engine (<code>Store</code>, <code>MemoryStore</code>, <code>NewRecorder</code>) with JSON diffing &amp; SHA-256 v2 hash-chain verification</td>
+            <td><code>jackc/pgx/v5</code> (legacy shim)</td>
+            <td><span class="badge-pill badge-green">100.0%</span></td>
+          </tr>
+          <tr>
+            <td><strong><code>audit/pgstore</code></strong></td>
+            <td>Range-partitioned PostgreSQL audit store adapter with cold-start tail hydration &amp; commit-after-persist safety</td>
+            <td><code>audit</code>, <code>jackc/pgx/v5</code></td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
           <tr>
@@ -2324,13 +2335,13 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>storage</code></strong></td>
-            <td>In-memory, local atomic 0600 filesystem, &amp; dual-scope public/private object storage with checksum Promote &amp; attachment-safe HMAC-SHA256 presigned URLs</td>
+            <td>In-memory, local atomic 0600 filesystem, &amp; dual-scope public/private object storage with <code>Copier</code> zero-RAM Promote &amp; HMAC-SHA256 presigned URLs</td>
             <td>Zero external</td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
           <tr>
             <td><strong><code>scheduler</code></strong></td>
-            <td>Distributed &amp; local OS flock/PID lease-fenced periodic job scheduler with panic recovery &amp; graceful draining</td>
+            <td>Distributed &amp; local OS flock/PID lease-fenced periodic job scheduler with jitter, <code>LeaseRenewer</code>, release-on-complete &amp; panic recovery</td>
             <td>Zero external</td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
@@ -2360,7 +2371,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>go-fintech-india</code></strong> <span class="badge-pill badge-cyan" style="font-size: 0.7rem; padding: 2px 6px;">Companion</span></td>
-            <td>Independent statutory foundation (v0.9.0 · 23 domain files: GSTIN, PAN, Aadhaar Verhoeff D5, IFSC, Money, GST/TDS, EPF/ESIC, Form 24Q, Tally XML)</td>
+            <td>Independent statutory foundation (v0.10.0 · 26 domain files: GSTIN, PAN, Aadhaar Verhoeff D5, IFSC, Money, GST/TDS, ITA 1961 ↔ ITA 2025 taxref, EPF/ESIC, Form 24Q, Tally XML)</td>
             <td>Zero external</td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
@@ -2385,7 +2396,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <div class="brand">
             <div class="brand-logo">G</div>
             <span>go-app-kit</span>
-            <span class="brand-badge">v0.13.0</span>
+            <span class="brand-badge">v0.14.0</span>
           </div>
           <p>
             Production-grade enterprise application and business domain accelerator kit for Go. Hardened statutory validations, transactional outbox, multi-channel alerts, zero-disk document compilation, presigned object storage, and lease-fenced job scheduling.
@@ -2412,10 +2423,10 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
         <div class="footer-col">
           <h4>Ecosystem &amp; Grounding</h4>
           <ul>
-            <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (53 Packages · v0.11.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (23 Domain Files · v0.9.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (10 Packages · v0.13.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.6.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (55 Packages · v0.12.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (26 Domain Files · v0.10.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (10 Core + 2 PG Adapters · v0.14.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.7.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/FLOWS.md" target="_blank" rel="noopener noreferrer">Execution Flows</a></li>
