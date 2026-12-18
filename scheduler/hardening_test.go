@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,15 +11,19 @@ import (
 )
 
 type stubRenewStore struct {
-	mu         sync.Mutex
-	acquireOK  bool
-	renewFn    func(ctx context.Context, jobName, nodeID string, ttl time.Duration) (bool, error)
-	releaseErr error
-	releaseCnt atomic.Int32
-	renewCalls atomic.Int32
+	mu           sync.Mutex
+	acquireOK    bool
+	tryAcquireFn func(ctx context.Context, jobName, nodeID string, now time.Time, ttl time.Duration) (bool, error)
+	renewFn      func(ctx context.Context, jobName, nodeID string, ttl time.Duration) (bool, error)
+	releaseErr   error
+	releaseCnt   atomic.Int32
+	renewCalls   atomic.Int32
 }
 
 func (s *stubRenewStore) TryAcquire(ctx context.Context, jobName, nodeID string, now time.Time, ttl time.Duration) (bool, error) {
+	if s.tryAcquireFn != nil {
+		return s.tryAcquireFn(ctx, jobName, nodeID, now, ttl)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.acquireOK, nil
@@ -253,8 +258,9 @@ func TestScheduler_LeaseRenewal_And_ReleaseOnComplete(t *testing.T) {
 
 	// 3. Tiny LeaseTTL (LeaseTTL / 3 == 0 fallback) + non-LeaseRenewer store
 	t.Run("tiny LeaseTTL fallback and non-renewer store", func(t *testing.T) {
+		fixedNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 		store := &stubRenewStore{acquireOK: true}
-		sched, _ := NewScheduler(store, "node-1")
+		sched, _ := NewScheduler(store, "node-1", WithClock(func() time.Time { return fixedNow }))
 		_ = sched.Register(JobConfig{
 			Name:     "tiny-ttl",
 			Interval: time.Second,
@@ -275,6 +281,164 @@ func TestScheduler_LeaseRenewal_And_ReleaseOnComplete(t *testing.T) {
 		})
 		if ran, err := schedNR.RunOnce(ctx, "nr-job"); !ran || err != nil || nr.releaseCnt.Load() != 1 {
 			t.Fatalf("nonRenewStore RunOnce failed: ran=%v err=%v rel=%d", ran, err, nr.releaseCnt.Load())
+		}
+	})
+
+	// 4. Blocking Renew mock: watchdog cancels jobCtx promptly at LeaseTTL and Renew ctx hits deadline
+	t.Run("blocking renew cancels jobCtx at LeaseTTL via deadline watchdog", func(t *testing.T) {
+		var renewCtxErr atomic.Value
+		store := &stubRenewStore{
+			acquireOK: true,
+			renewFn: func(renewCtx context.Context, jobName, nodeID string, ttl time.Duration) (bool, error) {
+				<-renewCtx.Done()
+				renewCtxErr.Store(renewCtx.Err())
+				return false, renewCtx.Err()
+			},
+		}
+		sched, err := NewScheduler(store, "node-hung-renew", WithLeaseRenewInterval(5*time.Millisecond))
+		if err != nil {
+			t.Fatalf("NewScheduler: %v", err)
+		}
+		_ = sched.Register(JobConfig{
+			Name:     "hung-renew-job",
+			Interval: time.Second,
+			LeaseTTL: 30 * time.Millisecond,
+			Fn: func(jobCtx context.Context) error {
+				select {
+				case <-jobCtx.Done():
+					return jobCtx.Err()
+				case <-time.After(500 * time.Millisecond):
+					return errors.New("jobCtx was not canceled by lease watchdog")
+				}
+			},
+		})
+		start := time.Now()
+		ran, runErr := sched.RunOnce(ctx, "hung-renew-job")
+		elapsed := time.Since(start)
+		if !ran || !errors.Is(runErr, context.Canceled) {
+			t.Fatalf("expected context.Canceled from watchdog, got ran=%v err=%v", ran, runErr)
+		}
+		if elapsed > 300*time.Millisecond {
+			t.Fatalf("watchdog took too long to cancel hung renew job: %v", elapsed)
+		}
+		if gotErr, _ := renewCtxErr.Load().(error); gotErr == nil {
+			t.Fatalf("expected hung Renew call context to be canceled/expired")
+		}
+	})
+
+	// 5. Non-LeaseRenewer store (e.g. FileLeaseStore) cancels jobCtx promptly at LeaseTTL
+	t.Run("non-renewer store cancels jobCtx at LeaseTTL", func(t *testing.T) {
+		nr := &nonRenewStore{}
+		schedNR, err := NewScheduler(nr, "node-nr-deadline")
+		if err != nil {
+			t.Fatalf("NewScheduler: %v", err)
+		}
+		_ = schedNR.Register(JobConfig{
+			Name:     "nr-deadline-job",
+			Interval: time.Second,
+			LeaseTTL: 25 * time.Millisecond,
+			Fn: func(jobCtx context.Context) error {
+				select {
+				case <-jobCtx.Done():
+					return jobCtx.Err()
+				case <-time.After(500 * time.Millisecond):
+					return errors.New("non-renewer jobCtx was not canceled at LeaseTTL")
+				}
+			},
+		})
+		ran, runErr := schedNR.RunOnce(ctx, "nr-deadline-job")
+		if !ran || !errors.Is(runErr, context.Canceled) {
+			t.Fatalf("expected context.Canceled at LeaseTTL for non-renewer store, got ran=%v err=%v", ran, runErr)
+		}
+	})
+
+	// 6. Slow TryAcquire / clock jump past LeaseTTL cancels immediately without split-brain
+	t.Run("slow TryAcquire and clock jumps past leaseDeadline cancel jobCtx", func(t *testing.T) {
+		var mu sync.Mutex
+		now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+		clock := func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return now
+		}
+
+		// Case A: TryAcquire consumes entire LeaseTTL before returning
+		slowAcquireStore := &stubRenewStore{
+			tryAcquireFn: func(context.Context, string, string, time.Time, time.Duration) (bool, error) {
+				mu.Lock()
+				now = now.Add(2 * time.Second)
+				mu.Unlock()
+				return true, nil
+			},
+		}
+		schedA, _ := NewScheduler(slowAcquireStore, "node-slow-acq", WithClock(clock))
+		_ = schedA.Register(JobConfig{
+			Name:     "slow-acq-job",
+			Interval: time.Second,
+			LeaseTTL: time.Second,
+			Fn: func(jobCtx context.Context) error {
+				return jobCtx.Err()
+			},
+		})
+		if ran, err := schedA.RunOnce(ctx, "slow-acq-job"); !ran || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected pre-canceled jobCtx when TryAcquire exceeds LeaseTTL, got ran=%v err=%v", ran, err)
+		}
+
+		// Case B: Clock jumps past leaseDeadline before renew tick (rem <= 0)
+		mu.Lock()
+		now = time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+		mu.Unlock()
+		jumpBeforeRenewStore := &stubRenewStore{acquireOK: true}
+		schedB, _ := NewScheduler(jumpBeforeRenewStore, "node-jump-before", WithClock(clock), WithLeaseRenewInterval(5*time.Millisecond))
+		_ = schedB.Register(JobConfig{
+			Name:     "jump-before-renew",
+			Interval: time.Second,
+			LeaseTTL: time.Minute,
+			Fn: func(jobCtx context.Context) error {
+				mu.Lock()
+				now = now.Add(2 * time.Minute)
+				mu.Unlock()
+				select {
+				case <-jobCtx.Done():
+					return jobCtx.Err()
+				case <-time.After(500 * time.Millisecond):
+					return errors.New("expected cancellation on rem <= 0")
+				}
+			},
+		})
+		if ran, err := schedB.RunOnce(ctx, "jump-before-renew"); !ran || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled on rem <= 0, got ran=%v err=%v", ran, err)
+		}
+
+		// Case C: Renew takes longer than LeaseTTL and still returns (true, nil) (nextRem <= 0)
+		mu.Lock()
+		now = time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+		mu.Unlock()
+		slowRenewStore := &stubRenewStore{
+			acquireOK: true,
+			renewFn: func(context.Context, string, string, time.Duration) (bool, error) {
+				mu.Lock()
+				now = now.Add(2 * time.Minute)
+				mu.Unlock()
+				return true, nil
+			},
+		}
+		schedC, _ := NewScheduler(slowRenewStore, "node-slow-renew-ok", WithClock(clock), WithLeaseRenewInterval(5*time.Millisecond))
+		_ = schedC.Register(JobConfig{
+			Name:     "slow-renew-ok",
+			Interval: time.Second,
+			LeaseTTL: time.Minute,
+			Fn: func(jobCtx context.Context) error {
+				select {
+				case <-jobCtx.Done():
+					return jobCtx.Err()
+				case <-time.After(500 * time.Millisecond):
+					return errors.New("expected cancellation on nextRem <= 0")
+				}
+			},
+		})
+		if ran, err := schedC.RunOnce(ctx, "slow-renew-ok"); !ran || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled on nextRem <= 0, got ran=%v err=%v", ran, err)
 		}
 	})
 }
@@ -371,5 +535,50 @@ func TestScheduler_Jitter(t *testing.T) {
 	}
 	if canceledRuns.Load() != 0 {
 		t.Fatalf("expected 0 runs when canceled during startup stagger, got %d", canceledRuns.Load())
+	}
+
+	// Regression: WithJitter(math.MaxInt64) must never panic on int64 overflow or wrap negative into a busy-spin
+	maxSched, err := NewScheduler(store, "node-max-jitter", WithJitter(time.Duration(math.MaxInt64)))
+	if err != nil {
+		t.Fatalf("NewScheduler max jitter: %v", err)
+	}
+	if d := maxSched.nextJitter(); d < 0 {
+		t.Fatalf("expected non-negative jitter for math.MaxInt64, got %v", d)
+	}
+	if got := addDurationCapped(time.Second, time.Duration(math.MaxInt64)-1); got != time.Duration(math.MaxInt64) {
+		t.Fatalf("expected capped MaxInt64 duration, got %v", got)
+	}
+	var overflowRuns atomic.Int32
+	overflowSched, err := NewScheduler(
+		store,
+		"node-overflow-loop",
+		WithJitter(time.Duration(math.MaxInt64)),
+		WithRandInt64N(func(n int64) int64 {
+			if overflowRuns.Load() == 0 {
+				return 0 // pass startup stagger immediately
+			}
+			return math.MaxInt64 - 1 // trigger Interval + jitter overflow guard
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewScheduler overflow loop: %v", err)
+	}
+	_ = overflowSched.Register(JobConfig{
+		Name:       "overflow-guarded",
+		Interval:   time.Second,
+		LeaseTTL:   time.Second,
+		RunOnStart: true,
+		Fn: func(context.Context) error {
+			overflowRuns.Add(1)
+			return nil
+		},
+	})
+	ovCtx, ovCancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer ovCancel()
+	if err := overflowSched.Start(ovCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+	if overflowRuns.Load() != 1 {
+		t.Fatalf("expected exactly 1 run without overflow busy-spin, got %d", overflowRuns.Load())
 	}
 }

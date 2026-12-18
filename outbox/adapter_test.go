@@ -157,13 +157,28 @@ func TestMemoryStore_EnqueueDedupeLeaseAndReschedule(t *testing.T) {
 	require.Len(t, batch2, 1)
 	assert.Equal(t, "digest:user-1", batch2[0].DedupeKey)
 
-	// MarkFailed non-final increments retry_count, then final transitions to dead_letter
+	// MarkFailed non-final increments retry_count, coalescing a fresh payload resets retry_count/last_error,
+	// then final transitions to dead_letter
 	require.NoError(t, store.MarkFailed(ctx, batch2[0].ID, "tmp", now, false, *batch2[0].LeaseToken))
+	require.NoError(t, store.Enqueue(ctx, outbox.Event{
+		AggregateType: "Digest",
+		AggregateID:   "user-1",
+		EventType:     "OfflineDigest",
+		DedupeKey:     "digest:user-1",
+		Payload:       []byte(`{"count":3}`),
+		MaxRetries:    5,
+	}))
 	batch3, err := store.FetchPendingBatch(ctx, 10)
 	require.NoError(t, err)
 	require.Len(t, batch3, 1)
-	assert.Equal(t, 1, batch3[0].RetryCount)
-	require.NoError(t, store.MarkFailed(ctx, batch3[0].ID, "fatal", now, true, *batch3[0].LeaseToken))
+	assert.Equal(t, 0, batch3[0].RetryCount, "coalesced payload must reset stale retry_count")
+	assert.Empty(t, batch3[0].LastError, "coalesced payload must clear stale last_error")
+	require.NoError(t, store.MarkFailed(ctx, batch3[0].ID, "tmp2", now, false, *batch3[0].LeaseToken))
+	batch3b, err := store.FetchPendingBatch(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, batch3b, 1)
+	assert.Equal(t, 1, batch3b[0].RetryCount)
+	require.NoError(t, store.MarkFailed(ctx, batch3b[0].ID, "fatal", now, true, *batch3b[0].LeaseToken))
 
 	// Advance clock to deferTo -> ord-old becomes due with RetryCount still 0
 	now = deferTo

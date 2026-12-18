@@ -11,8 +11,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/mail"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -289,7 +290,7 @@ func resolveResendTags(defaultTags []ResendTag, metadata map[string]string) ([]R
 				metaKeys = append(metaKeys, k)
 			}
 		}
-		sort.Strings(metaKeys)
+		slices.Sort(metaKeys)
 		for _, k := range metaKeys {
 			collected = append(collected, ResendTag{
 				Name:  strings.TrimPrefix(k, "tag:"),
@@ -347,7 +348,7 @@ func buildResendPayload(msg Message, fromName, fromEmail string, defaultTags []R
 
 	from := fromEmail
 	if fromName != "" {
-		from = fmt.Sprintf("%s <%s>", fromName, fromEmail)
+		from = (&mail.Address{Name: fromName, Address: fromEmail}).String()
 	}
 
 	htmlBody := msg.HTMLBody

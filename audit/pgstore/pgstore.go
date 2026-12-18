@@ -131,6 +131,8 @@ func (s *Store) Append(ctx context.Context, event audit.Event) error {
 	}
 	if event.TenantID != "" {
 		meta["tenant_id"] = event.TenantID
+	} else {
+		delete(meta, "tenant_id")
 	}
 	metaJSON, _ := json.Marshal(meta)
 

@@ -59,19 +59,23 @@ func WithDedupeKeySupport(enable bool) Option {
 // Store is the PostgreSQL implementation of outbox.RelayStore, outbox.Rescheduler,
 // and outbox.Enqueuer using FOR UPDATE SKIP LOCKED and UUID lease_token fencing.
 type Store struct {
-	db                       DBOperator
-	tableName                string
-	leaseDuration            time.Duration
-	dedupeKeySupport         bool
-	initErr                  error
-	base                     outbox.Store
-	rescheduler              outbox.Rescheduler
-	insertDedupeQuery        string
-	fetchDedupeQuery         string
-	markFailedDedupeFenced   string
-	markFailedDedupeUnfenced string
-	rescheduleDedupeFenced   string
-	rescheduleDedupeUnfenced string
+	db                            DBOperator
+	tableName                     string
+	leaseDuration                 time.Duration
+	dedupeKeySupport              bool
+	initErr                       error
+	base                          outbox.Store
+	rescheduler                   outbox.Rescheduler
+	insertDedupeQuery             string
+	fetchDedupeQuery              string
+	markFailedDedupeFenced        string
+	markFailedDedupeUnfenced      string
+	markFailedClearDedupeFenced   string
+	markFailedClearDedupeUnfenced string
+	rescheduleDedupeFenced        string
+	rescheduleDedupeUnfenced      string
+	rescheduleClearDedupeFenced   string
+	rescheduleClearDedupeUnfenced string
 }
 
 var (
@@ -135,12 +139,26 @@ func (s *Store) precomputeDedupeQueries() {
 		    dedupe_key = %s`, s.tableName, dedupeClearExpr)
 	s.markFailedDedupeFenced, s.markFailedDedupeUnfenced = fencedUpdatePair(failUpdate, "o.id = $4", "o.id = $4 AND o.lease_token = $5")
 
+	failClearUpdate := fmt.Sprintf(`
+		UPDATE %s AS o
+		SET status = $1, retry_count = retry_count + 1, last_error = $2,
+		    scheduled_at = $3, next_retry_at = $3, locked_until = NULL, lease_token = NULL,
+		    dedupe_key = NULL`, s.tableName)
+	s.markFailedClearDedupeFenced, s.markFailedClearDedupeUnfenced = fencedUpdatePair(failClearUpdate, "o.id = $4", "o.id = $4 AND o.lease_token = $5")
+
 	reschedUpdate := fmt.Sprintf(`
 		UPDATE %s AS o
 		SET status = 'PENDING', last_error = $1,
 		    scheduled_at = $2, next_retry_at = $2, locked_until = NULL, lease_token = NULL,
 		    dedupe_key = %s`, s.tableName, dedupeClearExpr)
 	s.rescheduleDedupeFenced, s.rescheduleDedupeUnfenced = fencedUpdatePair(reschedUpdate, "o.id = $3", "o.id = $3 AND o.lease_token = $4")
+
+	reschedClearUpdate := fmt.Sprintf(`
+		UPDATE %s AS o
+		SET status = 'PENDING', last_error = $1,
+		    scheduled_at = $2, next_retry_at = $2, locked_until = NULL, lease_token = NULL,
+		    dedupe_key = NULL`, s.tableName)
+	s.rescheduleClearDedupeFenced, s.rescheduleClearDedupeUnfenced = fencedUpdatePair(reschedClearUpdate, "o.id = $3", "o.id = $3 AND o.lease_token = $4")
 }
 
 func buildDedupeInsertSQL(tableName string) string {
@@ -155,6 +173,8 @@ func buildDedupeInsertSQL(tableName string) string {
 			aggregate_id   = EXCLUDED.aggregate_id,
 			event_type     = EXCLUDED.event_type,
 			payload        = EXCLUDED.payload,
+			retry_count    = 0,
+			last_error     = NULL,
 			max_retries    = EXCLUDED.max_retries,
 			scheduled_at   = EXCLUDED.scheduled_at,
 			next_retry_at  = EXCLUDED.next_retry_at
@@ -300,22 +320,62 @@ func (s *Store) MarkPublished(ctx context.Context, id uuid.UUID, leaseToken ...u
 	return s.base.MarkPublished(ctx, id, leaseToken...)
 }
 
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+func (s *Store) execFencedWithDedupeFallback(
+	ctx context.Context,
+	opErrPrefix string,
+	fencedSQL, unfencedSQL string,
+	fallbackFencedSQL, fallbackUnfencedSQL string,
+	baseArgs []any,
+	leaseToken []uuid.UUID,
+) error {
+	err := s.execFenced(ctx, opErrPrefix, fencedSQL, unfencedSQL, baseArgs, leaseToken)
+	if isUniqueViolation(err) {
+		return s.execFenced(ctx, opErrPrefix, fallbackFencedSQL, fallbackUnfencedSQL, baseArgs, leaseToken)
+	}
+	return err
+}
+
 // MarkFailed increments retry_count and transitions the event to StatusPending or StatusDeadLetter.
 // When WithDedupeKeySupport(true) is enabled and finalFail is false, any conflicting dedupe_key
-// already held by a newer pending event is cleared to NULL to prevent SQLSTATE 23505 retry livelocks.
+// already held by a newer pending event is cleared to NULL (with an automatic SQLSTATE 23505 retry
+// fallback for PostgreSQL READ COMMITTED races) to prevent retry livelocks.
 func (s *Store) MarkFailed(ctx context.Context, id uuid.UUID, lastErr string, nextRetry time.Time, finalFail bool, leaseToken ...uuid.UUID) error {
 	if s.dedupeKeySupport && !finalFail {
-		return s.execFenced(ctx, "outbox/pgstore: failed to update failed outbox event", s.markFailedDedupeFenced, s.markFailedDedupeUnfenced, []any{outbox.StatusPending, lastErr, nextRetry, id}, leaseToken)
+		return s.execFencedWithDedupeFallback(
+			ctx,
+			"outbox/pgstore: failed to update failed outbox event",
+			s.markFailedDedupeFenced,
+			s.markFailedDedupeUnfenced,
+			s.markFailedClearDedupeFenced,
+			s.markFailedClearDedupeUnfenced,
+			[]any{outbox.StatusPending, lastErr, nextRetry, id},
+			leaseToken,
+		)
 	}
 	return s.base.MarkFailed(ctx, id, lastErr, nextRetry, finalFail, leaseToken...)
 }
 
 // Reschedule returns the event to StatusPending at nextAttemptAt without incrementing retry_count.
 // When WithDedupeKeySupport(true) is enabled, any conflicting dedupe_key already held by a newer
-// pending event is cleared to NULL to prevent SQLSTATE 23505 deferral livelocks.
+// pending event is cleared to NULL (with an automatic SQLSTATE 23505 retry fallback for PostgreSQL
+// READ COMMITTED races) to prevent deferral livelocks.
 func (s *Store) Reschedule(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string, leaseToken ...uuid.UUID) error {
 	if s.dedupeKeySupport {
-		return s.execFenced(ctx, "outbox/pgstore: failed to reschedule outbox event", s.rescheduleDedupeFenced, s.rescheduleDedupeUnfenced, []any{reason, nextAttemptAt, id}, leaseToken)
+		return s.execFencedWithDedupeFallback(
+			ctx,
+			"outbox/pgstore: failed to reschedule outbox event",
+			s.rescheduleDedupeFenced,
+			s.rescheduleDedupeUnfenced,
+			s.rescheduleClearDedupeFenced,
+			s.rescheduleClearDedupeUnfenced,
+			[]any{reason, nextAttemptAt, id},
+			leaseToken,
+		)
 	}
 	return s.rescheduler.Reschedule(ctx, id, nextAttemptAt, reason, leaseToken...)
 }

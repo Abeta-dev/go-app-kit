@@ -2,7 +2,7 @@ package outbox
 
 import (
 	"context"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -118,6 +118,8 @@ func (s *MemoryStore) Enqueue(ctx context.Context, event Event) error {
 			s.events[i].AggregateID = cp.AggregateID
 			s.events[i].EventType = cp.EventType
 			s.events[i].Payload = cp.Payload
+			s.events[i].RetryCount = 0
+			s.events[i].LastError = ""
 			s.events[i].MaxRetries = cp.MaxRetries
 			s.events[i].ScheduledAt = cp.ScheduledAt
 			s.events[i].NextRetryAt = cp.NextRetryAt
@@ -155,8 +157,8 @@ func (s *MemoryStore) FetchPendingBatch(ctx context.Context, limit int) ([]Event
 		}
 	}
 
-	sort.SliceStable(eligible, func(a, b int) bool {
-		return s.events[eligible[a]].CreatedAt.Before(s.events[eligible[b]].CreatedAt)
+	slices.SortStableFunc(eligible, func(a, b int) int {
+		return s.events[a].CreatedAt.Compare(s.events[b].CreatedAt)
 	})
 	if len(eligible) > limit {
 		eligible = eligible[:limit]

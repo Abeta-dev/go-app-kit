@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -105,16 +104,7 @@ func NewWebPushSender(cfg WebPushConfig) (*WebPushSender, error) {
 		if timeout <= 0 {
 			timeout = defaultWebPushTimeout
 		}
-		transport := &http.Transport{
-			DialContext: urlguard.SafeDialContext(&net.Dialer{Timeout: timeout}, cfg.URLGuardOptions...),
-		}
-		cfg.HTTPClient = &http.Client{
-			Timeout:   timeout,
-			Transport: transport,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
+		cfg.HTTPClient = newSSRFGuardedHTTPClient(timeout, cfg.URLGuardOptions...)
 	}
 	return &WebPushSender{cfg: cfg, privKey: privKey}, nil
 }

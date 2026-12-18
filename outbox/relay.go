@@ -101,7 +101,11 @@ func NewRelay(cfg RelayConfig) (*Relay, error) {
 }
 
 func (r *Relay) publishWithRecovery(ctx context.Context, event Event) (pubErr error) {
-	pubCtx, cancel := context.WithTimeout(ctx, r.cfg.PublishTimeout)
+	deadline := time.Now().Add(r.cfg.PublishTimeout)
+	if event.LockedUntil != nil && event.LockedUntil.Before(deadline) {
+		deadline = *event.LockedUntil
+	}
+	pubCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
 	defer func() {
@@ -253,7 +257,7 @@ func (r *Relay) Start(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (r *Relay) runWorker(ctx context.Context, workerID int) {
+func (r *Relay) runWorkerTick(ctx context.Context, workerID int) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			r.cfg.Logger.Error("outbox worker recovered from unexpected panic",
@@ -263,6 +267,28 @@ func (r *Relay) runWorker(ctx context.Context, workerID int) {
 		}
 	}()
 
+	count, err := r.ProcessBatch(ctx)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		r.cfg.Logger.Error("error processing outbox batch", "worker_id", workerID, "error", err)
+	}
+	// If we processed a full batch, immediately check for another batch without waiting
+	if count == r.cfg.BatchSize {
+		for count == r.cfg.BatchSize {
+			if ctx.Err() != nil {
+				return
+			}
+			count, err = r.ProcessBatch(ctx)
+			if err != nil {
+				if !errors.Is(err, context.Canceled) {
+					r.cfg.Logger.Error("error processing outbox batch during worker drain", "worker_id", workerID, "error", err)
+				}
+				break
+			}
+		}
+	}
+}
+
+func (r *Relay) runWorker(ctx context.Context, workerID int) {
 	ticker := time.NewTicker(r.cfg.PollInterval)
 	defer ticker.Stop()
 
@@ -271,26 +297,7 @@ func (r *Relay) runWorker(ctx context.Context, workerID int) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			count, err := r.ProcessBatch(ctx)
-			if err != nil && !errors.Is(err, context.Canceled) {
-				r.cfg.Logger.Error("error processing outbox batch", "worker_id", workerID, "error", err)
-			}
-			// If we processed a full batch, immediately check for another batch without waiting
-			if count == r.cfg.BatchSize {
-				for count == r.cfg.BatchSize {
-					if ctx.Err() != nil {
-						return
-					}
-					var err error
-					count, err = r.ProcessBatch(ctx)
-					if err != nil {
-						if !errors.Is(err, context.Canceled) {
-							r.cfg.Logger.Error("error processing outbox batch during worker drain", "worker_id", workerID, "error", err)
-						}
-						break
-					}
-				}
-			}
+			r.runWorkerTick(ctx, workerID)
 		}
 	}
 }

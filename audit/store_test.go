@@ -317,13 +317,13 @@ func TestComputeHashV2_And_VerifyChainV2(t *testing.T) {
 			t.Fatalf("expected TIMESTAMPTZ microsecond round-trip and tenant_id overwrite to verify cleanly, got %+v", res)
 		}
 
-		// When TenantID is empty (global chain), metadata["tenant_id"] is preserved as user metadata
+		// Reserved "tenant_id" metadata key is filtered unconditionally even on global (TenantID == "") events
 		globalEv := audit.Event{
 			ID:         uuid.New(),
 			Action:     "GLOBAL_OP",
 			EntityType: "Sys",
 			EntityID:   "1",
-			Metadata:   map[string]string{"tenant_id": "origin-note"},
+			Metadata:   map[string]string{"tenant_id": "victim", "note": "ok"},
 			CreatedAt:  baseTime,
 		}
 		globalHash, err := audit.ComputeHashV2("", globalEv)
@@ -331,9 +331,9 @@ func TestComputeHashV2_And_VerifyChainV2(t *testing.T) {
 			t.Fatalf("ComputeHashV2 global: %v", err)
 		}
 		globalEv.Hash = globalHash
-		globalEv.Metadata = map[string]string{"tenant_id": "tampered-note"}
-		if res := audit.VerifyChainV2([]audit.Event{globalEv}, ""); res.Valid || !errors.Is(res.Err, audit.ErrHashMismatch) {
-			t.Fatalf("expected ErrHashMismatch when tampering metadata tenant_id on unscoped event, got %+v", res)
+		globalEv.Metadata = map[string]string{"note": "ok"}
+		if res := audit.VerifyChainV2([]audit.Event{globalEv}, ""); !res.Valid {
+			t.Fatalf("expected global event to verify identically after stripping reserved tenant_id metadata, got %+v", res)
 		}
 
 		// Unmarshalable field during VerifyChainV2 surfaces marshal error

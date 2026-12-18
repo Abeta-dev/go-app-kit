@@ -53,16 +53,13 @@ func writeFramedField(w io.Writer, label string, data []byte) {
 	_, _ = w.Write([]byte{'\n'})
 }
 
-func canonicalMetadataJSON(metadata map[string]string, tenantID string) []byte {
+func canonicalMetadataJSON(metadata map[string]string) []byte {
 	if len(metadata) == 0 {
 		return []byte("{}")
 	}
 	filtered := make(map[string]string, len(metadata))
 	for k, v := range metadata {
-		if k == "prev_hash" || k == "hash" || k == "hash_version" {
-			continue
-		}
-		if k == "tenant_id" && tenantID != "" {
+		if k == "prev_hash" || k == "hash" || k == "hash_version" || k == "tenant_id" {
 			continue
 		}
 		filtered[k] = v
@@ -79,7 +76,7 @@ func canonicalMetadataJSON(metadata map[string]string, tenantID string) []byte {
 // PrevHash, ID, TenantID, Action, EntityType, EntityID, Actor (ID/Email/Role/IPAddress/UserAgent),
 // Comment, CreatedAt (UTC UnixNano truncated to microsecond precision for PostgreSQL TIMESTAMPTZ parity),
 // BeforeState, AfterState, Diff, and user Metadata
-// (excluding chain-envelope metadata keys "prev_hash", "hash", "hash_version", and "tenant_id" when TenantID is set).
+// (excluding reserved chain-envelope metadata keys "prev_hash", "hash", "hash_version", and "tenant_id").
 //
 // Because every field is framed with its exact byte length and JSON maps are canonically
 // key-sorted by encoding/json, delimiter collisions ("|") and post-hoc tampering with
@@ -116,7 +113,7 @@ func ComputeHashV2(prevHash string, event Event) (string, error) {
 	writeFramedField(h, "before_state", beforeJSON)
 	writeFramedField(h, "after_state", afterJSON)
 	writeFramedField(h, "diff", diffJSON)
-	writeFramedField(h, "metadata", canonicalMetadataJSON(event.Metadata, event.TenantID))
+	writeFramedField(h, "metadata", canonicalMetadataJSON(event.Metadata))
 
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

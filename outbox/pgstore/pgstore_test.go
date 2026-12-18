@@ -146,6 +146,8 @@ func TestStore_InsertEnqueueAndDedupe(t *testing.T) {
 		Payload:       []byte(`{"n":2}`),
 	}))
 	assert.Contains(t, queries[1], "ON CONFLICT (dedupe_key)")
+	assert.Contains(t, queries[1], "retry_count    = 0")
+	assert.Contains(t, queries[1], "last_error     = NULL")
 
 	// 3. Exec errors (standard Insert & DedupeKey upsert)
 	execErr = errors.New("insert boom")
@@ -359,4 +361,30 @@ func TestStore_DedupeKeySupport_FetchRetryAndReschedule(t *testing.T) {
 	err = s.MarkFailed(ctx, id, "tmp", next, false, tok)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "outbox/pgstore: failed to update failed outbox event")
+
+	// 5. SQLSTATE 23505 (READ COMMITTED TOCTOU race) retries immediately with dedupe_key = NULL while preserving lease fencing
+	execErr = nil
+	execQueries = nil
+	attempt := 0
+	db.execFunc = func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+		execQueries = append(execQueries, sql)
+		attempt++
+		if attempt == 1 {
+			return pgconn.CommandTag{}, &pgconn.PgError{Code: "23505", ConstraintName: "idx_outbox_pending_dedupe_key"}
+		}
+		return pgconn.NewCommandTag("UPDATE 1"), nil
+	}
+	require.NoError(t, s.MarkFailed(ctx, id, "race", next, false, tok))
+	require.Len(t, execQueries, 2)
+	assert.Contains(t, execQueries[0], "o2.dedupe_key = o.dedupe_key")
+	assert.Contains(t, execQueries[1], "dedupe_key = NULL")
+	assert.Contains(t, execQueries[1], "o.lease_token = $5")
+
+	execQueries = nil
+	attempt = 0
+	require.NoError(t, s.Reschedule(ctx, id, next, "quiet race", tok))
+	require.Len(t, execQueries, 2)
+	assert.Contains(t, execQueries[0], "o2.dedupe_key = o.dedupe_key")
+	assert.Contains(t, execQueries[1], "dedupe_key = NULL")
+	assert.Contains(t, execQueries[1], "o.lease_token = $4")
 }

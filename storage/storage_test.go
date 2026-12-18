@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -63,6 +64,9 @@ func TestNewMemoryStore_OptionsValidation(t *testing.T) {
 
 	if _, err := storage.NewMemoryStore(storage.WithMaxObjectBytes(0)); !errors.Is(err, storage.ErrObjectTooLarge) {
 		t.Fatalf("expected ErrObjectTooLarge for limit 0, got %v", err)
+	}
+	if _, err := storage.NewMemoryStore(storage.WithMaxObjectBytes(math.MaxInt64)); !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge for math.MaxInt64, got %v", err)
 	}
 	if _, err := storage.NewMemoryStore(storage.WithBaseURL("")); !errors.Is(err, storage.ErrInvalidBaseURL) {
 		t.Fatalf("expected ErrInvalidBaseURL for empty baseURL, got %v", err)
@@ -244,9 +248,15 @@ func TestMemoryStore_ErrorPaths(t *testing.T) {
 		t.Fatalf("expected ErrInvalidKey on PresignPut, got %v", err)
 	}
 
-	// Empty content type, read failure, and size limit exceeded
+	// Empty or control-char content type, read failure, and size limit exceeded
 	if _, err := store.Put(ctx, storage.PutInput{Key: "a/b.txt", ContentType: "   "}); !errors.Is(err, storage.ErrEmptyContentType) {
 		t.Fatalf("expected ErrEmptyContentType on Put, got %v", err)
+	}
+	if _, err := store.Put(ctx, storage.PutInput{Key: "a/b.txt", ContentType: "text/plain\r\nX-Injected: 1"}); !errors.Is(err, storage.ErrEmptyContentType) {
+		t.Fatalf("expected ErrEmptyContentType on Put with CRLF, got %v", err)
+	}
+	if _, err := store.Put(ctx, storage.PutInput{Key: "a/b.txt", ContentType: "text/plain\x00"}); !errors.Is(err, storage.ErrEmptyContentType) {
+		t.Fatalf("expected ErrEmptyContentType on Put with NUL, got %v", err)
 	}
 	if _, err := store.Put(ctx, storage.PutInput{Key: "a/b.txt", ContentType: "text/plain", Body: failingReader{}}); err == nil {
 		t.Fatalf("expected reader failure on Put")
