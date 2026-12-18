@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+const earlyVerdictTimeout = 2 * time.Second
+
 var (
 	cmdPing     = []byte("zPING\x00")
 	cmdInstream = []byte("zINSTREAM\x00")
@@ -105,12 +107,12 @@ func (s *ClamAVScanner) Ping(ctx context.Context) error {
 		return err
 	}
 
-	conn, stop, err := s.openConn(ctx)
+	conn, _, stop, err := s.openConn(ctx)
 	if err != nil {
 		return err
 	}
-	defer stop()
 	defer func() { _ = conn.Close() }()
+	defer stop()
 
 	if err := writeFull(conn, cmdPing); err != nil {
 		return classifyTransportErr(ctx, err)
@@ -138,19 +140,19 @@ func (s *ClamAVScanner) Scan(ctx context.Context, r io.Reader) (Result, error) {
 	}
 
 	start := time.Now()
-	conn, stop, err := s.openConn(ctx)
+	conn, deadline, stop, err := s.openConn(ctx)
 	if err != nil {
 		return s.handleUnavailable(ctx, 0, time.Since(start), err)
 	}
-	defer stop()
 	defer func() { _ = conn.Close() }()
+	defer stop()
 
-	scanned, writeErr, readErr := s.streamInstream(conn, r)
+	scanned, writeErr, readErr := s.streamInstream(ctx, conn, r)
 	if readErr != nil {
 		return Result{BytesScanned: scanned, Duration: time.Since(start)}, readErr
 	}
 	if writeErr != nil {
-		if resp, ok := readEarlyVerdict(ctx, conn); ok {
+		if resp, ok := readEarlyVerdict(ctx, conn, deadline); ok {
 			return s.parseInstreamResult(resp, scanned, time.Since(start))
 		}
 		return s.handleUnavailable(ctx, scanned, time.Since(start), classifyTransportErr(ctx, writeErr))
@@ -171,29 +173,29 @@ func (s *ClamAVScanner) Scan(ctx context.Context, r io.Reader) (Result, error) {
 	return s.parseInstreamResult(resp, scanned, time.Since(start))
 }
 
-func (s *ClamAVScanner) openConn(ctx context.Context) (net.Conn, func() bool, error) {
+func (s *ClamAVScanner) openConn(ctx context.Context) (net.Conn, time.Time, func() bool, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, s.cfg.dialTimeout)
 	defer cancel()
 
 	conn, err := s.cfg.dialer(dialCtx, s.network, s.addr)
 	if err != nil {
-		return nil, nil, classifyTransportErr(ctx, err)
+		return nil, time.Time{}, nil, classifyTransportErr(ctx, err)
 	}
 
 	deadline := computeDeadline(ctx, s.cfg.ioTimeout)
 	if err := conn.SetDeadline(deadline); err != nil {
 		_ = conn.Close()
-		return nil, nil, classifyTransportErr(ctx, err)
+		return nil, time.Time{}, nil, classifyTransportErr(ctx, err)
 	}
 
 	stop := context.AfterFunc(ctx, func() {
 		_ = conn.SetDeadline(time.Now())
 		_ = conn.Close()
 	})
-	return conn, stop, nil
+	return conn, deadline, stop, nil
 }
 
-func (s *ClamAVScanner) streamInstream(conn net.Conn, r io.Reader) (int64, error, error) {
+func (s *ClamAVScanner) streamInstream(ctx context.Context, conn net.Conn, r io.Reader) (int64, error, error) {
 	if err := writeFull(conn, cmdInstream); err != nil {
 		return 0, err, nil
 	}
@@ -203,6 +205,9 @@ func (s *ClamAVScanner) streamInstream(conn net.Conn, r io.Reader) (int64, error
 	buf := *bufPtr
 	var total int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return total, nil, err
+		}
 		n, readErr := r.Read(buf[4:])
 		if n > 0 {
 			if int64(n) > s.cfg.maxBytes-total {
@@ -237,10 +242,16 @@ func (s *ClamAVScanner) parseInstreamResult(raw string, scanned int64, dur time.
 	}
 
 	const prefix = "stream: "
-	if !strings.HasPrefix(raw, prefix) {
+	body, hasPrefix := strings.CutPrefix(raw, prefix)
+	body = strings.TrimRight(body, " \t\r\n")
+
+	if msg, ok := strings.CutSuffix(body, " ERROR"); ok {
+		return s.parseInstreamError(res, msg)
+	}
+
+	if !hasPrefix {
 		return res, fmt.Errorf("%w: unexpected instream reply %q", ErrInvalidResponse, raw)
 	}
-	body := strings.TrimRight(strings.TrimPrefix(raw, prefix), " \t\r\n")
 
 	if strings.TrimSpace(body) == "OK" {
 		res.Clean = true
@@ -256,20 +267,19 @@ func (s *ClamAVScanner) parseInstreamResult(raw string, scanned int64, dur time.
 		return res, fmt.Errorf("%w: %s", ErrInfected, sig)
 	}
 
-	if msg, ok := strings.CutSuffix(body, " ERROR"); ok {
-		trimmed := strings.TrimSpace(msg)
-		if strings.Contains(strings.ToLower(trimmed), "size limit exceeded") {
-			return res, fmt.Errorf("%w: clamd: %s", ErrMaxSizeExceeded, trimmed)
-		}
-		err := fmt.Errorf("%w: clamd error: %s", ErrScannerUnavailable, trimmed)
-		if s.cfg.failOpen {
-			res.Clean = true
-			return res, nil
-		}
-		return res, err
-	}
-
 	return res, fmt.Errorf("%w: unrecognized instream status %q", ErrInvalidResponse, raw)
+}
+
+func (s *ClamAVScanner) parseInstreamError(res Result, msg string) (Result, error) {
+	trimmed := strings.TrimSpace(msg)
+	if strings.Contains(strings.ToLower(trimmed), "size limit exceeded") {
+		return res, fmt.Errorf("%w: clamd: %s", ErrMaxSizeExceeded, trimmed)
+	}
+	if s.cfg.failOpen {
+		res.Clean = true
+		return res, nil
+	}
+	return res, fmt.Errorf("%w: clamd error: %s", ErrScannerUnavailable, trimmed)
 }
 
 func (s *ClamAVScanner) handleUnavailable(ctx context.Context, scanned int64, dur time.Duration, err error) (Result, error) {
@@ -287,8 +297,15 @@ func (s *ClamAVScanner) handleUnavailable(ctx context.Context, scanned int64, du
 	return Result{BytesScanned: scanned, Duration: dur}, err
 }
 
-func readEarlyVerdict(ctx context.Context, conn net.Conn) (string, bool) {
+func readEarlyVerdict(ctx context.Context, conn net.Conn, opDeadline time.Time) (string, bool) {
 	if ctx.Err() != nil {
+		return "", false
+	}
+	earlyDeadline := time.Now().Add(earlyVerdictTimeout)
+	if opDeadline.Before(earlyDeadline) {
+		earlyDeadline = opDeadline
+	}
+	if err := conn.SetReadDeadline(earlyDeadline); err != nil {
 		return "", false
 	}
 	resp, err := readClamResponse(conn, MaxResponseBytes)

@@ -1,10 +1,14 @@
 package linkpreview
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -12,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/abeta-dev/go-libs/urlguard"
 )
@@ -34,6 +39,8 @@ func TestNewFetcherValidation(t *testing.T) {
 		{name: "empty content types", opts: []Option{WithAllowedContentTypes()}, wantErr: true},
 		{name: "invalid content type", opts: []Option{WithAllowedContentTypes("not/a/valid/mime;")}, wantErr: true},
 		{name: "custom client with zero timeout", opts: []Option{WithHTTPClient(&http.Client{}), WithMaxRedirects(0)}, wantErr: false},
+		{name: "max redirects math.MaxInt no overflow", opts: []Option{WithMaxRedirects(math.MaxInt)}, wantErr: false},
+		{name: "non-*http.Transport rejected fail-closed", opts: []Option{WithHTTPClient(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, nil })})}, wantErr: true},
 		{name: "custom allowed content types", opts: []Option{WithAllowedContentTypes("text/html; charset=utf-8", "application/xhtml+xml")}, wantErr: false},
 	}
 
@@ -135,23 +142,82 @@ func TestFetcherSSRFRejectionDefaults(t *testing.T) {
 		t.Fatalf("expected ErrUnsafeURL on DNS rebinding with custom nil-transport client, got %v", err)
 	}
 
-	// WithHTTPClient (*http.Transport with Proxy) clones transport, disables Proxy, and enforces SafeDialContext
-	origTr := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	// WithHTTPClient (*http.Transport with Proxy, deprecated Dial/DialTLS, and unbounded timeouts)
+	// clones transport, clears Proxy/Dial/DialTLS/DialTLSContext, disables auto-compression,
+	// bounds timeouts, and enforces SafeDialContext even on https:// targets.
+	dialTLSCalled := false
+	legacyDialTLS := func(network, addr string) (net.Conn, error) {
+		dialTLSCalled = true
+		return nil, errors.New("legacy dialTLS invoked")
+	}
+	origTr := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		Dial:                  func(network, addr string) (net.Conn, error) { return nil, errors.New("legacy dial invoked") }, //nolint:staticcheck // SA1019: regression test for deprecated Dial SSRF bypass
+		DialTLS:               legacyDialTLS,                                                                                  //nolint:staticcheck // SA1019: regression test for deprecated DialTLS SSRF bypass
+		TLSHandshakeTimeout:   0,
+		ResponseHeaderTimeout: 60 * time.Second,
+	}
 	customTrFetcher, err := NewFetcher(
-		WithHTTPClient(&http.Client{Transport: origTr}),
+		WithHTTPClient(&http.Client{Timeout: 10 * time.Second, Transport: origTr}),
 		WithURLGuardOptions(urlguard.WithResolver(rebindingResolver)),
 	)
 	if err != nil {
 		t.Fatalf("new custom *http.Transport fetcher: %v", err)
 	}
-	if origTr.Proxy == nil {
+	if origTr.Proxy == nil || origTr.DialTLS == nil { //nolint:staticcheck // SA1019: verifying original DialTLS was not mutated
 		t.Fatalf("original *http.Transport must not be mutated")
 	}
-	if tr, ok := customTrFetcher.client.Transport.(*http.Transport); !ok || tr.Proxy != nil {
-		t.Fatalf("expected cloned *http.Transport with Proxy disabled, got %T", customTrFetcher.client.Transport)
+	tr, ok := customTrFetcher.client.Transport.(*http.Transport)
+	if !ok || tr.Proxy != nil || tr.Dial != nil || tr.DialTLS != nil || tr.DialTLSContext != nil || !tr.DisableCompression { //nolint:staticcheck // SA1019: verifying cloned Dial/DialTLS were cleared
+		t.Fatalf("expected hardened cloned *http.Transport, got %+v", customTrFetcher.client.Transport)
+	}
+	if customTrFetcher.client.Timeout != 10*time.Second || tr.TLSHandshakeTimeout != 10*time.Second || tr.ResponseHeaderTimeout != 10*time.Second {
+		t.Fatalf("expected transport timeouts bounded to client timeout 10s, got client=%v tls=%v hdr=%v",
+			customTrFetcher.client.Timeout, tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
 	}
 	if _, err := customTrFetcher.Fetch(context.Background(), "https://public.example.com/page"); !errors.Is(err, ErrUnsafeURL) {
 		t.Fatalf("expected ErrUnsafeURL on DNS rebinding with custom *http.Transport, got %v", err)
+	}
+	if dialTLSCalled {
+		t.Fatalf("deprecated DialTLS bypassed SafeDialContext on https:// target")
+	}
+
+	// Explicit WithTimeout overrides WithHTTPClient's existing non-zero Timeout and transport timeouts.
+	overrideFetcher, err := NewFetcher(
+		WithHTTPClient(&http.Client{
+			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				TLSHandshakeTimeout:   15 * time.Second,
+				ResponseHeaderTimeout: 15 * time.Second,
+			},
+		}),
+		WithTimeout(2*time.Second),
+	)
+	if err != nil {
+		t.Fatalf("new override timeout fetcher: %v", err)
+	}
+	overrideTr := overrideFetcher.client.Transport.(*http.Transport)
+	if overrideFetcher.client.Timeout != 2*time.Second || overrideTr.TLSHandshakeTimeout != 2*time.Second || overrideTr.ResponseHeaderTimeout != 2*time.Second {
+		t.Fatalf("expected explicit WithTimeout(2s) to override client/transport timeouts, got client=%v tls=%v hdr=%v",
+			overrideFetcher.client.Timeout, overrideTr.TLSHandshakeTimeout, overrideTr.ResponseHeaderTimeout)
+	}
+
+	// Tight transport timeouts on custom *http.Transport are preserved when WithTimeout is not set.
+	tightFetcher, err := NewFetcher(
+		WithHTTPClient(&http.Client{
+			Timeout: 10 * time.Second,
+			Transport: &http.Transport{
+				TLSHandshakeTimeout:   2 * time.Second,
+				ResponseHeaderTimeout: 3 * time.Second,
+			},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("new tight timeout fetcher: %v", err)
+	}
+	tightTr := tightFetcher.client.Transport.(*http.Transport)
+	if tightTr.TLSHandshakeTimeout != 2*time.Second || tightTr.ResponseHeaderTimeout != 3*time.Second {
+		t.Fatalf("expected tight transport timeouts preserved, got tls=%v hdr=%v", tightTr.TLSHandshakeTimeout, tightTr.ResponseHeaderTimeout)
 	}
 }
 
@@ -295,17 +361,15 @@ func TestFetcherRedirectsAndSecurityStripping(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	// Follow valid redirect with custom transport injecting Authorization/Cookie on initial hop
+	// Follow valid redirect with white-box transport injecting Authorization/Cookie on initial hop
 	f, err := NewFetcher(
 		WithURLGuardOptions(urlguard.WithAllowPrivateIPs()),
 		WithMaxRedirects(2),
-		WithHTTPClient(&http.Client{
-			Transport: headerInjectTransport{base: http.DefaultTransport},
-		}),
 	)
 	if err != nil {
 		t.Fatalf("new fetcher: %v", err)
 	}
+	f.client.Transport = headerInjectTransport{base: f.client.Transport}
 
 	p, err := f.Fetch(context.Background(), srv.URL+"/hop1")
 	if err != nil {
@@ -328,24 +392,21 @@ func TestFetcherRedirectsAndSecurityStripping(t *testing.T) {
 		t.Fatalf("expected ErrUnsafeURL on javascript redirect, got %v", err)
 	}
 
-	// Single-label redirect blocked when private IPs are not allowed (via custom client transport)
-	strictFetcher, err := NewFetcher(
-		WithHTTPClient(&http.Client{
-			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				resp := &http.Response{
-					StatusCode: http.StatusFound,
-					Header:     make(http.Header),
-					Body:       io.NopCloser(strings.NewReader("")),
-					Request:    req,
-				}
-				resp.Header.Set("Location", "https://redis:6379/secret")
-				return resp, nil
-			}),
-		}),
-	)
+	// Single-label redirect blocked when private IPs are not allowed
+	strictFetcher, err := NewFetcher()
 	if err != nil {
 		t.Fatalf("new strict fetcher: %v", err)
 	}
+	strictFetcher.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp := &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("")),
+			Request:    req,
+		}
+		resp.Header.Set("Location", "https://redis:6379/secret")
+		return resp, nil
+	})
 	if _, err := strictFetcher.Fetch(context.Background(), "https://example.com/start"); !errors.Is(err, ErrUnsafeURL) {
 		t.Fatalf("expected ErrUnsafeURL on single-label redirect, got %v", err)
 	}
@@ -426,32 +487,24 @@ func TestFetcherStatusContentTypeBoundedBodyAndErrors(t *testing.T) {
 	}
 
 	// Transport failure
-	errFetcher, _ := NewFetcher(
-		WithURLGuardOptions(urlguard.WithAllowPrivateIPs()),
-		WithHTTPClient(&http.Client{
-			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				return nil, errors.New("network unreachable")
-			}),
-		}),
-	)
+	errFetcher, _ := NewFetcher(WithURLGuardOptions(urlguard.WithAllowPrivateIPs()))
+	errFetcher.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return nil, errors.New("network unreachable")
+	})
 	if _, err := errFetcher.Fetch(context.Background(), srv.URL+"/huge"); err == nil || !strings.Contains(err.Error(), "network unreachable") {
 		t.Fatalf("expected transport error, got %v", err)
 	}
 
 	// Body read failure + context cancellation during read
-	bodyErrFetcher, _ := NewFetcher(
-		WithURLGuardOptions(urlguard.WithAllowPrivateIPs()),
-		WithHTTPClient(&http.Client{
-			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{"Content-Type": []string{"text/html"}},
-					Body:       io.NopCloser(errReader{err: errors.New("body stream reset")}),
-					Request:    req,
-				}, nil
-			}),
-		}),
-	)
+	bodyErrFetcher, _ := NewFetcher(WithURLGuardOptions(urlguard.WithAllowPrivateIPs()))
+	bodyErrFetcher.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/html"}},
+			Body:       io.NopCloser(errReader{err: errors.New("body stream reset")}),
+			Request:    req,
+		}, nil
+	})
 	if _, err := bodyErrFetcher.Fetch(context.Background(), srv.URL+"/huge"); err == nil || !strings.Contains(err.Error(), "body stream reset") {
 		t.Fatalf("expected body read error, got %v", err)
 	}
@@ -468,18 +521,123 @@ func TestFetcherStatusContentTypeBoundedBodyAndErrors(t *testing.T) {
 
 	// Context canceled during Do
 	ctx2, cancel2 := context.WithCancel(context.Background())
-	cancelFetcher, _ := NewFetcher(
-		WithURLGuardOptions(urlguard.WithAllowPrivateIPs()),
-		WithHTTPClient(&http.Client{
-			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				cancel2()
-				return nil, errors.New("aborted")
-			}),
-		}),
-	)
+	cancelFetcher, _ := NewFetcher(WithURLGuardOptions(urlguard.WithAllowPrivateIPs()))
+	cancelFetcher.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		cancel2()
+		return nil, errors.New("aborted")
+	})
 	if _, err := cancelFetcher.Fetch(ctx2, srv.URL+"/huge"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
+}
+
+func TestFetcherGzipMultistreamAndWireBounds(t *testing.T) {
+	// Build a single empty gzip member (20 bytes) and repeat it 12,000 times (~240 KiB on wire),
+	// followed by a final gzip member with a real title.
+	var emptyMember bytes.Buffer
+	gzEmpty := gzip.NewWriter(&emptyMember)
+	if err := gzEmpty.Close(); err != nil {
+		t.Fatalf("close empty gzip: %v", err)
+	}
+	var tailMember bytes.Buffer
+	gzTail := gzip.NewWriter(&tailMember)
+	_, _ = gzTail.Write([]byte("<html><head><title>After 12k Empty Members</title></head></html>"))
+	if err := gzTail.Close(); err != nil {
+		t.Fatalf("close tail gzip: %v", err)
+	}
+
+	var multiStreamPayload bytes.Buffer
+	for range 12000 {
+		multiStreamPayload.Write(emptyMember.Bytes())
+	}
+	multiStreamPayload.Write(tailMember.Bytes())
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/gzip-multistream", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(multiStreamPayload.Bytes())
+	})
+	mux.HandleFunc("/gzip-valid", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(tailMember.Bytes())
+	})
+	mux.HandleFunc("/gzip-corrupt", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = io.WriteString(w, "not-valid-gzip")
+	})
+	mux.HandleFunc("/unsupported-enc", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Content-Encoding", "br")
+		_, _ = io.WriteString(w, "raw-br-bytes")
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	const maxBody = 4096
+	f, err := NewFetcher(
+		WithURLGuardOptions(urlguard.WithAllowPrivateIPs()),
+		WithMaxBodyBytes(maxBody),
+	)
+	if err != nil {
+		t.Fatalf("new fetcher: %v", err)
+	}
+
+	// 1. Live HTTP server multistream test: stops after member 1 (never decodes 12k members)
+	pMulti, err := f.Fetch(context.Background(), srv.URL+"/gzip-multistream")
+	if err != nil {
+		t.Fatalf("fetch /gzip-multistream: %v", err)
+	}
+	if pMulti.Title != "" {
+		t.Fatalf("multistream gzip bypass: decoded title %q after 12,000 empty members", pMulti.Title)
+	}
+
+	// 2. Direct counting-reader verification: raw wire bytes read MUST be strictly <= maxBodyBytes
+	cr := &countingReader{r: bytes.NewReader(multiStreamPayload.Bytes())}
+	bodyReader, cleanup, err := openBoundedBody(cr, "gzip", maxBody)
+	if err != nil {
+		t.Fatalf("openBoundedBody: %v", err)
+	}
+	defer cleanup()
+	if _, err := readHeadBounded(bodyReader, maxBody); err != nil {
+		t.Fatalf("readHeadBounded gzip: %v", err)
+	}
+	if cr.n > maxBody {
+		t.Fatalf("wire bytes read %d exceeded maxBodyBytes %d", cr.n, maxBody)
+	}
+
+	// 3. Valid single-member gzipped HTML decodes normally
+	pValid, err := f.Fetch(context.Background(), srv.URL+"/gzip-valid")
+	if err != nil {
+		t.Fatalf("fetch /gzip-valid: %v", err)
+	}
+	if pValid.Title != "After 12k Empty Members" {
+		t.Fatalf("expected valid gzip title, got %q", pValid.Title)
+	}
+
+	// 4. Corrupt gzip stream returns error
+	if _, err := f.Fetch(context.Background(), srv.URL+"/gzip-corrupt"); err == nil {
+		t.Fatalf("expected error on corrupt gzip body")
+	}
+
+	// 5. Unsupported Content-Encoding returns error
+	if _, err := f.Fetch(context.Background(), srv.URL+"/unsupported-enc"); err == nil || !strings.Contains(err.Error(), "unsupported content encoding") {
+		t.Fatalf("expected unsupported content encoding error, got %v", err)
+	}
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 func TestParserEdgeCasesAndMalformedHTML(t *testing.T) {
@@ -489,14 +647,56 @@ func TestParserEdgeCasesAndMalformedHTML(t *testing.T) {
 		`<!-- unclosed comment`,
 		`<meta property="og:title" content="unclosed`,
 		`<script>unclosed script`,
+		`<script></script   `,
 		`<title>unclosed title`,
 		`<meta property="og:title" content="a > b" trailing=>`,
 		`<meta property="og:title" content="ok"   >`,
 		`<meta a=b" content="unterminated>`,
+		`<meta property = 'og:title' content = 'spaced'>`,
 		`plain text without tags`,
 	}
 	for _, s := range samples {
 		_ = extractHTMLMetadata([]byte(s))
+	}
+
+	// Verify unquoted attribute apostrophe does NOT enter quote mode and swallow subsequent tags
+	aposHTML := `<head><meta name=author content=O'Brien><meta property="og:title" content="Real Title"></head>`
+	aposHead, err := readHeadBounded(&chunkedReader{data: []byte(aposHTML + "<body>tail</body>"), step: 4}, DefaultMaxBodyBytes)
+	if err != nil || string(aposHead) != aposHTML {
+		t.Fatalf("unquoted apostrophe broke readHeadBounded: got=%q err=%v", string(aposHead), err)
+	}
+	aposMeta := extractHTMLMetadata(aposHead)
+	if aposMeta.ogTitle != "Real Title" {
+		t.Fatalf("expected og:title %q after O'Brien unquoted attr, got %+v", "Real Title", aposMeta)
+	}
+
+	// Verify inert <template> (including nested <template> and inner </head>/<body>/<title>) cannot hijack metadata
+	tmplHead := `<head>` +
+		`<template><meta property="og:title" content="Fake"><link rel="icon" href="/fake.ico"><title>Fake Title</title>` +
+		`<template><meta property="og:description" content="Nested Fake"></template></head><body></template>` +
+		`<meta property="og:title" content="Real"><title>Real Title</title></head>`
+	tmplGot, err := readHeadBounded(&chunkedReader{data: []byte(tmplHead + "<body>" + strings.Repeat("Y", 4096)), step: 3}, DefaultMaxBodyBytes)
+	if err != nil || string(tmplGot) != tmplHead {
+		t.Fatalf("<template> broke readHeadBounded:\ngot:  %q\nwant: %q\nerr=%v", string(tmplGot), tmplHead, err)
+	}
+	tmplMeta := extractHTMLMetadata(tmplGot)
+	if tmplMeta.ogTitle != "Real" || tmplMeta.htmlTitle != "Real Title" || tmplMeta.ogDesc != "" || len(tmplMeta.icons) != 0 {
+		t.Fatalf("<template> inert metadata leaked: %+v", tmplMeta)
+	}
+
+	// Verify HTML5 short comments (<!-->, <!--->), extra dashes (--->), and bang close (--!>)
+	commentHTML := `<head>` +
+		`<!--><!---><!---->` +
+		`<!-- dash-body -x --->` +
+		`<!-- bang --!x --!-- --!>` +
+		`<meta property="og:title" content="After HTML5 Comments">` +
+		`</head>`
+	commentGot, err := readHeadBounded(&chunkedReader{data: []byte(commentHTML + "<body>tail</body>"), step: 1}, DefaultMaxBodyBytes)
+	if err != nil || string(commentGot) != commentHTML {
+		t.Fatalf("HTML5 comments broke 1-byte chunked readHeadBounded:\ngot:  %q\nwant: %q\nerr=%v", string(commentGot), commentHTML, err)
+	}
+	if cm := extractHTMLMetadata(commentGot); cm.ogTitle != "After HTML5 Comments" {
+		t.Fatalf("expected og:title after HTML5 comments, got %+v", cm)
 	}
 
 	// Verify quoted '>' in attribute value
@@ -597,6 +797,39 @@ func TestReadHeadBoundedStateMachine(t *testing.T) {
 	if err != nil || string(plain) != "plain text" {
 		t.Fatalf("unexpected plain read: %q err=%v", string(plain), err)
 	}
+
+	// Verify open-LT prefixes (<, <!, <!-, <!-x>) and raw-close retries (<</script>, </script  </script>)
+	edgeHead := `<head><!-x><script><</script><script></script   </script><style>body{}</style><title>Edge</title></head>`
+	edgeGot, err := readHeadBounded(&chunkedReader{data: []byte(edgeHead + "<body>ignored"), step: 1}, DefaultMaxBodyBytes)
+	if err != nil || string(edgeGot) != edgeHead {
+		t.Fatalf("unexpected edge head scan: got=%q want=%q err=%v", string(edgeGot), edgeHead, err)
+	}
+	// Trailing incomplete comment opener at EOF
+	if gotEOF, err := readHeadBounded(&chunkedReader{data: []byte("abc<!-"), step: 1}, DefaultMaxBodyBytes); err != nil || string(gotEOF) != "abc<!-" {
+		t.Fatalf("unexpected trailing comment opener: %q err=%v", string(gotEOF), err)
+	}
+
+	// Linear-time O(N) DoS regression: 64-byte chunked streaming of 256 KiB unclosed attribute
+	// and 256 KiB raw-tag whitespace must complete in strictly linear time without quadratic slowdown.
+	const payloadSize = 256 * 1024
+	adversarialInputs := []struct {
+		name string
+		data []byte
+	}{
+		{name: "unclosed-attr", data: append([]byte(`<head><a title="`), bytes.Repeat([]byte("x"), payloadSize-16)...)},
+		{name: "raw-close-spaces", data: append([]byte(`<head><script></script`), bytes.Repeat([]byte(" "), payloadSize-22)...)},
+	}
+	for _, tc := range adversarialInputs {
+		start := time.Now()
+		gotAdv, err := readHeadBounded(&chunkedReader{data: tc.data, step: 64}, DefaultMaxBodyBytes)
+		elapsed := time.Since(start)
+		if err != nil || len(gotAdv) != len(tc.data) {
+			t.Fatalf("%s: unexpected len=%d want=%d err=%v", tc.name, len(gotAdv), len(tc.data), err)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("%s: quadratic scan detected (took %v for %d bytes)", tc.name, elapsed, len(tc.data))
+		}
+	}
 }
 
 type chunkedReader struct {
@@ -678,4 +911,57 @@ type errReader struct {
 
 func (e errReader) Read([]byte) (int, error) {
 	return 0, e.err
+}
+
+func FuzzParseHTMLMetadata(f *testing.F) {
+	seeds := [][]byte{
+		[]byte(`<html><head><title>Hello</title><meta property="og:title" content="OG"></head><body>body</body></html>`),
+		[]byte(`<head><meta name=author content=O'Brien><meta property="og:title" content="Real"></head>`),
+		[]byte(`<head><template><meta property="og:title" content="Fake"></head></template><meta property="og:title" content="Real"></head>`),
+		[]byte(`<head><!--><!---><!-- x --!><script>var s="</head></scriptfoo>";</script  ><title>T</title></head>`),
+		[]byte(`<head><a title="unclosed`),
+		[]byte(`plain text`),
+	}
+	for _, s := range seeds {
+		f.Add(s)
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		head, err := readHeadBounded(&chunkedReader{data: data, step: 7}, DefaultMaxBodyBytes)
+		if err != nil {
+			t.Fatalf("readHeadBounded error: %v", err)
+		}
+		if int64(len(head)) > DefaultMaxBodyBytes || len(head) > len(data) {
+			t.Fatalf("readHeadBounded exceeded bounds: got=%d input=%d", len(head), len(data))
+		}
+		meta := extractHTMLMetadata(head)
+		if len(meta.ogImages) > maxURLCandidates || len(meta.twitterImages) > maxURLCandidates ||
+			len(meta.icons) > maxURLCandidates || len(meta.appleIcons) > maxURLCandidates {
+			t.Fatalf("candidate slice exceeded maxURLCandidates (%d)", maxURLCandidates)
+		}
+		norm := normalizeText(meta.ogTitle+meta.htmlTitle, 64)
+		if !utf8.ValidString(norm) || utf8.RuneCountInString(norm) > 64 {
+			t.Fatalf("normalizeText violated UTF-8 or rune bound: %q", norm)
+		}
+	})
+}
+
+func BenchmarkExtractHTMLMetadata(b *testing.B) {
+	doc := []byte(`<!doctype html><html><head>` +
+		`<!-- comment --!>` +
+		`<script>var a = "</head><meta property='og:title' content='fake'>";</script>` +
+		`<style>.hero { content: "</head>"; }</style>` +
+		`<template><meta property="og:title" content="Inert"></template>` +
+		`<meta name=author content=O'Brien>` +
+		`<meta property="og:title" content="Abeta Go App Kit">` +
+		`<meta property="og:description" content="Enterprise Go 1.26 production application kit.">` +
+		`<meta property="og:image" content="https://example.com/hero.png">` +
+		`<link rel="canonical" href="https://example.com/go-app-kit">` +
+		`<link rel="icon" href="/favicon.ico">` +
+		`<title>Fallback Title</title>` +
+		`</head></html>`)
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = extractHTMLMetadata(doc)
+	}
 }

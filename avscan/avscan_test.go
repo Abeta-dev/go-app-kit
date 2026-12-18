@@ -378,7 +378,10 @@ func TestClamAVScannerErrorsAndFailOpen(t *testing.T) {
 		wantErr  error
 		wantOK   bool
 	}{
-		{name: "clamd size limit error never fails open", reply: "stream: INSTREAM size limit exceeded. ERROR\x00", failOpen: true, wantErr: ErrMaxSizeExceeded},
+		{name: "clamd unprefixed size limit error never fails open", reply: "INSTREAM size limit exceeded. ERROR\x00", failOpen: true, wantErr: ErrMaxSizeExceeded},
+		{name: "clamd prefixed size limit error never fails open", reply: "stream: INSTREAM size limit exceeded. ERROR\x00", failOpen: true, wantErr: ErrMaxSizeExceeded},
+		{name: "clamd unprefixed daemon error fail-closed", reply: "UNKNOWN COMMAND ERROR\x00", wantErr: ErrScannerUnavailable},
+		{name: "clamd unprefixed daemon error fail-open", reply: "UNKNOWN COMMAND ERROR\x00", failOpen: true, wantOK: true},
 		{name: "clamd error fail-closed", reply: "stream: daemon error ERROR\x00", wantErr: ErrScannerUnavailable},
 		{name: "clamd error fail-open", reply: "stream: daemon error ERROR\x00", failOpen: true, wantOK: true},
 		{name: "missing prefix", reply: "GARBAGE\x00", wantErr: ErrInvalidResponse},
@@ -511,16 +514,23 @@ func TestClamAVScannerEarlyVerdictOnWriteError(t *testing.T) {
 		t.Fatalf("early FOUND verdict must fail closed even with WithFailOpen(true): res=%+v err=%v", res, scanErr)
 	}
 
-	// Early INSTREAM size-limit reply on write error must map to ErrMaxSizeExceeded
-	// even with WithFailOpen(true).
+	// Early unprefixed real clamd INSTREAM size-limit reply on write error must map
+	// to ErrMaxSizeExceeded even with WithFailOpen(true), and readEarlyVerdict must
+	// cap the socket read deadline to <= earlyVerdictTimeout (not full 30s ioTimeout).
+	var recordedReadDeadline time.Time
+	beforeScan := time.Now()
 	s2, err := NewClamAVScanner("127.0.0.1:3310",
 		WithFailOpen(true),
+		WithIOTimeout(30*time.Second),
 		WithChunkSize(MinChunkSize),
 		WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
 			return &faultConn{
 				failWriteOnCall: 2,
 				writeErr:        errors.New("broken pipe"),
-				readData:        []byte("stream: INSTREAM size limit exceeded. ERROR\x00"),
+				readData:        []byte("INSTREAM size limit exceeded. ERROR\x00"),
+				onReadDeadline: func(t time.Time) {
+					recordedReadDeadline = t
+				},
 			}, nil
 		}),
 	)
@@ -528,7 +538,72 @@ func TestClamAVScannerEarlyVerdictOnWriteError(t *testing.T) {
 		t.Fatalf("new scanner 2: %v", err)
 	}
 	if _, err := s2.Scan(context.Background(), bytes.NewReader(payload)); !errors.Is(err, ErrMaxSizeExceeded) {
-		t.Fatalf("expected ErrMaxSizeExceeded on early size-limit reply, got %v", err)
+		t.Fatalf("expected ErrMaxSizeExceeded on early unprefixed size-limit reply, got %v", err)
+	}
+	if recordedReadDeadline.IsZero() || recordedReadDeadline.After(beforeScan.Add(earlyVerdictTimeout+time.Second)) {
+		t.Fatalf("expected early verdict read deadline capped at %v, got %v (delta=%v)", earlyVerdictTimeout, recordedReadDeadline, recordedReadDeadline.Sub(beforeScan))
+	}
+
+	// Short ioTimeout (< earlyVerdictTimeout) preserves the shorter remaining op deadline
+	var shortReadDeadline time.Time
+	beforeShort := time.Now()
+	s3, err := NewClamAVScanner("127.0.0.1:3310",
+		WithIOTimeout(150*time.Millisecond),
+		WithChunkSize(MinChunkSize),
+		WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return &faultConn{
+				failWriteOnCall: 2,
+				writeErr:        errors.New("broken pipe"),
+				readData:        []byte("INSTREAM size limit exceeded. ERROR\x00"),
+				onReadDeadline: func(t time.Time) {
+					shortReadDeadline = t
+				},
+			}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("new scanner 3: %v", err)
+	}
+	if _, err := s3.Scan(context.Background(), bytes.NewReader(payload)); !errors.Is(err, ErrMaxSizeExceeded) {
+		t.Fatalf("expected ErrMaxSizeExceeded with short ioTimeout, got %v", err)
+	}
+	if shortReadDeadline.IsZero() || shortReadDeadline.After(beforeShort.Add(earlyVerdictTimeout)) {
+		t.Fatalf("expected short op deadline preserved, got %v", shortReadDeadline.Sub(beforeShort))
+	}
+
+	// SetReadDeadline failure inside readEarlyVerdict falls back cleanly to ErrScannerUnavailable
+	s4, err := NewClamAVScanner("127.0.0.1:3310",
+		WithChunkSize(MinChunkSize),
+		WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return &faultConn{
+				failWriteOnCall: 2,
+				writeErr:        errors.New("broken pipe"),
+				readDeadlineErr: errors.New("read deadline unsupported"),
+				readData:        []byte("INSTREAM size limit exceeded. ERROR\x00"),
+			}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("new scanner 4: %v", err)
+	}
+	if _, err := s4.Scan(context.Background(), bytes.NewReader(payload)); !errors.Is(err, ErrScannerUnavailable) {
+		t.Fatalf("expected ErrScannerUnavailable when SetReadDeadline fails, got %v", err)
+	}
+
+	// Mid-stream context cancellation caught at top of streamInstream read loop
+	midCtx, midCancel := context.WithCancel(context.Background())
+	s5, err := NewClamAVScanner("127.0.0.1:3310",
+		WithFailOpen(true),
+		WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return &faultConn{}, nil
+		}),
+	)
+	if err != nil {
+		t.Fatalf("new scanner 5: %v", err)
+	}
+	midRes, midErr := s5.Scan(midCtx, &cancelAfterFirstReadReader{cancel: midCancel})
+	if !errors.Is(midErr, context.Canceled) || midRes.BytesScanned != 4 {
+		t.Fatalf("expected streamInstream loop ctx.Err() with 4 bytes scanned, got res=%+v err=%v", midRes, midErr)
 	}
 }
 
@@ -766,6 +841,8 @@ type faultConn struct {
 	readData        []byte
 	readOffset      int
 	deadlineErr     error
+	readDeadlineErr error
+	onReadDeadline  func(time.Time)
 }
 
 func (f *faultConn) Read(p []byte) (int, error) {
@@ -788,9 +865,76 @@ func (f *faultConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (f *faultConn) Close() error                     { return nil }
-func (f *faultConn) LocalAddr() net.Addr              { return &net.TCPAddr{} }
-func (f *faultConn) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
-func (f *faultConn) SetDeadline(time.Time) error      { return f.deadlineErr }
-func (f *faultConn) SetReadDeadline(time.Time) error  { return f.deadlineErr }
+func (f *faultConn) Close() error                { return nil }
+func (f *faultConn) LocalAddr() net.Addr         { return &net.TCPAddr{} }
+func (f *faultConn) RemoteAddr() net.Addr        { return &net.TCPAddr{} }
+func (f *faultConn) SetDeadline(time.Time) error { return f.deadlineErr }
+func (f *faultConn) SetReadDeadline(t time.Time) error {
+	if f.onReadDeadline != nil {
+		f.onReadDeadline(t)
+	}
+	if f.readDeadlineErr != nil {
+		return f.readDeadlineErr
+	}
+	return f.deadlineErr
+}
 func (f *faultConn) SetWriteDeadline(time.Time) error { return f.deadlineErr }
+
+func FuzzParseInstreamResult(f *testing.F) {
+	seeds := []string{
+		"stream: OK",
+		"stream: Eicar-Test-Signature FOUND",
+		"INSTREAM size limit exceeded. ERROR",
+		"stream: INSTREAM size limit exceeded. ERROR",
+		"UNKNOWN COMMAND ERROR",
+		"stream: daemon error ERROR",
+		"stream:  FOUND",
+		"GARBAGE",
+		"",
+	}
+	for _, s := range seeds {
+		f.Add(s)
+	}
+
+	closedScanner, _ := NewClamAVScanner("127.0.0.1:3310")
+	openScanner, _ := NewClamAVScanner("127.0.0.1:3310", WithFailOpen(true))
+
+	f.Fuzz(func(t *testing.T, raw string) {
+		res1, err1 := closedScanner.parseInstreamResult(raw, 512, time.Millisecond)
+		if res1.Clean && err1 != nil {
+			t.Fatalf("clean result must not have error: res=%+v err=%v", res1, err1)
+		}
+		if errors.Is(err1, ErrInfected) && (res1.Clean || res1.Signature == "") {
+			t.Fatalf("infected result must be unclean with non-empty signature: %+v", res1)
+		}
+
+		res2, err2 := openScanner.parseInstreamResult(raw, 512, time.Millisecond)
+		if errors.Is(err1, ErrInfected) && !errors.Is(err2, ErrInfected) {
+			t.Fatalf("fail-open must never suppress ErrInfected for %q", raw)
+		}
+		if errors.Is(err1, ErrMaxSizeExceeded) && !errors.Is(err2, ErrMaxSizeExceeded) {
+			t.Fatalf("fail-open must never suppress ErrMaxSizeExceeded for %q", raw)
+		}
+		if res2.Clean && err2 != nil {
+			t.Fatalf("fail-open clean result must not have error: res=%+v err=%v", res2, err2)
+		}
+	})
+}
+
+func BenchmarkParseInstreamResult(b *testing.B) {
+	s, err := NewClamAVScanner("127.0.0.1:3310")
+	if err != nil {
+		b.Fatalf("new scanner: %v", err)
+	}
+	inputs := []string{
+		"stream: OK",
+		"stream: Eicar-Test-Signature FOUND",
+		"INSTREAM size limit exceeded. ERROR",
+	}
+	b.ReportAllocs()
+	var i int
+	for b.Loop() {
+		_, _ = s.parseInstreamResult(inputs[i%len(inputs)], 4096, time.Millisecond)
+		i++
+	}
+}

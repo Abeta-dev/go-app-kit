@@ -1,10 +1,13 @@
 package linkpreview
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"html"
+	"io"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -68,6 +71,7 @@ type fetcherConfig struct {
 	httpClient          *http.Client
 	urlGuardOpts        []urlguard.Option
 	timeout             time.Duration
+	timeoutSet          bool
 	maxBodyBytes        int64
 	maxTitleLen         int
 	maxDescLen          int
@@ -89,8 +93,11 @@ func defaultFetcherConfig() fetcherConfig {
 }
 
 // WithHTTPClient injects a custom *http.Client (shallow-cloned so CheckRedirect
-// continues enforcing SSRF and redirect-limit invariants; nil or *http.Transport
-// transports are hardened with Proxy disabled and urlguard.SafeDialContext).
+// continues enforcing SSRF and redirect-limit invariants). Its Transport must be
+// nil or *http.Transport (other RoundTripper implementations fail closed with
+// ErrInvalidConfig); *http.Transport is cloned and hardened with Proxy/Dial/
+// DialTLS/DialTLSContext cleared, DialContext pinned to urlguard.SafeDialContext,
+// DisableCompression enabled, and TLS/response header timeouts bounded.
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *fetcherConfig) {
 		c.httpClient = client
@@ -106,9 +113,12 @@ func WithURLGuardOptions(opts ...urlguard.Option) Option {
 }
 
 // WithTimeout sets the request, dial, TLS handshake, and response header timeout.
+// When combined with WithHTTPClient, an explicit WithTimeout overrides the client's
+// existing Timeout as well as transport TLS/response-header timeouts.
 func WithTimeout(d time.Duration) Option {
 	return func(c *fetcherConfig) {
 		c.timeout = d
+		c.timeoutSet = true
 	}
 }
 
@@ -195,9 +205,13 @@ func NewFetcher(opts ...Option) (*HTTPFetcher, error) {
 	_, probeErr := urlguard.Validate("https://127.0.0.1/", probeOpts...)
 	allowPrivateIPs := probeErr == nil
 
+	guardMaxRedirects := math.MaxInt
+	if cfg.maxRedirects < math.MaxInt {
+		guardMaxRedirects = cfg.maxRedirects + 1
+	}
 	redirectOpts := make([]urlguard.Option, 0, len(guardOpts)+1)
 	redirectOpts = append(redirectOpts, guardOpts...)
-	redirectOpts = append(redirectOpts, urlguard.WithMaxRedirects(cfg.maxRedirects+1))
+	redirectOpts = append(redirectOpts, urlguard.WithMaxRedirects(guardMaxRedirects))
 
 	f := &HTTPFetcher{
 		method:          http.MethodGet,
@@ -211,7 +225,11 @@ func NewFetcher(opts ...Option) (*HTTPFetcher, error) {
 		allowedTypes:    allowedTypes,
 		maxRedirects:    cfg.maxRedirects,
 	}
-	f.client = f.buildHTTPClient(cfg)
+	client, err := f.buildHTTPClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	f.client = client
 	return f, nil
 }
 
@@ -255,14 +273,20 @@ func validateNumericConfig(cfg fetcherConfig) error {
 	}
 }
 
-func (f *HTTPFetcher) buildHTTPClient(cfg fetcherConfig) *http.Client {
-	safeDial := urlguard.SafeDialContext(&net.Dialer{Timeout: cfg.timeout}, f.guardOpts...)
+func (f *HTTPFetcher) buildHTTPClient(cfg fetcherConfig) (*http.Client, error) {
+	clientTimeout := cfg.timeout
+	if cfg.httpClient != nil && !cfg.timeoutSet && cfg.httpClient.Timeout > 0 {
+		clientTimeout = cfg.httpClient.Timeout
+	}
+
+	safeDial := urlguard.SafeDialContext(&net.Dialer{Timeout: clientTimeout}, f.guardOpts...)
 	newDefaultTransport := func() *http.Transport {
 		return &http.Transport{
 			Proxy:                 nil,
 			DialContext:           safeDial,
-			TLSHandshakeTimeout:   cfg.timeout,
-			ResponseHeaderTimeout: cfg.timeout,
+			DisableCompression:    true,
+			TLSHandshakeTimeout:   clientTimeout,
+			ResponseHeaderTimeout: clientTimeout,
 			MaxIdleConns:          32,
 			MaxIdleConnsPerHost:   4,
 			IdleConnTimeout:       30 * time.Second,
@@ -271,9 +295,7 @@ func (f *HTTPFetcher) buildHTTPClient(cfg fetcherConfig) *http.Client {
 
 	if cfg.httpClient != nil {
 		cloned := *cfg.httpClient
-		if cloned.Timeout == 0 {
-			cloned.Timeout = cfg.timeout
-		}
+		cloned.Timeout = clientTimeout
 		switch tr := cloned.Transport.(type) {
 		case nil:
 			cloned.Transport = newDefaultTransport()
@@ -281,17 +303,49 @@ func (f *HTTPFetcher) buildHTTPClient(cfg fetcherConfig) *http.Client {
 			tr2 := tr.Clone()
 			tr2.Proxy = nil
 			tr2.DialContext = safeDial
+			tr2.Dial = nil //nolint:staticcheck // SA1019: explicitly clear deprecated Dial to prevent SSRF bypass
 			tr2.DialTLSContext = nil
+			tr2.DialTLS = nil //nolint:staticcheck // SA1019: explicitly clear deprecated DialTLS to prevent TLS SSRF bypass
+			tr2.DisableCompression = true
+			tr2.TLSHandshakeTimeout = enforceTransportTimeout(tr2.TLSHandshakeTimeout, clientTimeout, cfg.timeoutSet)
+			tr2.ResponseHeaderTimeout = enforceTransportTimeout(tr2.ResponseHeaderTimeout, clientTimeout, cfg.timeoutSet)
 			cloned.Transport = tr2
+		default:
+			return nil, fmt.Errorf("%w: custom http.Client transport %T must be nil or *http.Transport", ErrInvalidConfig, tr)
 		}
 		cloned.CheckRedirect = f.checkRedirect
-		return &cloned
+		return &cloned, nil
 	}
 
 	return &http.Client{
-		Timeout:       cfg.timeout,
+		Timeout:       clientTimeout,
 		Transport:     newDefaultTransport(),
 		CheckRedirect: f.checkRedirect,
+	}, nil
+}
+
+func enforceTransportTimeout(current, limit time.Duration, force bool) time.Duration {
+	if force || current <= 0 || current > limit {
+		return limit
+	}
+	return current
+}
+
+func openBoundedBody(body io.Reader, contentEncoding string, maxBytes int64) (io.Reader, func(), error) {
+	wire := io.LimitReader(body, maxBytes)
+	enc := strings.ToLower(strings.TrimSpace(contentEncoding))
+	switch enc {
+	case "", "identity":
+		return wire, func() {}, nil
+	case "gzip":
+		gz, err := gzip.NewReader(wire)
+		if err != nil {
+			return nil, nil, err
+		}
+		gz.Multistream(false)
+		return gz, func() { _ = gz.Close() }, nil
+	default:
+		return nil, nil, fmt.Errorf("linkpreview: unsupported content encoding %q", enc)
 	}
 }
 
@@ -312,6 +366,7 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, rawURL string) (Preview, error)
 	}
 	req.Header.Set("User-Agent", f.userAgent)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")
+	req.Header.Set("Accept-Encoding", "gzip")
 
 	resp, err := f.client.Do(req) //nolint:gosec // target URL and dialer are strictly SSRF-guarded via urlguard
 	if err != nil {
@@ -328,7 +383,13 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, rawURL string) (Preview, error)
 		return Preview{}, err
 	}
 
-	body, err := readHeadBounded(resp.Body, f.maxBodyBytes)
+	bodyReader, closeBody, err := openBoundedBody(resp.Body, resp.Header.Get("Content-Encoding"), f.maxBodyBytes)
+	if err != nil {
+		return Preview{}, classifyFetchErr(ctx, err)
+	}
+	defer closeBody()
+
+	body, err := readHeadBounded(bodyReader, f.maxBodyBytes)
 	if err != nil {
 		return Preview{}, classifyFetchErr(ctx, err)
 	}
