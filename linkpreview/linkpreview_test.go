@@ -98,13 +98,13 @@ func TestFetcherSSRFRejectionDefaults(t *testing.T) {
 		t.Fatalf("expected ErrUnsafeURL for http:// when HTTPS-only configured, got %v", err)
 	}
 
-	// Custom urlguard.WithMaxLength must not break allowPrivateIPs detection
-	shortPrivateFetcher, err := NewFetcher(WithURLGuardOptions(urlguard.WithAllowPrivateIPs(), urlguard.WithMaxLength(10)))
+	// Callers can explicitly opt into single-label hosts via urlguard.WithAllowSingleLabelHost(true)
+	singleLabelFetcher, err := NewFetcher(WithURLGuardOptions(urlguard.WithAllowSingleLabelHost(true)))
 	if err != nil {
-		t.Fatalf("new short private fetcher: %v", err)
+		t.Fatalf("new single-label opt-in fetcher: %v", err)
 	}
-	if !shortPrivateFetcher.allowPrivateIPs {
-		t.Fatalf("expected allowPrivateIPs to be true even with tight WithMaxLength")
+	if _, err := singleLabelFetcher.validateTargetURL("https://intranet/page"); err != nil {
+		t.Fatalf("expected single-label host to validate when opted in via urlguard, got %v", err)
 	}
 
 	// Non-http(s) scheme rejected even if custom urlguard options permit ftp
@@ -392,6 +392,18 @@ func TestFetcherRedirectsAndSecurityStripping(t *testing.T) {
 		t.Fatalf("expected ErrUnsafeURL on javascript redirect, got %v", err)
 	}
 
+	// Zero redirect budget rejects even a single redirect via urlguard.WithMaxRedirects(0)
+	noRedirectFetcher, err := NewFetcher(
+		WithURLGuardOptions(urlguard.WithAllowPrivateIPs()),
+		WithMaxRedirects(0),
+	)
+	if err != nil {
+		t.Fatalf("new no-redirect fetcher: %v", err)
+	}
+	if _, err := noRedirectFetcher.Fetch(context.Background(), srv.URL+"/hop1"); !errors.Is(err, ErrUnsafeURL) || !errors.Is(err, urlguard.ErrTooManyRedirects) {
+		t.Fatalf("expected ErrUnsafeURL wrapping ErrTooManyRedirects for WithMaxRedirects(0), got %v", err)
+	}
+
 	// Single-label redirect blocked when private IPs are not allowed
 	strictFetcher, err := NewFetcher()
 	if err != nil {
@@ -409,6 +421,25 @@ func TestFetcherRedirectsAndSecurityStripping(t *testing.T) {
 	})
 	if _, err := strictFetcher.Fetch(context.Background(), "https://example.com/start"); !errors.Is(err, ErrUnsafeURL) {
 		t.Fatalf("expected ErrUnsafeURL on single-label redirect, got %v", err)
+	}
+
+	// Non-http(s) redirect rejected even when custom urlguard options allow ftp
+	ftpRedirectFetcher, err := NewFetcher(WithURLGuardOptions(urlguard.WithAllowedSchemes("https", "ftp")))
+	if err != nil {
+		t.Fatalf("new ftp-redirect fetcher: %v", err)
+	}
+	ftpRedirectFetcher.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		resp := &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("")),
+			Request:    req,
+		}
+		resp.Header.Set("Location", "ftp://example.com/file.html")
+		return resp, nil
+	})
+	if _, err := ftpRedirectFetcher.Fetch(context.Background(), "https://example.com/start"); !errors.Is(err, ErrUnsafeURL) {
+		t.Fatalf("expected ErrUnsafeURL on ftp redirect, got %v", err)
 	}
 }
 

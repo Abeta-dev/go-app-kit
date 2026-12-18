@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-18
+
+### Changed
+- dependencies: Upgraded companion modules in `go.mod` to `github.com/abeta-dev/go-libs v0.15.0` (64 foundational packages, adding `fileguard`, `oauthstate`, `revocation`, `tokenmgr`, `batcher`, `runtimesettings`, `idgen`, `buildinfo`, hardened `urlguard` single-label hostname rejection & `WithMaxRedirects(0)` / `WithAllowSingleLabelHost`, and expanded `csvimport`, `cryptoutil`, `piimask`, `env`, `httpmw`, `ginmw`, `impersonation`, `health`, `securityheaders`, `sse`) and `github.com/abeta-dev/go-fintech-india v0.11.0` (26 domain files, 385 exported symbols, overflow-safe GST/`Money`/Form 24Q/challan arithmetic, stateless & inclusive CGST Rule 35 / Section 170 rounding, GST 2.0 `GSTSlab40`, `CalculateBaseTDS`, Rule 119A(c) Section 201(1A) interest, and ITA 2025 Section `393(1)` concordance).
+- linkpreview: Delegated single-label hostname blocking and exact `WithMaxRedirects(0..math.MaxInt)` enforcement directly to `go-libs/urlguard v0.15.0` in `NewFetcher` and `HTTPFetcher.checkRedirect`, removing redundant private-IP probing and off-by-one redirect workarounds while preserving strict `http`/`https` redirect scheme enforcement, unconditional redirect credential stripping, and opt-in `urlguard.WithAllowSingleLabelHost(true)` pass-through.
+- governance: Updated dependency truth pins in `scripts/check_version.sh`, `.github/module-agents.json`, `.github/copilot-instructions.md`, `.github/agents/docs-sync.agent.md`, `.github/agents/pr-reviewer.agent.md`, and `.github/instructions/docs.instructions.md` to `go-libs v0.15.0` and `go-fintech-india v0.11.0`.
+
+### Documentation
+- docs: Updated `docs/CODEGRAPH.md` (`linkpreview/linkpreview.go` coordinates, `685` exported `file:line` AST symbols) and synchronized `README.md`, `AGENTS.md`, `SECURITY.md` (`0.15.x` Active / Current, `v0.15.1`), `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/VERSIONING.md`, `docs/index.html`, `llms.txt`, and `docs/llms.txt` to `v0.15.1`.
+
 ## [0.15.0] - 2026-12-17
 
 ### Added

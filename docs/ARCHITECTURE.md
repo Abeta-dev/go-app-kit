@@ -1,8 +1,8 @@
-# System Architecture & Design Blueprint — `go-app-kit` (`v0.15.0`)
+# System Architecture & Design Blueprint — `go-app-kit` (`v0.15.1`)
 
 > **Step 2 of the Mandatory Grounding Order** (`AGENTS.md` -> **`docs/ARCHITECTURE.md`** -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.15.0`, Go `1.26.0`, `100.0%` statement coverage).
+This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.15.1`, Go `1.26.0`, `100.0%` statement coverage).
 
 ---
 
@@ -13,7 +13,7 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 - **12 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
 - **Strict Dependency Isolation**: Enforced on every PR by `./scripts/check_leaf_imports.sh` via `go list -deps` and isolated temporary consumer `go.mod` sandboxes.
 - **Ports & Adapters**: Every external boundary (`outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `outbox.Publisher`, `audit.Store`/`Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`/`Copier`, `scheduler.LeaseStore`/`LeaseRenewer`, `dataport.JobStore`, `avscan.Scanner`, `linkpreview.Fetcher`) is defined as a minimal Go interface with production (`audit/pgstore`, `outbox/pgstore`, `avscan.ClamAVScanner`, `linkpreview.HTTPFetcher`) and zero-dependency in-memory/local implementations.
-- **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.12.0`, `github.com/abeta-dev/go-fintech-india v0.10.0`); local multi-module work uses a caller-owned `go.work`.
+- **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.15.0`, `github.com/abeta-dev/go-fintech-india v0.11.0`); local multi-module work uses a caller-owned `go.work`.
 - **Strict `N + 2` Deprecation Contract**: Legacy `pdf.WkhtmlRenderer` / `pdf.NewWkhtmlRenderer` (deprecated since `v0.8.0`, remove in `>= v0.10.0`), `audit.NewPGRecorder` (deprecated since `v0.14.0`, remove in `>= v0.16.0`), and `outbox.NewPGStore` (deprecated since `v0.14.0`, remove in `>= v0.16.0`) are enforced by `./scripts/check_deprecation.sh` and [`docs/VERSIONING.md`](VERSIONING.md).
 
 ---

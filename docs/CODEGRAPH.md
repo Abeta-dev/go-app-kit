@@ -1,14 +1,14 @@
-# CodeGraph & Exported Symbol Index — `go-app-kit` (v0.15.0)
+# CodeGraph & Exported Symbol Index — `go-app-kit` (v0.15.1)
 
 > **Step 5 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> **`docs/CODEGRAPH.md`** -> targeted source reads only for verification).
 
-This deterministic AST index maps every production package, internal/external dependency edge, and exported symbol with exact `file:line` coordinates for `github.com/abeta-dev/go-app-kit` (`v0.15.0`, Go `1.26.0`). Use it to jump directly to verified targets instead of scanning entire source trees.
+This deterministic AST index maps every production package, internal/external dependency edge, and exported symbol with exact `file:line` coordinates for `github.com/abeta-dev/go-app-kit` (`v0.15.1`, Go `1.26.0`). Use it to jump directly to verified targets instead of scanning entire source trees.
 
 ## 1. Graph Summary
 
 | Metric | Measured Value |
 | :--- | :--- |
-| **Module** | `github.com/abeta-dev/go-app-kit` (`v0.15.0`) |
+| **Module** | `github.com/abeta-dev/go-app-kit` (`v0.15.1`) |
 | **Indexed Go Packages** | `15` (`12` Depth-0 internal leaf packages + `2` driver adapter subpackages + `examples/invoice_service`) |
 | **Exported AST Symbols** | `685` (types, interfaces, structs, functions, methods, consts, vars) |
 | **Distinct External Packages Imported** | `10` |
@@ -93,9 +93,9 @@ Use these exact `file:line` coordinates in **Step 6** to verify signatures and e
 
 ### `linkpreview` (25 symbols)
 
-- **Types / Interfaces / Structs**: `Fetcher` (`linkpreview/linkpreview.go:51`), `Preview` (`linkpreview/linkpreview.go:56`), `Option` (`linkpreview/linkpreview.go:68`), `HTTPFetcher` (`linkpreview/linkpreview.go:170`)
-- **Functions / Methods**: `WithHTTPClient` (`linkpreview/linkpreview.go:101`), `WithURLGuardOptions` (`linkpreview/linkpreview.go:109`), `WithTimeout` (`linkpreview/linkpreview.go:118`), `WithMaxBodyBytes` (`linkpreview/linkpreview.go:126`), `WithMaxTitleLength` (`linkpreview/linkpreview.go:133`), `WithMaxDescriptionLength` (`linkpreview/linkpreview.go:140`), `WithUserAgent` (`linkpreview/linkpreview.go:147`), `WithAllowedContentTypes` (`linkpreview/linkpreview.go:155`), `WithMaxRedirects` (`linkpreview/linkpreview.go:162`), `NewFetcher` (`linkpreview/linkpreview.go:185`), `*HTTPFetcher.Fetch` (`linkpreview/linkpreview.go:353`)
-- **Constants / Vars**: `DefaultTimeout` (`linkpreview/linkpreview.go:24`), `DefaultMaxBodyBytes` (`linkpreview/linkpreview.go:26`), `DefaultMaxTitleLength` (`linkpreview/linkpreview.go:28`), `DefaultMaxDescriptionLength` (`linkpreview/linkpreview.go:30`), `DefaultMaxRedirects` (`linkpreview/linkpreview.go:32`), `DefaultUserAgent` (`linkpreview/linkpreview.go:34`), `ErrUnsafeURL` (`linkpreview/linkpreview.go:39`), `ErrUnsupportedContentType` (`linkpreview/linkpreview.go:41`), `ErrHTTPStatus` (`linkpreview/linkpreview.go:43`), `ErrInvalidConfig` (`linkpreview/linkpreview.go:45`)
+- **Types / Interfaces / Structs**: `Fetcher` (`linkpreview/linkpreview.go:49`), `Preview` (`linkpreview/linkpreview.go:54`), `Option` (`linkpreview/linkpreview.go:66`), `HTTPFetcher` (`linkpreview/linkpreview.go:168`)
+- **Functions / Methods**: `WithHTTPClient` (`linkpreview/linkpreview.go:99`), `WithURLGuardOptions` (`linkpreview/linkpreview.go:107`), `WithTimeout` (`linkpreview/linkpreview.go:116`), `WithMaxBodyBytes` (`linkpreview/linkpreview.go:124`), `WithMaxTitleLength` (`linkpreview/linkpreview.go:131`), `WithMaxDescriptionLength` (`linkpreview/linkpreview.go:138`), `WithUserAgent` (`linkpreview/linkpreview.go:145`), `WithAllowedContentTypes` (`linkpreview/linkpreview.go:153`), `WithMaxRedirects` (`linkpreview/linkpreview.go:160`), `NewFetcher` (`linkpreview/linkpreview.go:181`), `*HTTPFetcher.Fetch` (`linkpreview/linkpreview.go:337`)
+- **Constants / Vars**: `DefaultTimeout` (`linkpreview/linkpreview.go:22`), `DefaultMaxBodyBytes` (`linkpreview/linkpreview.go:24`), `DefaultMaxTitleLength` (`linkpreview/linkpreview.go:26`), `DefaultMaxDescriptionLength` (`linkpreview/linkpreview.go:28`), `DefaultMaxRedirects` (`linkpreview/linkpreview.go:30`), `DefaultUserAgent` (`linkpreview/linkpreview.go:32`), `ErrUnsafeURL` (`linkpreview/linkpreview.go:37`), `ErrUnsupportedContentType` (`linkpreview/linkpreview.go:39`), `ErrHTTPStatus` (`linkpreview/linkpreview.go:41`), `ErrInvalidConfig` (`linkpreview/linkpreview.go:43`)
 
 ### `notifications` (198 symbols)
 
