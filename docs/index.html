@@ -1168,7 +1168,7 @@
       <a href="#" class="brand">
         <div class="brand-logo" aria-hidden="true">G</div>
         <span>go-app-kit</span>
-        <span class="brand-badge">v0.14.0</span>
+        <span class="brand-badge">v0.15.0</span>
       </a>
       <ul class="nav-links">
         <li><a href="#features">Features</a></li>
@@ -1198,19 +1198,19 @@
       </div>
       <h1>Enterprise Domain Acceleration with Uncompromising Engineering Rigor</h1>
       <p class="hero-sub">
-        High-velocity business capabilities: transactional outbox with SKIP LOCKED, multi-channel notifications, PDF tax invoices, partitioned audit trails, streaming CSV export, staged CSV migration FSM, zero-leak object storage with presigned URLs, lease-fenced periodic job scheduling, and companion statutory integration (<a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline;">go-fintech-india</a>).
+        High-velocity business capabilities: transactional outbox with SKIP LOCKED, multi-channel notifications, PDF tax invoices, partitioned audit trails, streaming CSV export, staged CSV migration FSM, zero-leak object storage with presigned URLs, lease-fenced periodic job scheduling, ClamAV malware scanning, SSRF-hardened link previews, and companion statutory integration (<a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline;">go-fintech-india</a>).
       </p>
 
       <!-- Terminal Install Block -->
       <div class="install-box">
         <span class="install-prompt">$</span>
-        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.14.0</code>
-        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.14.0', this)">Copy</button>
+        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.15.0</code>
+        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.15.0', this)">Copy</button>
       </div>
 
       <!-- Badges Row -->
       <div class="badges-row">
-        <img src="https://img.shields.io/badge/release-v0.14.0-38bdf8.svg?logo=go" alt="Release v0.14.0">
+        <img src="https://img.shields.io/badge/release-v0.15.0-38bdf8.svg?logo=go" alt="Release v0.15.0">
         <img src="https://img.shields.io/badge/CI-passing-10b981.svg?logo=github-actions" alt="CI: Passing">
         <img src="https://img.shields.io/badge/Go-1.26.0-00ADD8.svg?logo=go" alt="Go 1.26.0">
         <img src="https://img.shields.io/badge/govulncheck-0%20vulns-10b981.svg" alt="0 Vulns">
@@ -1234,7 +1234,7 @@
           <div class="stat-lbl">Vulnerabilities (govulncheck)</div>
         </div>
         <div class="stat-card">
-          <div class="stat-val">10</div>
+          <div class="stat-val">12</div>
           <div class="stat-lbl">Core Enterprise Modules</div>
         </div>
         <div class="stat-card">
@@ -1354,6 +1354,20 @@
             </div>
             <div class="module-summary">Staged CSV data migration atop go-libs/csvimport and go-libs/fsm with dry-run validation, exception reporting, and reversible commit/rollback lifecycles.</div>
           </div>
+          <div class="module-item">
+            <div class="module-item-top">
+              <span class="module-name">avscan</span>
+              <span class="module-cov">100.0%</span>
+            </div>
+            <div class="module-summary">Zero-dependency pluggable malware scanner (ClamAV TCP zPING/zINSTREAM, NoopScanner, FuncScanner) with fail-closed defaults and context.AfterFunc cancellation.</div>
+          </div>
+          <div class="module-item">
+            <div class="module-item-top">
+              <span class="module-name">linkpreview</span>
+              <span class="module-cov">100.0%</span>
+            </div>
+            <div class="module-summary">SSRF-hardened OpenGraph, Twitter Card, and HTML link metadata fetcher atop go-libs/urlguard with bounded head scanning and URL sanitization.</div>
+          </div>
         </div>
       </div>
 
@@ -1412,20 +1426,20 @@
     </div>
   </section>
 
-  <!-- 10 Interactive Feature Cards + Companion Spotlight -->
+  <!-- 12 Interactive Feature Cards + Companion Spotlight -->
   <section id="features" class="container" style="padding: 40px 0;">
     <div class="section-head">
       <h2>Core Business Accelerators</h2>
-      <p>Ten hardened enterprise packages architected for zero data races, high concurrency, and direct statutory companion composition.</p>
+      <p>Twelve hardened enterprise packages architected for zero data races, high concurrency, and direct statutory companion composition.</p>
     </div>
 
     <!-- Filter & Search Bar -->
     <div class="filter-bar">
-      <input type="text" id="featSearch" class="search-input" aria-label="Search capabilities, algorithms, and exported types" placeholder="🔍 Search capabilities, algorithms, exported types (e.g. GSTIN, SKIP LOCKED, Money, BOM, PresignGet, LeaseStore, DryRun)...">
+      <input type="text" id="featSearch" class="search-input" aria-label="Search capabilities, algorithms, and exported types" placeholder="🔍 Search capabilities, algorithms, exported types (e.g. GSTIN, SKIP LOCKED, Money, BOM, PresignGet, LeaseStore, DryRun, ClamAV, OpenGraph)...">
       <div class="category-pills">
-        <button class="pill-btn active" onclick="filterFeat('all', this)">All (10 Modules + Companion)</button>
-        <button class="pill-btn" onclick="filterFeat('persistence', this)">Persistence & Outbox (outbox, audit, storage)</button>
-        <button class="pill-btn" onclick="filterFeat('messaging', this)">Messaging & Documents (notifications, pdf)</button>
+        <button class="pill-btn active" onclick="filterFeat('all', this)">All (12 Modules + Companion)</button>
+        <button class="pill-btn" onclick="filterFeat('persistence', this)">Persistence &amp; Security (outbox, audit, storage, avscan)</button>
+        <button class="pill-btn" onclick="filterFeat('messaging', this)">Messaging, Documents &amp; Previews (notifications, pdf, linkpreview)</button>
         <button class="pill-btn" onclick="filterFeat('export', this)">Streaming, Migration &amp; Scheduling (export, dataport, scheduler)</button>
         <button class="pill-btn" onclick="filterFeat('fintech', this)">Statutory Companion (go-fintech-india)</button>
       </div>
@@ -1738,6 +1752,66 @@
         <div class="feat-action">
           <span style="font-size: 0.8rem; color: var(--text-muted);">CSV Migration FSM</span>
           <button class="feat-btn" onclick="selectCodeTab(5)">View Code ➔</button>
+        </div>
+      </div>
+
+      <!-- 11. avscan -->
+      <div class="feat-card" data-cat="persistence" data-keywords="avscan clamav antivirus malware scanner zping zinstream fail-closed stream quarantine">
+        <div>
+          <div class="feat-header">
+            <div class="feat-title-group">
+              <div class="feat-icon">🛡️</div>
+              <div>
+                <div class="feat-name">avscan</div>
+              </div>
+            </div>
+            <span class="feat-badge">100.0% Coverage</span>
+          </div>
+          <div class="feat-import">
+            <span>import "github.com/abeta-dev/go-app-kit/avscan"</span>
+          </div>
+          <p class="feat-desc">
+            Zero-dependency pluggable malware and antivirus scanning port (<code>Scanner</code>) with a production ClamAV TCP adapter (<code>ClamAVScanner</code>).
+          </p>
+          <ul class="feat-highlights">
+            <li><strong>ClamAV TCP Wire Protocol:</strong> Implements <code>zPING</code> liveness checks and 4-byte big-endian chunk-framed <code>zINSTREAM</code> scanning with bounded <code>MaxBytes</code> and <code>MaxResponseBytes</code>.</li>
+            <li><strong>Fail-Closed by Default:</strong> Defaults to <code>WithFailOpen(false)</code>; detected malware (<code>ErrInfected</code>), oversized streams (<code>ErrMaxSizeExceeded</code>), and context cancellations never fail open.</li>
+            <li><strong>Immediate Socket Cancellation:</strong> Uses <code>context.AfterFunc</code> to interrupt stalled reads/writes cleanly without leaking goroutines, paired with <code>NoopScanner</code> and <code>FuncScanner</code> adapters.</li>
+          </ul>
+        </div>
+        <div class="feat-action">
+          <span style="font-size: 0.8rem; color: var(--text-muted);">Zero-Dep ClamAV Scanner</span>
+          <button class="feat-btn" onclick="selectCodeTab(0)">View Code ➔</button>
+        </div>
+      </div>
+
+      <!-- 12. linkpreview -->
+      <div class="feat-card" data-cat="messaging" data-keywords="linkpreview opengraph twitter card metadata ssrf urlguard html head favicon canonical">
+        <div>
+          <div class="feat-header">
+            <div class="feat-title-group">
+              <div class="feat-icon">🔗</div>
+              <div>
+                <div class="feat-name">linkpreview</div>
+              </div>
+            </div>
+            <span class="feat-badge">100.0% Coverage</span>
+          </div>
+          <div class="feat-import">
+            <span>import "github.com/abeta-dev/go-app-kit/linkpreview"</span>
+          </div>
+          <p class="feat-desc">
+            SSRF-hardened OpenGraph, Twitter Card, and HTML link metadata fetcher built atop <code>go-libs/urlguard</code> and the Go standard library.
+          </p>
+          <ul class="feat-highlights">
+            <li><strong>Defense-in-Depth SSRF Guard:</strong> Enforces <code>urlguard.Validate</code>, <code>SafeDialContext</code>, <code>SafeCheckRedirect</code>, single-label hostname rejection, and redirect credential header stripping.</li>
+            <li><strong>Bounded O(n) Head Scanner:</strong> Stops reading immediately at <code>&lt;/head&gt;</code> or <code>WithMaxBodyBytes</code> (256 KiB default) while skipping comments, <code>&lt;script&gt;</code>, and <code>&lt;style&gt;</code> blocks.</li>
+            <li><strong>Extracted URL Sanitization:</strong> Resolves and re-validates <code>CanonicalURL</code>, <code>ImageURL</code>, and <code>FaviconURL</code> via <code>urlguard</code> (<code>http</code>/<code>https</code> only, stripping <code>javascript:</code> and <code>data:</code> URLs).</li>
+          </ul>
+        </div>
+        <div class="feat-action">
+          <span style="font-size: 0.8rem; color: var(--text-muted);">SSRF-Hardened Link Previews</span>
+          <button class="feat-btn" onclick="selectCodeTab(0)">View Code ➔</button>
         </div>
       </div>
 
@@ -2364,6 +2438,18 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
           <tr>
+            <td><strong><code>avscan</code></strong></td>
+            <td>Zero-dependency pluggable malware/antivirus scanner (ClamAV TCP <code>zPING</code>/<code>zINSTREAM</code>, fail-closed defaults, <code>NoopScanner</code>, <code>FuncScanner</code>)</td>
+            <td>Zero external</td>
+            <td><span class="badge-pill badge-green">100.0%</span></td>
+          </tr>
+          <tr>
+            <td><strong><code>linkpreview</code></strong></td>
+            <td>SSRF-hardened OpenGraph &amp; HTML link metadata fetcher with bounded <code>&lt;/head&gt;</code> scanning, redirect header stripping &amp; URL sanitization</td>
+            <td><code>go-libs/urlguard</code></td>
+            <td><span class="badge-pill badge-green">100.0%</span></td>
+          </tr>
+          <tr>
             <td><strong><code>examples/invoice_service</code></strong></td>
             <td>Reference microservice with end-to-end integration test & exact paise math</td>
             <td>Internal integration</td>
@@ -2396,7 +2482,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <div class="brand">
             <div class="brand-logo">G</div>
             <span>go-app-kit</span>
-            <span class="brand-badge">v0.14.0</span>
+            <span class="brand-badge">v0.15.0</span>
           </div>
           <p>
             Production-grade enterprise application and business domain accelerator kit for Go. Hardened statutory validations, transactional outbox, multi-channel alerts, zero-disk document compilation, presigned object storage, and lease-fenced job scheduling.
@@ -2416,6 +2502,8 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
             <li><a href="#features">expirywatch (Expiry Alerts)</a></li>
             <li><a href="#features">consent (Consent Ledger)</a></li>
             <li><a href="#features">dataport (CSV Migration FSM)</a></li>
+            <li><a href="#features">avscan (ClamAV Malware)</a></li>
+            <li><a href="#features">linkpreview (SSRF Previews)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (Companion) ↗</a></li>
           </ul>
         </div>
@@ -2425,7 +2513,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <ul>
             <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (55 Packages · v0.12.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (26 Domain Files · v0.10.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (10 Core + 2 PG Adapters · v0.14.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (12 Core + 2 PG Adapters · v0.15.0)</a></li>
             <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.7.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>

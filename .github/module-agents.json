@@ -196,6 +196,44 @@
       ]
     },
     {
+      "id": "go-app-kit-avscan-agent",
+      "name": "Pluggable Malware & ClamAV Scanner Module Agent",
+      "handle": "@go-app-kit-avscan-agent",
+      "skill": "skills/go-app-kit-avscan/SKILL.md",
+      "owner": "@umesh0492",
+      "paths": [
+        "avscan/"
+      ],
+      "packages": [
+        "./avscan"
+      ],
+      "rules": [
+        "100.0% statement coverage across avscan package (avscan.go, clamav.go, doc.go)",
+        "Zero external dependencies and zero sibling imports verified by scripts/check_leaf_imports.sh",
+        "Fail-closed defaults (WithFailOpen defaults to false; infected payloads, oversized streams, malformed replies, and ctx cancellation never fail open)",
+        "Bounded zINSTREAM chunk framing, bounded response reads, immediate context.AfterFunc socket cancellation, and zero data races under go test -race"
+      ]
+    },
+    {
+      "id": "go-app-kit-linkpreview-agent",
+      "name": "SSRF-Hardened OpenGraph & Link Preview Module Agent",
+      "handle": "@go-app-kit-linkpreview-agent",
+      "skill": "skills/go-app-kit-linkpreview/SKILL.md",
+      "owner": "@umesh0492",
+      "paths": [
+        "linkpreview/"
+      ],
+      "packages": [
+        "./linkpreview"
+      ],
+      "rules": [
+        "100.0% statement coverage across linkpreview package (linkpreview.go, parser.go, doc.go)",
+        "Lightweight leaf-import isolation (go-libs/urlguard and Go stdlib only; zero pgx, gin, go-fintech-india, or sibling imports verified by scripts/check_leaf_imports.sh)",
+        "Defense-in-depth SSRF protection via urlguard.Validate, SafeDialContext, SafeCheckRedirect, single-label hostname rejection, redirect credential stripping, and extracted URL re-validation",
+        "Bounded O(n) HTML head scanning stopping on </head> or MaxBodyBytes, UTF-8/whitespace normalization, and zero data races under go test -race"
+      ]
+    },
+    {
       "id": "go-app-kit-platform-governance-agent",
       "name": "Platform Architecture, Truth Gates & Governance Module Agent",
       "handle": "@go-app-kit-platform-governance-agent",
@@ -226,7 +264,7 @@
         "./examples/invoice_service"
       ],
       "rules": [
-        "100.0% statement coverage across examples/invoice_service, all 10 core packages, and adapter subpackages (./scripts/check_coverage.sh)",
+        "100.0% statement coverage across examples/invoice_service, all 12 core packages, and adapter subpackages (./scripts/check_coverage.sh)",
         "Bash 3.2 static compatibility across all scripts/*.sh (./scripts/test_bash_compat.sh)",
         "Version, symbol inventory, and dependency truth gates (go-libs v0.12.0, go-fintech-india v0.10.0, zero replace directives in go.mod)",
         "SHA-pinned GitHub Actions with least-privilege permissions, Node 24 runtime enforcement, and fork-safe GitHub Agents (.github/copilot-instructions.md, .github/instructions/, .github/agents/, copilot-setup-steps.yml, ai-pr-review.yml, issue-triage.yml)"

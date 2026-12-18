@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-17
+
+### Added
+- avscan: Added zero-dependency pluggable malware and antivirus scanning package (`Scanner`, `Result`, `DialFunc`, `Option`, `WithDialTimeout`, `WithIOTimeout`, `WithChunkSize`, `WithMaxBytes`, `WithDialer`, `WithFailOpen`, `ClamAVScanner`, `NewClamAVScanner`, `Ping`, `Scan`, `NoopScanner`, `NewNoopScanner`, `FuncScanner`, `DefaultDialTimeout`, `DefaultIOTimeout`, `DefaultChunkSize`, `MinChunkSize`, `MaxChunkSize`, `DefaultMaxBytes`, `MaxResponseBytes`, `ErrInfected`, `ErrScannerUnavailable`, `ErrMaxSizeExceeded`, `ErrInvalidResponse`, `ErrInvalidConfig`) supporting ClamAV TCP and Unix domain socket `zPING` / chunk-framed `zINSTREAM` scanning with `sync.Pool` chunk buffers, fail-closed defaults (including early `FOUND` / unprefixed `INSTREAM size limit exceeded. ERROR` recovery with 2s-capped early-verdict deadlines), bounded `NoopScanner`, overflow-safe stream/response limits, per-chunk loop cancellation checks, and LIFO-safe `context.AfterFunc` socket cancellation.
+- linkpreview: Added SSRF-hardened OpenGraph, Twitter Card, and HTML link metadata fetcher atop `go-libs/urlguard` (`Fetcher`, `Preview`, `Option`, `WithHTTPClient`, `WithURLGuardOptions`, `WithTimeout`, `WithMaxBodyBytes`, `WithMaxTitleLength`, `WithMaxDescriptionLength`, `WithUserAgent`, `WithAllowedContentTypes`, `WithMaxRedirects`, `HTTPFetcher`, `NewFetcher`, `Fetch`, `DefaultTimeout`, `DefaultMaxBodyBytes`, `DefaultMaxTitleLength`, `DefaultMaxDescriptionLength`, `DefaultMaxRedirects`, `DefaultUserAgent`, `ErrUnsafeURL`, `ErrUnsupportedContentType`, `ErrHTTPStatus`, `ErrInvalidConfig`) featuring HTTPS-only override support, DNS-rebinding-resistant dialing (fail-closed rejection of non-`*http.Transport` custom transports, cleared legacy `Dial`/`DialTLS`, disabled ambient proxies, bounded TLS/header timeouts, and explicit `WithTimeout` precedence), bounded single-stream `gzip` wire decoding (`DisableCompression: true` + `io.LimitReader` + `Multistream(false)`), single-label hostname rejection, redirect credential stripping, incremental `O(N)` head scanning with `<template>` inert subtree skipping, unquoted attribute apostrophe safety, HTML5 short/bang comment handling, bounded URL candidate lists, control-char/BiDi text sanitization, and extracted URL re-validation.
+
+### Changed
+- governance: Expanded `go-app-kit` from 10 to 12 core packages (`avscan`, `linkpreview`; 14 library packages including `audit/pgstore` and `outbox/pgstore`, plus `examples/invoice_service`) and from 11 to 13 Module Code-Owner Agents (`@go-app-kit-avscan-agent` + `skills/go-app-kit-avscan/SKILL.md`, `@go-app-kit-linkpreview-agent` + `skills/go-app-kit-linkpreview/SKILL.md`), updating `scripts/check_leaf_imports.sh`, `scripts/check_version.sh`, `.github/CODEOWNERS`, `.github/module-agents.json`, `.github/copilot-instructions.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/instructions/*.instructions.md`, and `.github/agents/*.agent.md`.
+
+### Documentation
+- docs: Regenerated `docs/CODEGRAPH.md` across all 12 core packages, 2 adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service` (`685` exported `file:line` AST symbols) and synchronized `README.md`, `AGENTS.md`, `SECURITY.md` (`0.15.x` Active / Current), `CONTRIBUTING.md`, `avscan/README.md`, `linkpreview/README.md`, `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/VERSIONING.md`, `docs/index.html`, `llms.txt`, `docs/llms.txt`, and `skills/*/SKILL.md` to `v0.15.0`.
+
 ## [0.14.0] - 2026-12-17
 
 ### Added
