@@ -46,8 +46,10 @@ func (s *emailSender) Channel() Channel {
 	return ChannelEmail
 }
 
+var crlfReplacer = strings.NewReplacer("\r", "", "\n", "")
+
 func sanitizeCRLF(val string) string {
-	return strings.NewReplacer("\r", "", "\n", "").Replace(val)
+	return crlfReplacer.Replace(val)
 }
 
 func randomBoundary(prefix string) string {
@@ -106,9 +108,7 @@ func (s *emailSender) Send(ctx context.Context, msg Message) error {
 	return s.cfg.SendMailFunc(addr, auth, sanitizeCRLF(s.cfg.From), cleanRecipients, body)
 }
 
-func (s *emailSender) buildMIMEMessage(msg Message) []byte {
-	var buf bytes.Buffer
-
+func (s *emailSender) writeMIMEHeaders(buf *bytes.Buffer, msg Message) {
 	cleanFrom := sanitizeCRLF(s.cfg.From)
 	fromHeader := cleanFrom
 	if s.cfg.FromName != "" {
@@ -126,15 +126,15 @@ func (s *emailSender) buildMIMEMessage(msg Message) []byte {
 	cleanTitle := sanitizeCRLF(msg.Title)
 
 	// RFC 5322 mandatory headers
-	fmt.Fprintf(&buf, "From: %s\r\n", fromHeader)
-	fmt.Fprintf(&buf, "To: %s\r\n", strings.Join(cleanRecipients, ", "))
-	fmt.Fprintf(&buf, "Subject: %s\r\n", mime.QEncoding.Encode("UTF-8", cleanTitle))
+	fmt.Fprintf(buf, "From: %s\r\n", fromHeader)
+	fmt.Fprintf(buf, "To: %s\r\n", strings.Join(cleanRecipients, ", "))
+	fmt.Fprintf(buf, "Subject: %s\r\n", mime.QEncoding.Encode("UTF-8", cleanTitle))
 
 	msgDate := msg.CreatedAt
 	if msgDate.IsZero() {
 		msgDate = time.Now()
 	}
-	fmt.Fprintf(&buf, "Date: %s\r\n", msgDate.Format(time.RFC1123Z))
+	fmt.Fprintf(buf, "Date: %s\r\n", msgDate.Format(time.RFC1123Z))
 
 	hostname := s.cfg.Host
 	if hostname == "" {
@@ -144,13 +144,61 @@ func (s *emailSender) buildMIMEMessage(msg Message) []byte {
 		}
 	}
 	hostname = sanitizeCRLF(hostname)
-	fmt.Fprintf(&buf, "Message-ID: <%s@%s>\r\n", uuid.New().String(), hostname)
-
+	fmt.Fprintf(buf, "Message-ID: <%s@%s>\r\n", uuid.New().String(), hostname)
 	buf.WriteString("MIME-Version: 1.0\r\n")
+}
+
+func writeMIMEBody(buf *bytes.Buffer, msg Message, altBoundary string) {
+	if msg.HTMLBody != "" {
+		fmt.Fprintf(buf, "Content-Type: multipart/alternative; boundary=%s\r\n\r\n", altBoundary)
+
+		// Plain text part (Base64 transfer encoding for UTF-8)
+		fmt.Fprintf(buf, "--%s\r\n", altBoundary)
+		buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
+		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		writeBase64(buf, []byte(msg.Body))
+		buf.WriteString("\r\n")
+
+		// HTML part (Base64 transfer encoding for UTF-8)
+		fmt.Fprintf(buf, "--%s\r\n", altBoundary)
+		buf.WriteString("Content-Type: text/html; charset=UTF-8\r\n")
+		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+		writeBase64(buf, []byte(msg.HTMLBody))
+		buf.WriteString("\r\n")
+
+		fmt.Fprintf(buf, "--%s--\r\n", altBoundary)
+		return
+	}
+
+	buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
+	buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
+	writeBase64(buf, []byte(msg.Body))
+	buf.WriteString("\r\n")
+}
+
+func writeMIMEAttachments(buf *bytes.Buffer, attachments []Attachment, mixedBoundary string) {
+	for _, att := range attachments {
+		fmt.Fprintf(buf, "\r\n--%s\r\n", mixedBoundary)
+		contentType := sanitizeCRLF(att.ContentType)
+		if contentType == "" {
+			contentType = "application/octet-stream"
+		}
+		cleanFilename := sanitizeCRLF(att.Filename)
+		formattedFilename := formatAttachmentFilename(cleanFilename)
+		fmt.Fprintf(buf, "Content-Type: %s; name=%s\r\n", contentType, formattedFilename)
+		buf.WriteString("Content-Transfer-Encoding: base64\r\n")
+		fmt.Fprintf(buf, "Content-Disposition: attachment; filename=%s\r\n\r\n", formattedFilename)
+		writeBase64(buf, att.Data)
+	}
+	fmt.Fprintf(buf, "\r\n--%s--\r\n", mixedBoundary)
+}
+
+func (s *emailSender) buildMIMEMessage(msg Message) []byte {
+	var buf bytes.Buffer
+	s.writeMIMEHeaders(&buf, msg)
 
 	mixedBoundary := randomBoundary("boundary_mixed")
 	altBoundary := randomBoundary("boundary_alt")
-
 	hasAttachments := len(msg.Attachments) > 0
 
 	if hasAttachments {
@@ -158,49 +206,10 @@ func (s *emailSender) buildMIMEMessage(msg Message) []byte {
 		fmt.Fprintf(&buf, "--%s\r\n", mixedBoundary)
 	}
 
-	if msg.HTMLBody != "" {
-		fmt.Fprintf(&buf, "Content-Type: multipart/alternative; boundary=%s\r\n\r\n", altBoundary)
-
-		// Plain text part (Base64 transfer encoding for UTF-8)
-		fmt.Fprintf(&buf, "--%s\r\n", altBoundary)
-		buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
-		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
-		writeBase64(&buf, []byte(msg.Body))
-		buf.WriteString("\r\n")
-
-		// HTML part (Base64 transfer encoding for UTF-8)
-		fmt.Fprintf(&buf, "--%s\r\n", altBoundary)
-		buf.WriteString("Content-Type: text/html; charset=UTF-8\r\n")
-		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
-		writeBase64(&buf, []byte(msg.HTMLBody))
-		buf.WriteString("\r\n")
-
-		fmt.Fprintf(&buf, "--%s--\r\n", altBoundary)
-	} else {
-		buf.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
-		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
-		writeBase64(&buf, []byte(msg.Body))
-		buf.WriteString("\r\n")
-	}
-
-	// Attachments
-	for _, att := range msg.Attachments {
-		fmt.Fprintf(&buf, "\r\n--%s\r\n", mixedBoundary)
-		contentType := sanitizeCRLF(att.ContentType)
-		if contentType == "" {
-			contentType = "application/octet-stream"
-		}
-		cleanFilename := sanitizeCRLF(att.Filename)
-		formattedFilename := formatAttachmentFilename(cleanFilename)
-		fmt.Fprintf(&buf, "Content-Type: %s; name=%s\r\n", contentType, formattedFilename)
-		buf.WriteString("Content-Transfer-Encoding: base64\r\n")
-		fmt.Fprintf(&buf, "Content-Disposition: attachment; filename=%s\r\n\r\n", formattedFilename)
-
-		writeBase64(&buf, att.Data)
-	}
+	writeMIMEBody(&buf, msg, altBoundary)
 
 	if hasAttachments {
-		fmt.Fprintf(&buf, "\r\n--%s--\r\n", mixedBoundary)
+		writeMIMEAttachments(&buf, msg.Attachments, mixedBoundary)
 	}
 
 	return buf.Bytes()

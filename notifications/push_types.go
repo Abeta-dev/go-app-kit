@@ -3,6 +3,7 @@
 package notifications
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -239,4 +240,37 @@ func pushUrgencyHeader(p Priority) string {
 	default:
 		return "normal"
 	}
+}
+
+func pushPayloadFromMessage(msg Message) PushPayload {
+	return PushPayload{
+		Version:        1,
+		NotificationID: msg.ID,
+		Category:       msg.Metadata["category"],
+		Title:          msg.Title,
+		Body:           msg.Body,
+		ClickPath:      msg.Metadata["click_path"],
+		Tag:            msg.Metadata["tag"],
+		IconURL:        msg.Metadata["icon_url"],
+		BadgeURL:       msg.Metadata["badge_url"],
+		ImageURL:       msg.Metadata["image_url"],
+		Priority:       msg.Priority,
+		ReceiptToken:   msg.Metadata["receipt_token"],
+	}
+}
+
+func dispatchPushMessage(ctx context.Context, msg Message, deliver func(ctx context.Context, recipient string, payload PushPayload) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(msg.Recipients) == 0 {
+		return ErrEmptyRecipients
+	}
+	payload := pushPayloadFromMessage(msg)
+	for _, recipient := range msg.Recipients {
+		if err := deliver(ctx, recipient, payload); err != nil {
+			return err
+		}
+	}
+	return nil
 }
