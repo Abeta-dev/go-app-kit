@@ -1,4 +1,4 @@
-# go-app-kit (github.com/abeta-dev/go-app-kit@v0.15.0)
+# go-app-kit (github.com/abeta-dev/go-app-kit@v0.15.1)
 
 > Production-grade enterprise application and domain accelerator kit for Go (Go 1.26.0, 100.0% statement coverage): driver-agnostic & PostgreSQL (`outbox/pgstore`) transactional outbox with `DeferUntil` rescheduling & `DedupeKey` coalescing, driver-agnostic & PostgreSQL (`audit/pgstore`) SHA-256 v2 hash-chained compliance audit logging, HTML-to-PDF GST tax invoice generation (headless Chromium + zero-dep pure-Go PDF 1.4), multi-channel notifications (pure-stdlib Web Push RFC 8291/8292 VAPID, FCM HTTP v1, direct APNs HTTP/2 `.p8`, multi-device PushDispatcher, SMTP, Brevo, Resend HTTP API with tags/structured `*ProviderError`/`SendWithResult`, recipient-timezone `QuietHours` with `*time.Location`, WhatsApp Cloud API, Indian DLT SMS, Slack, HMAC & Standard Webhooks/Svix verifiers, push-first 24h cascade router), RFC 4180 streaming CSV/HTTP exports, zero-leak in-memory, local atomic 0600 filesystem, & dual-scope public/private object storage with `Copier` zero-RAM promotion and attachment-safe HMAC-SHA256 presigned URLs, distributed + local OS flock/PID lease-fenced periodic job scheduling with jitter & lease renewal, expiry evaluation, consent ledger, staged CSV data migration with FSM-enforced commit/rollback lifecycles, zero-dependency ClamAV malware scanning (`avscan`), and SSRF-hardened OpenGraph/HTML link previews (`linkpreview`).
 
@@ -6,7 +6,7 @@
 
 ```bash
 # Install the Go module
-go get github.com/abeta-dev/go-app-kit@v0.15.0
+go get github.com/abeta-dev/go-app-kit@v0.15.1
 
 # Install vendor-neutral AI Agent Skills (Claude Code, Google Antigravity, Gemini CLI, Codex, Cursor)
 npx skills add abeta-dev/go-app-kit
@@ -198,7 +198,7 @@ npx skills add abeta-dev/go-app-kit
 - `./scripts/check_secrets.sh`: TruffleHog verified-secret scanning and deterministic credential pattern checks.
 - `./scripts/check_leaf_imports.sh`: Verifies zero cross-package sibling coupling across all 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and verifies via `go list -deps` and isolated `go.mod` sandboxes that lightweight packages never pull `pgx`, `gin`, or `go-fintech-india`, and `audit`, `audit/pgstore`, `outbox`, and `outbox/pgstore` never pull `gin` or `go-fintech-india`.
 - `./scripts/check_deprecation.sh`: Enforces the strict `N + 2` Minor-Release Deprecation Window Policy (`// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.`, documented in `docs/VERSIONING.md`).
-- `./scripts/check_version.sh`: Verifies version parity (`v0.15.0`), `CHANGELOG.md` symbol accuracy, package inventory, and documentation truth.
+- `./scripts/check_version.sh`: Verifies version parity (`v0.15.1`), `CHANGELOG.md` symbol accuracy, package inventory, and documentation truth.
 - `./scripts/check_coverage.sh`: Enforces `100.0%` statement coverage across all 12 core packages, PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service`.
 - `./scripts/module_agent_review.sh`: Runs the 13 Module Code-Owner Agents and Multi-Skill quality review.
 - `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, & `.github/agents/*.agent.md`: GitHub Copilot repository instructions, path-scoped Go/docs/workflow rules, and 4 official Custom Agents (`pr-reviewer`, `security-auditor`, `docs-sync`, `go-module-engineer`).
@@ -207,11 +207,11 @@ npx skills add abeta-dev/go-app-kit
 
 ## Abeta Go Ecosystem
 
-- **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.12.0`): 55 foundational microservice systems engineering packages (`workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `etag`, `sse`, `loopbackguard`, `tenantguard`, `featureflag`, `impersonation`, `piimask`, `cryptoutil`, `fieldcrypto`, `configlayer`, `markdownutil`, `ginmw`, `httpmw`, `httpclient`, `db`, `sqlite`, `rbac`, `jwks`, `telemetry`, `logger`).
+- **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.15.0`): 64 foundational microservice systems engineering packages (`workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `etag`, `sse`, `urlguard`, `fileguard`, `oauthstate`, `revocation`, `tokenmgr`, `batcher`, `runtimesettings`, `idgen`, `buildinfo`, `loopbackguard`, `tenantguard`, `featureflag`, `impersonation`, `piimask`, `cryptoutil`, `fieldcrypto`, `configlayer`, `markdownutil`, `ginmw`, `httpmw`, `httpclient`, `db`, `sqlite`, `rbac`, `jwks`, `telemetry`, `logger`).
   - Docs: https://abeta-dev.github.io/go-libs/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-libs
-- **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.10.0`): Zero-dependency Indian FinTech & statutory compliance engine (26 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff D5, IFSC, VPA/UPI, exact `Money` paise math, GST/TDS incl. Section 194R & FY-aware thresholds, ITA 1961 <-> ITA 2025 `taxref`, EPF/ESIC, Form 24Q, Tally Prime XML, bulk PII scanner/redactor, Razorpay/Cashfree/PhonePe webhooks, Indian FY & AP/AR aging).
+- **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.11.0`): Zero-dependency Indian FinTech & statutory compliance engine (26 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff D5, IFSC, VPA/UPI, overflow-safe exact `Money` paise math, stateless & inclusive GST/CGST Rule 35/Section 170 rounding & GST 2.0 `GSTSlab40`, TDS incl. `CalculateBaseTDS`/Section 194R/Rule 119A(c) & FY-aware thresholds, ITA 1961 <-> ITA 2025 `taxref`, EPF/ESIC, Form 24Q, Tally Prime XML, bulk PII scanner/redactor, Razorpay/Cashfree/PhonePe webhooks, Indian FY & AP/AR aging).
   - Docs: https://abeta-dev.github.io/go-fintech-india/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-fintech-india
-- **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.15.0`): Enterprise application infrastructure (12 core packages + `audit/pgstore` and `outbox/pgstore` PostgreSQL adapters: `outbox`, `pdf`, `notifications`, `audit`, `export`, `storage`, `scheduler`, `expirywatch`, `consent`, `dataport`, `avscan`, `linkpreview`).
+- **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.15.1`): Enterprise application infrastructure (12 core packages + `audit/pgstore` and `outbox/pgstore` PostgreSQL adapters: `outbox`, `pdf`, `notifications`, `audit`, `export`, `storage`, `scheduler`, `expirywatch`, `consent`, `dataport`, `avscan`, `linkpreview`).
   - Docs: https://abeta-dev.github.io/go-app-kit/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-app-kit
 - **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.7.0`): Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices.
   - Docs: https://abeta-dev.github.io/cloud-native-observability/ | Repo: https://github.com/abeta-dev/cloud-native-observability

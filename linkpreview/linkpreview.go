@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"html"
 	"io"
-	"math"
 	"mime"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -168,17 +166,15 @@ func WithMaxRedirects(n int) Option {
 // HTTPFetcher implements Fetcher using go-libs/urlguard SSRF guards and a
 // pure-stdlib bounded HTML metadata parser.
 type HTTPFetcher struct {
-	client          *http.Client
-	method          string
-	guardOpts       []urlguard.Option
-	redirectCheck   func(req *http.Request, via []*http.Request) error
-	allowPrivateIPs bool
-	maxBodyBytes    int64
-	maxTitleLen     int
-	maxDescLen      int
-	userAgent       string
-	allowedTypes    map[string]struct{}
-	maxRedirects    int
+	client        *http.Client
+	method        string
+	guardOpts     []urlguard.Option
+	redirectCheck func(req *http.Request, via []*http.Request) error
+	maxBodyBytes  int64
+	maxTitleLen   int
+	maxDescLen    int
+	userAgent     string
+	allowedTypes  map[string]struct{}
 }
 
 // NewFetcher validates options and constructs an SSRF-hardened HTTPFetcher.
@@ -199,31 +195,19 @@ func NewFetcher(opts ...Option) (*HTTPFetcher, error) {
 	guardOpts = append(guardOpts, urlguard.WithAllowedSchemes("http", "https"))
 	guardOpts = append(guardOpts, cfg.urlGuardOpts...)
 
-	probeOpts := make([]urlguard.Option, 0, len(guardOpts)+2)
-	probeOpts = append(probeOpts, guardOpts...)
-	probeOpts = append(probeOpts, urlguard.WithAllowedSchemes("https"), urlguard.WithMaxLength(urlguard.DefaultMaxLength))
-	_, probeErr := urlguard.Validate("https://127.0.0.1/", probeOpts...)
-	allowPrivateIPs := probeErr == nil
-
-	guardMaxRedirects := math.MaxInt
-	if cfg.maxRedirects < math.MaxInt {
-		guardMaxRedirects = cfg.maxRedirects + 1
-	}
 	redirectOpts := make([]urlguard.Option, 0, len(guardOpts)+1)
 	redirectOpts = append(redirectOpts, guardOpts...)
-	redirectOpts = append(redirectOpts, urlguard.WithMaxRedirects(guardMaxRedirects))
+	redirectOpts = append(redirectOpts, urlguard.WithMaxRedirects(cfg.maxRedirects))
 
 	f := &HTTPFetcher{
-		method:          http.MethodGet,
-		guardOpts:       guardOpts,
-		redirectCheck:   urlguard.SafeCheckRedirect(redirectOpts...),
-		allowPrivateIPs: allowPrivateIPs,
-		maxBodyBytes:    cfg.maxBodyBytes,
-		maxTitleLen:     cfg.maxTitleLen,
-		maxDescLen:      cfg.maxDescLen,
-		userAgent:       strings.TrimSpace(cfg.userAgent),
-		allowedTypes:    allowedTypes,
-		maxRedirects:    cfg.maxRedirects,
+		method:        http.MethodGet,
+		guardOpts:     guardOpts,
+		redirectCheck: urlguard.SafeCheckRedirect(redirectOpts...),
+		maxBodyBytes:  cfg.maxBodyBytes,
+		maxTitleLen:   cfg.maxTitleLen,
+		maxDescLen:    cfg.maxDescLen,
+		userAgent:     strings.TrimSpace(cfg.userAgent),
+		allowedTypes:  allowedTypes,
 	}
 	client, err := f.buildHTTPClient(cfg)
 	if err != nil {
@@ -417,19 +401,10 @@ func (f *HTTPFetcher) validateParsedURL(parsed *url.URL) error {
 	if scheme != "http" && scheme != "https" {
 		return fmt.Errorf("%w: unsupported scheme %q", ErrUnsafeURL, parsed.Scheme)
 	}
-	if !f.allowPrivateIPs {
-		host := strings.TrimSuffix(parsed.Hostname(), ".")
-		if _, ipErr := netip.ParseAddr(host); ipErr != nil && !strings.Contains(host, ".") {
-			return fmt.Errorf("%w: single-label hostname %q is not allowed", ErrUnsafeURL, host)
-		}
-	}
 	return nil
 }
 
 func (f *HTTPFetcher) checkRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) > f.maxRedirects {
-		return fmt.Errorf("%w: %w", ErrUnsafeURL, urlguard.ErrTooManyRedirects)
-	}
 	if err := f.redirectCheck(req, via); err != nil {
 		return fmt.Errorf("%w: %w", ErrUnsafeURL, err)
 	}
