@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/abeta-dev/go-libs/urlguard"
 )
 
 // Channel identifies a communication medium.
@@ -69,6 +72,26 @@ func newNoRedirectHTTPClient(timeout time.Duration) *http.Client {
 			return http.ErrUseLastResponse
 		},
 	}
+}
+
+func newSSRFGuardedHTTPClient(timeout time.Duration, opts ...urlguard.Option) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DialContext: urlguard.SafeDialContext(&net.Dialer{Timeout: timeout}, opts...),
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func newGuardedPostRequest(ctx context.Context, rawURL string, body io.Reader, opts ...urlguard.Option) (*http.Request, error) {
+	parsed, err := urlguard.Validate(rawURL, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return http.NewRequestWithContext(ctx, http.MethodPost, parsed.String(), body)
 }
 
 func validateHTTPURL(raw string, allowQuery bool) error {

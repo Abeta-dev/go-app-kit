@@ -3,6 +3,7 @@
 package notifications
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -109,20 +110,22 @@ type PushAction struct {
 // PushPayload is the canonical cross-platform push notification envelope shared across
 // go-app-kit, sdui-bff, react-libs (@abeta.dev/push), and kmp (:push).
 type PushPayload struct {
-	Version        int          `json:"v"`
-	NotificationID string       `json:"notificationId"`
-	Category       string       `json:"category"`
-	Title          string       `json:"title"`
-	Body           string       `json:"body"`
-	ClickPath      string       `json:"clickPath"`
-	Tag            string       `json:"tag,omitempty"`
-	IconURL        string       `json:"iconUrl,omitempty"`
-	ImageURL       string       `json:"imageUrl,omitempty"`
-	Actions        []PushAction `json:"actions,omitempty"`
-	BadgeCount     *int         `json:"badgeCount,omitempty"`
-	Priority       Priority     `json:"priority"`
-	SentAt         string       `json:"sentAt"`
-	ReceiptToken   string       `json:"receiptToken,omitempty"`
+	Version        int               `json:"v"`
+	NotificationID string            `json:"notificationId"`
+	Category       string            `json:"category"`
+	Title          string            `json:"title"`
+	Body           string            `json:"body"`
+	ClickPath      string            `json:"clickPath"`
+	Tag            string            `json:"tag,omitempty"`
+	IconURL        string            `json:"iconUrl,omitempty"`
+	BadgeURL       string            `json:"badgeUrl,omitempty"`
+	ImageURL       string            `json:"imageUrl,omitempty"`
+	Actions        []PushAction      `json:"actions,omitempty"`
+	BadgeCount     *int              `json:"badgeCount,omitempty"`
+	Priority       Priority          `json:"priority"`
+	SentAt         string            `json:"sentAt"`
+	ReceiptToken   string            `json:"receiptToken,omitempty"`
+	Data           map[string]string `json:"data,omitempty"`
 }
 
 // DefaultWebPushAllowedHosts returns the default allowlist of trusted browser push relay
@@ -156,6 +159,11 @@ func ValidateWebPushEndpoint(raw string, allowedHosts []string, opts ...urlguard
 	parsed, err := urlguard.Validate(raw, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidPushEndpoint, err)
+	}
+	if parsed.Scheme == "https" {
+		if port := parsed.Port(); port != "" && port != "443" {
+			return nil, fmt.Errorf("%w: web push HTTPS endpoint must use port 443, got %q", ErrInvalidPushEndpoint, port)
+		}
 	}
 	if len(allowedHosts) == 0 {
 		allowedHosts = DefaultWebPushAllowedHosts()
@@ -232,4 +240,37 @@ func pushUrgencyHeader(p Priority) string {
 	default:
 		return "normal"
 	}
+}
+
+func pushPayloadFromMessage(msg Message) PushPayload {
+	return PushPayload{
+		Version:        1,
+		NotificationID: msg.ID,
+		Category:       msg.Metadata["category"],
+		Title:          msg.Title,
+		Body:           msg.Body,
+		ClickPath:      msg.Metadata["click_path"],
+		Tag:            msg.Metadata["tag"],
+		IconURL:        msg.Metadata["icon_url"],
+		BadgeURL:       msg.Metadata["badge_url"],
+		ImageURL:       msg.Metadata["image_url"],
+		Priority:       msg.Priority,
+		ReceiptToken:   msg.Metadata["receipt_token"],
+	}
+}
+
+func dispatchPushMessage(ctx context.Context, msg Message, deliver func(ctx context.Context, recipient string, payload PushPayload) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(msg.Recipients) == 0 {
+		return ErrEmptyRecipients
+	}
+	payload := pushPayloadFromMessage(msg)
+	for _, recipient := range msg.Recipients {
+		if err := deliver(ctx, recipient, payload); err != nil {
+			return err
+		}
+	}
+	return nil
 }

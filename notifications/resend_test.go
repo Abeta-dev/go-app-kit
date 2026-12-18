@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -142,7 +143,7 @@ func TestResendSender_Send_SuccessAndHeaders(t *testing.T) {
 	assert.Equal(t, "application/json", receivedHeaders.Get("Accept"))
 	assert.Equal(t, "stmt-2026-12-001", receivedHeaders.Get("Idempotency-Key"))
 
-	assert.Equal(t, "Enterprise Billing <billing@example.com>", receivedBody.From)
+	assert.Equal(t, `"Enterprise Billing" <billing@example.com>`, receivedBody.From)
 	assert.Equal(t, []string{"finance@example.com", "ops@example.com"}, receivedBody.To)
 	assert.Equal(t, "Monthly Statement Ready", receivedBody.Subject)
 	assert.Equal(t, "Your statement is ready for review.", receivedBody.Text)
@@ -190,6 +191,23 @@ func TestResendSender_Send_HTMLBodyAndNoFromName(t *testing.T) {
 	assert.Equal(t, "alerts@example.com", receivedBody.From)
 	assert.Equal(t, "<strong>HTML body takes precedence</strong>", receivedBody.HTML)
 	assert.Empty(t, receivedBody.ReplyTo)
+
+	// RFC 5322 quoting for display names containing commas (e.g., "Acme, Inc.")
+	commaSender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_token_comma",
+		FromEmail:  "billing@acme.example.com",
+		FromName:   "Acme, Inc.",
+		BaseURL:    ts.URL,
+		HTTPClient: ts.Client(),
+	})
+	require.NoError(t, err)
+	err = commaSender.Send(context.Background(), Message{
+		Title:      "Invoice",
+		Body:       "Attached",
+		Recipients: []string{"customer@example.com"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, `"Acme, Inc." <billing@acme.example.com>`, receivedBody.From)
 }
 
 func TestResendSender_Send_ErrorPathsAndKeyRedaction(t *testing.T) {
@@ -197,10 +215,13 @@ func TestResendSender_Send_ErrorPathsAndKeyRedaction(t *testing.T) {
 
 	const secretKey = "re_test_super_secret_token"
 
-	// 1. Non-2xx response with large body echoing API key (must be bounded and redacted)
+	// 1. Non-2xx response with large body echoing API key and recipient PII:
+	// must return structured *ProviderError without leaking raw body or PII!
+	const recipientPII = "sensitive-customer@example.com"
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "45")
 		w.WriteHeader(http.StatusTooManyRequests)
-		_, _ = w.Write([]byte("rate_limit_exceeded token=" + secretKey + " " + strings.Repeat("x", 2048)))
+		_, _ = w.Write([]byte(`{"name":"rate_limit_exceeded","message":"Too many requests for ` + recipientPII + ` token=` + secretKey + ` ` + strings.Repeat("x", 2048) + `"}`))
 	}))
 	defer ts.Close()
 
@@ -215,13 +236,19 @@ func TestResendSender_Send_ErrorPathsAndKeyRedaction(t *testing.T) {
 	err = sender.Send(context.Background(), Message{
 		Title:      "Rate Limit Test",
 		Body:       "Hello",
-		Recipients: []string{"user@example.com"},
+		Recipients: []string{recipientPII},
 	})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "resend api error (status 429)")
-	assert.Contains(t, err.Error(), "[REDACTED]")
+	var provErr *ProviderError
+	require.True(t, errors.As(err, &provErr))
+	assert.Equal(t, "resend", provErr.Provider)
+	assert.Equal(t, http.StatusTooManyRequests, provErr.StatusCode)
+	assert.Equal(t, "rate_limit_exceeded", provErr.Code)
+	assert.True(t, provErr.Retryable)
+	assert.Equal(t, 45*time.Second, provErr.RetryAfter)
+	assert.Contains(t, err.Error(), "resend api error (status 429, code rate_limit_exceeded)")
 	assert.NotContains(t, err.Error(), secretKey)
-	assert.LessOrEqual(t, len(err.Error()), maxResendErrorBodyBytes+128)
+	assert.NotContains(t, err.Error(), recipientPII)
 
 	// 2. Context canceled
 	ctx, cancel := context.WithCancel(context.Background())
@@ -290,9 +317,73 @@ func TestResendSender_Send_ErrorPathsAndKeyRedaction(t *testing.T) {
 		Body:       "Hello",
 		Recipients: []string{"user@example.com"},
 	})
-	require.Error(t, err)
+	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "status 302")
 	assert.False(t, redirectedTargetCalled, "ResendSender default client must never follow redirects")
+
+	// 5c. Custom HTTPClient with nil CheckRedirect is shallow-cloned with redirects disabled
+	customClient := redirectTS.Client()
+	require.Nil(t, customClient.CheckRedirect)
+	customNoRedirectSender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_custom_redirect_key",
+		FromEmail:  "noreply@example.com",
+		BaseURL:    redirectTS.URL,
+		HTTPClient: customClient,
+	})
+	require.NoError(t, err)
+	assert.Nil(t, customClient.CheckRedirect, "NewResendSender must not mutate caller HTTPClient")
+	err = customNoRedirectSender.Send(context.Background(), Message{
+		Title:      "Custom Redirect Test",
+		Body:       "Hello",
+		Recipients: []string{"user@example.com"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "status 302")
+	assert.False(t, redirectedTargetCalled, "ResendSender custom client without CheckRedirect must refuse redirects")
+
+	// 5d. Malformed 2xx JSON body returns decode error (never false-positive success)
+	badJSONTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{not-valid-json`))
+	}))
+	defer badJSONTS.Close()
+	badJSONSender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_bad_json",
+		FromEmail:  "noreply@example.com",
+		BaseURL:    badJSONTS.URL,
+		HTTPClient: badJSONTS.Client(),
+	})
+	require.NoError(t, err)
+	_, err = badJSONSender.SendWithResult(context.Background(), Message{
+		Title:      "Bad JSON",
+		Body:       "Hi",
+		Recipients: []string{"user@example.com"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to decode resend response")
+
+	// 5e. 2xx response body read error returns read error
+	errBodySender, err := NewResendSender(ResendConfig{
+		APIKey:    "re_test_read_err",
+		FromEmail: "noreply@example.com",
+		BaseURL:   "https://api.resend.com",
+		HTTPClient: &http.Client{
+			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       errBodyReadCloser{err: errors.New("connection reset while reading body")},
+				}, nil
+			}),
+		},
+	})
+	require.NoError(t, err)
+	_, err = errBodySender.SendWithResult(context.Background(), Message{
+		Title:      "Read Err",
+		Body:       "Hi",
+		Recipients: []string{"user@example.com"},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to read resend response")
 
 	// 6. Transport failure
 	closedTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
@@ -387,3 +478,16 @@ func TestResendSender_ConcurrentSend(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type errBodyReadCloser struct {
+	err error
+}
+
+func (e errBodyReadCloser) Read([]byte) (int, error) { return 0, e.err }
+func (e errBodyReadCloser) Close() error             { return nil }

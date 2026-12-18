@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -38,6 +39,9 @@ var (
 	ErrInvalidBaseURL = errors.New("storage: invalid base URL")
 	// ErrEmptySigningSecret is returned when the configured HMAC signing secret is empty.
 	ErrEmptySigningSecret = errors.New("storage: signing secret must not be empty")
+	// ErrInvalidSignature is returned when a presigned URL fails constant-time HMAC signature verification,
+	// contains malformed or duplicated signed query parameters, or contains unsafe control characters.
+	ErrInvalidSignature = errors.New("storage: invalid presigned URL signature")
 )
 
 // ObjectMeta describes the immutable metadata and SHA-256 content digest of a stored object.
@@ -76,6 +80,14 @@ type Store interface {
 	PresignPut(ctx context.Context, key, contentType string, ttl time.Duration) (PresignedURL, error)
 }
 
+// Copier is an optional capability interface implemented by Store backends that support
+// server-side or zero-RAM object copying (e.g., S3/R2 CopyObject, LocalStore atomic file copy,
+// or MemoryStore copy). ScopedStore.Promote automatically uses Copier when srcKey and dstKey
+// resolve to the same backing Store.
+type Copier interface {
+	Copy(ctx context.Context, srcKey, dstKey string) error
+}
+
 // ValidateKey enforces strict object key hygiene, rejecting empty keys,
 // leading or trailing slashes, empty segments, "." or ".." path traversal segments,
 // backslashes, ASCII control characters (including null bytes and CRLF),
@@ -110,7 +122,7 @@ type Option func(*MemoryStore) error
 // WithMaxObjectBytes sets the maximum allowed object size in bytes.
 func WithMaxObjectBytes(limit int64) Option {
 	return func(s *MemoryStore) error {
-		if limit <= 0 {
+		if limit <= 0 || limit == math.MaxInt64 {
 			return ErrObjectTooLarge
 		}
 		s.maxObjectBytes = limit
@@ -173,7 +185,6 @@ func NewMemoryStore(opts ...Option) (*MemoryStore, error) {
 		objects:        make(map[string]storedObject),
 		maxObjectBytes: defaultMaxObjectBytes,
 		baseURL:        "https://storage.local",
-		signingSecret:  []byte("go-app-kit-default-storage-secret"),
 		now:            time.Now,
 	}
 	for _, opt := range opts {
@@ -197,7 +208,7 @@ func (s *MemoryStore) Put(ctx context.Context, in PutInput) (ObjectMeta, error) 
 		return ObjectMeta{}, err
 	}
 	contentType := strings.TrimSpace(in.ContentType)
-	if contentType == "" {
+	if contentType == "" || hasControlChar(contentType) {
 		return ObjectMeta{}, ErrEmptyContentType
 	}
 
@@ -295,6 +306,40 @@ func (s *MemoryStore) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
+var _ Copier = (*MemoryStore)(nil)
+
+// Copy duplicates an object within the in-memory store from srcKey to dstKey.
+func (s *MemoryStore) Copy(ctx context.Context, srcKey, dstKey string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := ValidateKey(srcKey); err != nil {
+		return err
+	}
+	if err := ValidateKey(dstKey); err != nil {
+		return err
+	}
+	if srcKey == dstKey {
+		return ErrInvalidKey
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	obj, ok := s.objects[srcKey]
+	if !ok {
+		return ErrObjectNotFound
+	}
+	dstMeta := cloneObjectMeta(obj.meta)
+	dstMeta.Key = dstKey
+	dstMeta.CreatedAt = s.now().UTC()
+	s.objects[dstKey] = storedObject{
+		meta: dstMeta,
+		data: append([]byte(nil), obj.data...),
+	}
+	return nil
+}
+
 // PresignGet generates a deterministic HMAC-SHA256 presigned GET URL for downloading an object.
 func (s *MemoryStore) PresignGet(ctx context.Context, key string, ttl time.Duration) (PresignedURL, error) {
 	return presignGet(ctx, s.baseURL, s.signingSecret, s.now, key, ttl)
@@ -320,9 +365,6 @@ func VerifyPresignedURL(baseURL string, secret []byte, rawURL, method string, no
 	if err != nil {
 		return err
 	}
-	if len(secret) == 0 {
-		return ErrEmptySigningSecret
-	}
 	return verifyPresignedURL(validatedBaseURL, secret, rawURL, method, now)
 }
 
@@ -335,6 +377,9 @@ func presignGet(ctx context.Context, baseURL string, secret []byte, nowFn func()
 	}
 	if ttl <= 0 {
 		return PresignedURL{}, ErrInvalidExpiry
+	}
+	if len(secret) == 0 {
+		return PresignedURL{}, ErrEmptySigningSecret
 	}
 
 	expiresAt := nowFn().UTC().Add(ttl)
@@ -366,6 +411,9 @@ func presignPut(ctx context.Context, baseURL string, secret []byte, nowFn func()
 	}
 	if ttl <= 0 {
 		return PresignedURL{}, ErrInvalidExpiry
+	}
+	if len(secret) == 0 {
+		return PresignedURL{}, ErrEmptySigningSecret
 	}
 
 	expiresAt := nowFn().UTC().Add(ttl)
@@ -407,7 +455,7 @@ func parsePresignedRequest(baseURL, rawURL string) (string, url.Values, error) {
 
 	query, err := url.ParseQuery(parsed.RawQuery)
 	if err != nil || hasDuplicateSignedParams(query) {
-		return "", nil, ErrEmptySigningSecret
+		return "", nil, ErrInvalidSignature
 	}
 	return keyPart, query, nil
 }
@@ -425,6 +473,9 @@ func unescapeKeyPath(raw string) (string, error) {
 }
 
 func verifyPresignedURL(baseURL string, secret []byte, rawURL, method string, now time.Time) error {
+	if len(secret) == 0 {
+		return ErrEmptySigningSecret
+	}
 	keyPart, query, err := parsePresignedRequest(baseURL, rawURL)
 	if err != nil {
 		return err
@@ -449,7 +500,7 @@ func verifyPresignedURL(baseURL string, secret []byte, rawURL, method string, no
 	responseDisposition := query.Get("response-content-disposition")
 	responseContentType := query.Get("response-content-type")
 	if hasUnsafeQueryValue(method, contentType, responseDisposition, responseContentType) {
-		return ErrEmptySigningSecret
+		return ErrInvalidSignature
 	}
 
 	expectedSig := computeHMACSignatureWithResponseOpts(
@@ -462,7 +513,7 @@ func verifyPresignedURL(baseURL string, secret []byte, rawURL, method string, no
 		responseContentType,
 	)
 	if !hmac.Equal([]byte(sig), []byte(expectedSig)) {
-		return ErrEmptySigningSecret
+		return ErrInvalidSignature
 	}
 	return nil
 }

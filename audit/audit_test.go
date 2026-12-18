@@ -264,7 +264,12 @@ func TestPGRecorder_RecordAsync_QueueFullPolicy(t *testing.T) {
 		// 2. Submit QUEUED_EVT: sits in the 1-capacity queue
 		_ = recorder.RecordAsync(audit.Event{Action: "QUEUED_EVT", EntityType: "Test", EntityID: "2"})
 
-		// 3. Submit FALLBACK_SYNC_LOG: queue is full, triggers PolicyFallbackSync synchronously
+		// 3. Submit FALLBACK_SYNC_LOG: queue is full, triggers PolicyFallbackSync synchronously.
+		// Unblock BLOCKING_EVT shortly so serialized chain persistence completes without deadlock.
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			close(blockCh)
+		}()
 		fallbackEvt := audit.Event{
 			Action:     "FALLBACK_SYNC_LOG",
 			EntityType: "Order",
@@ -275,8 +280,7 @@ func TestPGRecorder_RecordAsync_QueueFullPolicy(t *testing.T) {
 			t.Fatalf("expected RecordAsync with PolicyFallbackSync to succeed, got: %v", err)
 		}
 
-		// Unblock the worker so clean drain occurs
-		close(blockCh)
+		// Clean drain occurs
 		recorder.Close()
 
 		mockDB.mu.Lock()
@@ -399,8 +403,8 @@ func TestWithTableName_SanitizationAndExecution(t *testing.T) {
 		recorder.Close()
 	}
 
-	// 2. Execution with custom table name
-	customRecorder, err := audit.NewPGRecorder(audit.Config{DB: mockDB}, audit.WithTableName("app_tenant.audit_trail"))
+	// 2. Execution with custom table name (also exercises nil option tolerance)
+	customRecorder, err := audit.NewPGRecorder(audit.Config{DB: mockDB}, nil, audit.WithTableName("app_tenant.audit_trail"))
 	if err != nil {
 		t.Fatalf("failed to create custom recorder: %v", err)
 	}

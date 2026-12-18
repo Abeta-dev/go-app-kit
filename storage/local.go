@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,10 +36,30 @@ type localFSOps struct {
 	chmodFile  func(*os.File, os.FileMode) error
 	syncFile   func(*os.File) error
 	closeFile  func(*os.File) error
+	link       func(string, string) error
 	rename     func(string, string) error
 	remove     func(string) error
-	open       func(string) (*os.File, error)
-	readFile   func(string) ([]byte, error)
+	open       func(baseDir, relPath string) (*os.File, error)
+	readFile   func(baseDir, relPath string) ([]byte, error)
+	lstat      func(string) (os.FileInfo, error)
+}
+
+func openInRoot(baseDir, relPath string) (*os.File, error) {
+	root, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.Open(relPath)
+}
+
+func readFileInRoot(baseDir, relPath string) ([]byte, error) {
+	root, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return root.ReadFile(relPath)
 }
 
 func defaultLocalFSOps() localFSOps {
@@ -48,10 +70,12 @@ func defaultLocalFSOps() localFSOps {
 		chmodFile:  func(f *os.File, perm os.FileMode) error { return f.Chmod(perm) },
 		syncFile:   func(f *os.File) error { return f.Sync() },
 		closeFile:  func(f *os.File) error { return f.Close() },
+		link:       os.Link,
 		rename:     os.Rename,
 		remove:     os.Remove,
-		open:       os.Open,
-		readFile:   os.ReadFile,
+		open:       openInRoot,
+		readFile:   readFileInRoot,
+		lstat:      os.Lstat,
 	}
 }
 
@@ -61,7 +85,7 @@ type LocalOption func(*LocalStore) error
 // WithLocalMaxObjectBytes sets the maximum allowed object size in bytes for LocalStore.
 func WithLocalMaxObjectBytes(limit int64) LocalOption {
 	return func(s *LocalStore) error {
-		if limit <= 0 {
+		if limit <= 0 || limit == math.MaxInt64 {
 			return ErrObjectTooLarge
 		}
 		s.maxObjectBytes = limit
@@ -152,7 +176,6 @@ func NewLocalStore(rootDir string, opts ...LocalOption) (*LocalStore, error) {
 	store := &LocalStore{
 		maxObjectBytes: defaultMaxObjectBytes,
 		baseURL:        "https://storage.local",
-		signingSecret:  []byte("go-app-kit-default-storage-secret"),
 		now:            time.Now,
 		filePerm:       defaultLocalFilePerm,
 		dirPerm:        defaultLocalDirPerm,
@@ -190,8 +213,8 @@ func (s *LocalStore) RootDir() string {
 }
 
 // Put streams the payload into a sibling temp file with owner-only permissions (0600 by default),
-// computes the SHA-256 hex digest while enforcing maxObjectBytes, fsyncs, and atomically renames
-// both the object file and its metadata sidecar into place.
+// computes the SHA-256 hex digest while enforcing maxObjectBytes, fsyncs outside the store lock,
+// and atomically commits both the object file and its metadata sidecar into place under lock.
 func (s *LocalStore) Put(ctx context.Context, in PutInput) (ObjectMeta, error) {
 	if err := ctx.Err(); err != nil {
 		return ObjectMeta{}, err
@@ -200,38 +223,10 @@ func (s *LocalStore) Put(ctx context.Context, in PutInput) (ObjectMeta, error) {
 		return ObjectMeta{}, err
 	}
 	contentType := strings.TrimSpace(in.ContentType)
-	if contentType == "" {
+	if contentType == "" || hasControlChar(contentType) {
 		return ObjectMeta{}, ErrEmptyContentType
 	}
-
-	objPath, metaPath := s.objectPaths(in.Key)
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	sizeBytes, digestHex, err := s.writeAtomicStream(objPath, ".obj-*.tmp", s.maxObjectBytes, in.Body)
-	if err != nil {
-		return ObjectMeta{}, err
-	}
-
-	meta := ObjectMeta{
-		Key:         in.Key,
-		ContentType: contentType,
-		SizeBytes:   sizeBytes,
-		SHA256Hex:   digestHex,
-		CreatedAt:   s.now().UTC(),
-		Metadata:    cloneMetadata(in.Metadata),
-	}
-
-	metaJSON, err := json.Marshal(meta)
-	if err != nil {
-		return ObjectMeta{}, err
-	}
-	if _, _, err := s.writeAtomicStream(metaPath, ".meta-*.tmp", int64(len(metaJSON)), bytes.NewReader(metaJSON)); err != nil {
-		return ObjectMeta{}, err
-	}
-
-	return cloneObjectMeta(meta), nil
+	return s.writeObjectAtomic(in.Key, contentType, in.Body, in.Metadata)
 }
 
 // Get opens the stored object file and returns an io.ReadCloser alongside its cloned metadata.
@@ -243,17 +238,22 @@ func (s *LocalStore) Get(ctx context.Context, key string) (io.ReadCloser, Object
 		return nil, ObjectMeta{}, err
 	}
 
-	objPath, metaPath := s.objectPaths(key)
+	relObj := filepath.FromSlash(key)
+	relMeta := relObj + ".json"
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	meta, err := s.readMetaFile(metaPath)
+	if err := s.verifyPathConfinement(key); err != nil {
+		return nil, ObjectMeta{}, err
+	}
+
+	meta, err := s.readMetaFile(relMeta)
 	if err != nil {
 		return nil, ObjectMeta{}, err
 	}
 
-	f, err := s.fs.open(objPath)
+	f, err := s.fs.open(s.objectsDir, relObj)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ObjectMeta{}, ErrObjectNotFound
@@ -272,12 +272,16 @@ func (s *LocalStore) Head(ctx context.Context, key string) (ObjectMeta, error) {
 		return ObjectMeta{}, err
 	}
 
-	_, metaPath := s.objectPaths(key)
+	relMeta := filepath.FromSlash(key) + ".json"
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	meta, err := s.readMetaFile(metaPath)
+	if err := s.verifyRelNoSymlink(s.metaDir, key+".json"); err != nil {
+		return ObjectMeta{}, err
+	}
+
+	meta, err := s.readMetaFile(relMeta)
 	if err != nil {
 		return ObjectMeta{}, err
 	}
@@ -298,6 +302,10 @@ func (s *LocalStore) Delete(ctx context.Context, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if err := s.verifyPathConfinement(key); err != nil {
+		return err
+	}
+
 	errObj := s.fs.remove(objPath)
 	errMeta := s.fs.remove(metaPath)
 	if errors.Is(errObj, os.ErrNotExist) && errors.Is(errMeta, os.ErrNotExist) {
@@ -310,6 +318,50 @@ func (s *LocalStore) Delete(ctx context.Context, key string) error {
 		return errMeta
 	}
 	return nil
+}
+
+var _ Copier = (*LocalStore)(nil)
+
+// Copy streams srcKey to dstKey on disk via atomic temp-file writes with zero full-object RAM buffering.
+func (s *LocalStore) Copy(ctx context.Context, srcKey, dstKey string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := ValidateKey(srcKey); err != nil {
+		return err
+	}
+	if err := ValidateKey(dstKey); err != nil {
+		return err
+	}
+	if srcKey == dstKey {
+		return ErrInvalidKey
+	}
+
+	relSrcObj := filepath.FromSlash(srcKey)
+	relSrcMeta := relSrcObj + ".json"
+
+	s.mu.RLock()
+	if err := s.verifyPathConfinement(srcKey); err != nil {
+		s.mu.RUnlock()
+		return err
+	}
+	srcMeta, err := s.readMetaFile(relSrcMeta)
+	if err != nil {
+		s.mu.RUnlock()
+		return err
+	}
+	srcFile, err := s.fs.open(s.objectsDir, relSrcObj)
+	s.mu.RUnlock()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ErrObjectNotFound
+		}
+		return err
+	}
+	defer func() { _ = s.fs.closeFile(srcFile) }()
+
+	_, err = s.writeObjectAtomic(dstKey, srcMeta.ContentType, srcFile, srcMeta.Metadata)
+	return err
 }
 
 // PresignGet generates a deterministic HMAC-SHA256 presigned GET URL for downloading an object.
@@ -335,8 +387,8 @@ func (s *LocalStore) objectPaths(key string) (objPath, metaPath string) {
 	return objPath, metaPath
 }
 
-func (s *LocalStore) readMetaFile(metaPath string) (ObjectMeta, error) {
-	raw, err := s.fs.readFile(metaPath)
+func (s *LocalStore) readMetaFile(relMetaPath string) (ObjectMeta, error) {
+	raw, err := s.fs.readFile(s.metaDir, relMetaPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return ObjectMeta{}, ErrObjectNotFound
@@ -350,17 +402,136 @@ func (s *LocalStore) readMetaFile(metaPath string) (ObjectMeta, error) {
 	return meta, nil
 }
 
-func (s *LocalStore) writeAtomicStream(dstPath, tmpPattern string, maxBytes int64, body io.Reader) (sizeBytes int64, digestHex string, err error) {
-	parentDir := filepath.Dir(dstPath)
-	if err := s.fs.mkdirAll(parentDir, s.dirPerm); err != nil {
-		return 0, "", err
+func (s *LocalStore) verifyRelNoSymlink(baseDir, relSlashPath string) error {
+	info, err := s.fs.lstat(baseDir)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: symlink not allowed", ErrInvalidKey)
+	}
+	cur := baseDir
+	for _, seg := range strings.Split(relSlashPath, "/") {
+		cur = filepath.Join(cur, seg)
+		fi, err := s.fs.lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: symlink not allowed", ErrInvalidKey)
+		}
+	}
+	return nil
+}
+
+func (s *LocalStore) verifyPathConfinement(key string) error {
+	if err := s.verifyRelNoSymlink(s.objectsDir, key); err != nil {
+		return err
+	}
+	return s.verifyRelNoSymlink(s.metaDir, key+".json")
+}
+
+func (s *LocalStore) writeObjectAtomic(key, contentType string, body io.Reader, metadata map[string]string) (ObjectMeta, error) {
+	objPath, metaPath := s.objectPaths(key)
+
+	objTmp, sizeBytes, digestHex, err := s.stageTempStream(key, objPath, ".obj-*.tmp", s.maxObjectBytes, body)
+	if err != nil {
+		return ObjectMeta{}, err
 	}
 
-	tmp, err := s.fs.createTemp(parentDir, tmpPattern)
-	if err != nil {
-		return 0, "", err
+	meta := ObjectMeta{
+		Key:         key,
+		ContentType: contentType,
+		SizeBytes:   sizeBytes,
+		SHA256Hex:   digestHex,
+		CreatedAt:   s.now().UTC(),
+		Metadata:    cloneMetadata(metadata),
 	}
-	tmpPath := tmp.Name()
+	metaJSON, err := json.Marshal(meta)
+	if err != nil {
+		_ = s.fs.remove(objTmp)
+		return ObjectMeta{}, err
+	}
+
+	metaTmp, _, _, err := s.stageTempStream(key, metaPath, ".meta-*.tmp", int64(len(metaJSON)), bytes.NewReader(metaJSON))
+	if err != nil {
+		_ = s.fs.remove(objTmp)
+		return ObjectMeta{}, err
+	}
+
+	if err := s.commitStagedPair(key, objTmp, objPath, metaTmp, metaPath); err != nil {
+		return ObjectMeta{}, err
+	}
+	return cloneObjectMeta(meta), nil
+}
+
+func (s *LocalStore) commitStagedPair(key, objTmp, objPath, metaTmp, metaPath string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.verifyPathConfinement(key); err != nil {
+		_ = s.fs.remove(objTmp)
+		_ = s.fs.remove(metaTmp)
+		return err
+	}
+
+	_, statErr := s.fs.lstat(objPath)
+	objExisted := statErr == nil
+	backupPath := objTmp + ".bak"
+	if objExisted {
+		if err := s.fs.link(objPath, backupPath); err != nil {
+			_ = s.fs.remove(objTmp)
+			_ = s.fs.remove(metaTmp)
+			return err
+		}
+	}
+
+	if err := s.fs.rename(objTmp, objPath); err != nil {
+		_ = s.fs.remove(objTmp)
+		_ = s.fs.remove(metaTmp)
+		if objExisted {
+			_ = s.fs.remove(backupPath)
+		}
+		return err
+	}
+	if err := s.fs.rename(metaTmp, metaPath); err != nil {
+		_ = s.fs.remove(metaTmp)
+		if objExisted {
+			_ = s.fs.rename(backupPath, objPath)
+		} else {
+			_ = s.fs.remove(objPath)
+		}
+		return err
+	}
+	if objExisted {
+		_ = s.fs.remove(backupPath)
+	}
+	return nil
+}
+
+func (s *LocalStore) createConfinedTemp(key, dstPath, tmpPattern string) (*os.File, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if err := s.verifyPathConfinement(key); err != nil {
+		return nil, err
+	}
+	parentDir := filepath.Dir(dstPath)
+	if err := s.fs.mkdirAll(parentDir, s.dirPerm); err != nil {
+		return nil, err
+	}
+	return s.fs.createTemp(parentDir, tmpPattern)
+}
+
+func (s *LocalStore) stageTempStream(key, dstPath, tmpPattern string, maxBytes int64, body io.Reader) (tmpPath string, sizeBytes int64, digestHex string, err error) {
+	tmp, err := s.createConfinedTemp(key, dstPath, tmpPattern)
+	if err != nil {
+		return "", 0, "", err
+	}
+	tmpPath = tmp.Name()
 	cleanup := true
 	defer func() {
 		if cleanup {
@@ -370,7 +541,7 @@ func (s *LocalStore) writeAtomicStream(dstPath, tmpPattern string, maxBytes int6
 	}()
 
 	if err := s.fs.chmodFile(tmp, s.filePerm); err != nil {
-		return 0, "", err
+		return "", 0, "", err
 	}
 
 	hasher := sha256.New()
@@ -378,23 +549,20 @@ func (s *LocalStore) writeAtomicStream(dstPath, tmpPattern string, maxBytes int6
 		limited := io.LimitReader(body, maxBytes+1)
 		n, copyErr := io.Copy(io.MultiWriter(tmp, hasher), limited)
 		if copyErr != nil {
-			return 0, "", copyErr
+			return "", 0, "", copyErr
 		}
 		if n > maxBytes {
-			return 0, "", ErrObjectTooLarge
+			return "", 0, "", ErrObjectTooLarge
 		}
 		sizeBytes = n
 	}
 
 	if err := s.fs.syncFile(tmp); err != nil {
-		return 0, "", err
+		return "", 0, "", err
 	}
 	if err := s.fs.closeFile(tmp); err != nil {
-		return 0, "", err
-	}
-	if err := s.fs.rename(tmpPath, dstPath); err != nil {
-		return 0, "", err
+		return "", 0, "", err
 	}
 	cleanup = false
-	return sizeBytes, hex.EncodeToString(hasher.Sum(nil)), nil
+	return tmpPath, sizeBytes, hex.EncodeToString(hasher.Sum(nil)), nil
 }

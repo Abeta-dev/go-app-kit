@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -63,6 +64,9 @@ func TestNewMemoryStore_OptionsValidation(t *testing.T) {
 
 	if _, err := storage.NewMemoryStore(storage.WithMaxObjectBytes(0)); !errors.Is(err, storage.ErrObjectTooLarge) {
 		t.Fatalf("expected ErrObjectTooLarge for limit 0, got %v", err)
+	}
+	if _, err := storage.NewMemoryStore(storage.WithMaxObjectBytes(math.MaxInt64)); !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge for math.MaxInt64, got %v", err)
 	}
 	if _, err := storage.NewMemoryStore(storage.WithBaseURL("")); !errors.Is(err, storage.ErrInvalidBaseURL) {
 		t.Fatalf("expected ErrInvalidBaseURL for empty baseURL, got %v", err)
@@ -244,9 +248,15 @@ func TestMemoryStore_ErrorPaths(t *testing.T) {
 		t.Fatalf("expected ErrInvalidKey on PresignPut, got %v", err)
 	}
 
-	// Empty content type, read failure, and size limit exceeded
+	// Empty or control-char content type, read failure, and size limit exceeded
 	if _, err := store.Put(ctx, storage.PutInput{Key: "a/b.txt", ContentType: "   "}); !errors.Is(err, storage.ErrEmptyContentType) {
 		t.Fatalf("expected ErrEmptyContentType on Put, got %v", err)
+	}
+	if _, err := store.Put(ctx, storage.PutInput{Key: "a/b.txt", ContentType: "text/plain\r\nX-Injected: 1"}); !errors.Is(err, storage.ErrEmptyContentType) {
+		t.Fatalf("expected ErrEmptyContentType on Put with CRLF, got %v", err)
+	}
+	if _, err := store.Put(ctx, storage.PutInput{Key: "a/b.txt", ContentType: "text/plain\x00"}); !errors.Is(err, storage.ErrEmptyContentType) {
+		t.Fatalf("expected ErrEmptyContentType on Put with NUL, got %v", err)
 	}
 	if _, err := store.Put(ctx, storage.PutInput{Key: "a/b.txt", ContentType: "text/plain", Body: failingReader{}}); err == nil {
 		t.Fatalf("expected reader failure on Put")
@@ -326,8 +336,8 @@ func TestMemoryStore_PresignAndVerify(t *testing.T) {
 	if err := store.VerifyPresignedURL("https://objects.abeta.dev/public/%2e%2e/secret.pdf?expires=1&sig=abc", http.MethodGet, baseTime); !errors.Is(err, storage.ErrInvalidKey) {
 		t.Fatalf("expected ErrInvalidKey for encoded traversal key in URL, got %v", err)
 	}
-	if err := store.VerifyPresignedURL("https://objects.abeta.dev/invoices/INV-1.pdf?expires=1&sig=abc&bad=%zz", http.MethodGet, baseTime); !errors.Is(err, storage.ErrEmptySigningSecret) {
-		t.Fatalf("expected ErrEmptySigningSecret for malformed query string, got %v", err)
+	if err := store.VerifyPresignedURL("https://objects.abeta.dev/invoices/INV-1.pdf?expires=1&sig=abc&bad=%zz", http.MethodGet, baseTime); !errors.Is(err, storage.ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature for malformed query string, got %v", err)
 	}
 	if err := store.VerifyPresignedURL("https://objects.abeta.dev/invoices/INV-1.pdf", http.MethodGet, baseTime); !errors.Is(err, storage.ErrInvalidExpiry) {
 		t.Fatalf("expected ErrInvalidExpiry for missing query params, got %v", err)
@@ -342,15 +352,33 @@ func TestMemoryStore_PresignAndVerify(t *testing.T) {
 		t.Fatalf("expected ErrEmptyContentType when verifying GET URL as PUT without content_type, got %v", err)
 	}
 	tamperedURL := strings.Replace(getURL.URL, "sig="+getURL.Signature, "sig=00000000", 1)
-	if err := store.VerifyPresignedURL(tamperedURL, http.MethodGet, baseTime); !errors.Is(err, storage.ErrEmptySigningSecret) {
-		t.Fatalf("expected ErrEmptySigningSecret for tampered signature, got %v", err)
+	if err := store.VerifyPresignedURL(tamperedURL, http.MethodGet, baseTime); !errors.Is(err, storage.ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature for tampered signature, got %v", err)
+	}
+	if errors.Is(store.VerifyPresignedURL(tamperedURL, http.MethodGet, baseTime), storage.ErrEmptySigningSecret) {
+		t.Fatalf("invalid signature must never be misreported as ErrEmptySigningSecret")
+	}
+
+	// Default MemoryStore without WithSigningSecret fails closed (no hardcoded default secret)
+	defaultStore, err := storage.NewMemoryStore()
+	if err != nil {
+		t.Fatalf("NewMemoryStore default failed: %v", err)
+	}
+	if _, err := defaultStore.PresignGet(ctx, "invoices/INV-1.pdf", time.Minute); !errors.Is(err, storage.ErrEmptySigningSecret) {
+		t.Fatalf("expected ErrEmptySigningSecret on default PresignGet, got %v", err)
+	}
+	if _, err := defaultStore.PresignPut(ctx, "invoices/INV-1.pdf", "application/pdf", time.Minute); !errors.Is(err, storage.ErrEmptySigningSecret) {
+		t.Fatalf("expected ErrEmptySigningSecret on default PresignPut, got %v", err)
+	}
+	if err := defaultStore.VerifyPresignedURL(getURL.URL, http.MethodGet, baseTime); !errors.Is(err, storage.ErrEmptySigningSecret) {
+		t.Fatalf("expected ErrEmptySigningSecret on default VerifyPresignedURL, got %v", err)
 	}
 }
 
 func TestMemoryStore_ConcurrentAccess(t *testing.T) {
 	t.Parallel()
 
-	store, err := storage.NewMemoryStore()
+	store, err := storage.NewMemoryStore(storage.WithSigningSecret([]byte("concurrent-hmac-secret")))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

@@ -16,7 +16,7 @@ Distributed, lease-fenced periodic job scheduler with panic recovery and gracefu
 ## Key Capabilities & Guarantees
 
 1. **Local OS `flock` + PID-File Lease Store (`NewFileLeaseStore`)**: Creates traversal-safe `0600` lock files (`LockFilePath`) inside a `0700` lock directory, enforces OS kernel `LOCK_EX|LOCK_NB` mutual exclusion across processes, validates live PIDs (`kill(pid, 0)`) to recover stale locks after crashes, and cleanly releases all descriptors on `Release` / `Close`.
-2. **Distributed Lease Fencing (`LeaseStore`)**: Before every execution tick, `Scheduler` invokes `store.TryAcquire(ctx, jobName, nodeID, now, leaseTTL)`. Replicas that do not hold the active lease skip the tick cleanly with `(false, nil)`.
+2. **Distributed Lease Fencing, Anti-Herd Jitter & Background Lease Renewal (`LeaseStore`, `LeaseRenewer`, `WithJitter`, `WithReleaseOnComplete`)**: Before every execution tick, `Scheduler` applies optional bounded jitter (`WithJitter`) and invokes `store.TryAcquire(ctx, jobName, nodeID, now, leaseTTL)`. When `store` implements `LeaseRenewer` (`Renew`), `RunOnce` periodically renews the lease during long-running jobs (`WithLeaseRenewInterval`, default `LeaseTTL/3`) and cancels the job context if renewal fails or returns `false`. Enable `WithReleaseOnComplete(true)` to release leases immediately upon completion.
 3. **Panic Recovery (`executeJobSafe`)**: Every job execution is wrapped in a `recover()` barrier that converts panics into errors and notifies `WithErrorHandler` without terminating sibling jobs.
 4. **Graceful In-Flight Shutdown (`Start(ctx)`)**: Canceling `ctx` stops all job tickers immediately and waits via `sync.WaitGroup` for every in-flight job execution to complete before returning.
 

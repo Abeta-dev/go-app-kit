@@ -469,30 +469,30 @@ func TestPresignGetWithOptions_AndVerifyPresignedURL(t *testing.T) {
 
 	// Tampering with response-content-disposition MUST fail verification
 	tamperedInline := strings.Replace(signedURL, "attachment", "inline", 1)
-	if err := storage.VerifyPresignedURL(baseURL, secret, tamperedInline, http.MethodGet, now); !errors.Is(err, storage.ErrEmptySigningSecret) {
-		t.Fatalf("expected signature failure on disposition tamper, got %v", err)
+	if err := storage.VerifyPresignedURL(baseURL, secret, tamperedInline, http.MethodGet, now); !errors.Is(err, storage.ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature on disposition tamper, got %v", err)
 	}
 
 	// Stripping response-content-disposition MUST fail verification
 	strippedQ := parsed.Query()
 	strippedQ.Del("response-content-disposition")
 	strippedURL := baseURL + "/" + key + "?" + strippedQ.Encode()
-	if err := storage.VerifyPresignedURL(baseURL, secret, strippedURL, http.MethodGet, now); !errors.Is(err, storage.ErrEmptySigningSecret) {
-		t.Fatalf("expected signature failure when disposition stripped, got %v", err)
+	if err := storage.VerifyPresignedURL(baseURL, secret, strippedURL, http.MethodGet, now); !errors.Is(err, storage.ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature when disposition stripped, got %v", err)
 	}
 
 	// Duplicate query parameter (HTTP parameter pollution) MUST fail verification
 	hppURL := signedURL + "&response-content-disposition=inline"
-	if err := storage.VerifyPresignedURL(baseURL, secret, hppURL, http.MethodGet, now); !errors.Is(err, storage.ErrEmptySigningSecret) {
-		t.Fatalf("expected signature failure on duplicate signed query param, got %v", err)
+	if err := storage.VerifyPresignedURL(baseURL, secret, hppURL, http.MethodGet, now); !errors.Is(err, storage.ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature on duplicate signed query param, got %v", err)
 	}
 
 	// Raw CRLF injected into response-content-disposition query param MUST fail verification
 	crlfQ := parsed.Query()
 	crlfQ.Set("response-content-disposition", "attachment\r\nX-Injected: 1")
 	crlfURL := baseURL + "/" + key + "?" + crlfQ.Encode()
-	if err := storage.VerifyPresignedURL(baseURL, secret, crlfURL, http.MethodGet, now); !errors.Is(err, storage.ErrEmptySigningSecret) {
-		t.Fatalf("expected signature failure on CRLF query value, got %v", err)
+	if err := storage.VerifyPresignedURL(baseURL, secret, crlfURL, http.MethodGet, now); !errors.Is(err, storage.ErrInvalidSignature) {
+		t.Fatalf("expected ErrInvalidSignature on CRLF query value, got %v", err)
 	}
 
 	// Attachment: true with empty/traversal-only filename -> plain "attachment"

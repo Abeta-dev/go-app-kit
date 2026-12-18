@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/abeta-dev/go-app-kit/notifications"
+	"github.com/abeta-dev/go-libs/urlguard"
 )
 
 type mockSender struct {
@@ -346,6 +347,35 @@ func TestEmailSender(t *testing.T) {
 		}
 		if !strings.Contains(bodyStr, "filename==?UTF-8?") {
 			t.Fatalf("expected attachment filename to be RFC 2047 encoded: %s", bodyStr)
+		}
+	})
+
+	t.Run("CRLF Sanitization in From When FromName Is Empty", func(t *testing.T) {
+		var envelopeFrom string
+		var rawMsg []byte
+		noNameSender := notifications.NewEmailSender(notifications.EmailConfig{
+			Host: "smtp.example.com",
+			Port: 587,
+			From: "noreply@example.com\r\nBcc: evil@attacker.com\nX-Bad: 1",
+			SendMailFunc: func(addr string, a smtp.Auth, from string, to []string, msg []byte) error {
+				envelopeFrom = from
+				rawMsg = msg
+				return nil
+			},
+		})
+		err := noNameSender.Send(context.Background(), notifications.Message{
+			Title:      "Hello",
+			Body:       "Body",
+			Recipients: []string{"user@example.com"},
+		})
+		if err != nil {
+			t.Fatalf("Send failed: %v", err)
+		}
+		if strings.ContainsAny(envelopeFrom, "\r\n") {
+			t.Fatalf("envelope From must strip CRLF, got %q", envelopeFrom)
+		}
+		if strings.Contains(string(rawMsg), "\r\nBcc:") || strings.Contains(string(rawMsg), "\nX-Bad:") {
+			t.Fatalf("From header CRLF injection detected: %s", string(rawMsg))
 		}
 	})
 
@@ -1401,7 +1431,19 @@ func TestSecurityHardening_SlackWebhookAndBroker(t *testing.T) {
 		t.Fatalf("expected isolated async message clone, got %q", got)
 	}
 
-	// 4. Slack: canceled context, redirect rejected (3xx is not success), WebhookURL redacted from errors
+	// 4. Slack: default SSRF guard blocks metadata/loopback/HTTP, canceled context, redirect rejected, WebhookURL redacted
+	for _, ssrfURL := range []string{
+		"http://169.254.169.254/latest/meta-data",
+		"https://127.0.0.1/services/T/B/S",
+		"http://localhost/services/T/B/S",
+		"https://10.0.0.1/services/T/B/S",
+	} {
+		slackSSRF := notifications.NewSlackSender(notifications.SlackConfig{WebhookURL: ssrfURL})
+		if err := slackSSRF.Send(context.Background(), notifications.Message{Title: "SSRF"}); err == nil {
+			t.Fatalf("expected default Slack sender to block SSRF URL %q", ssrfURL)
+		}
+	}
+
 	canceledCtx, cancelNow := context.WithCancel(context.Background())
 	cancelNow()
 	slackCanceled := notifications.NewSlackSender(notifications.SlackConfig{WebhookURL: "https://hooks.slack.com/services/T/B/S"})
@@ -1409,12 +1451,17 @@ func TestSecurityHardening_SlackWebhookAndBroker(t *testing.T) {
 		t.Fatalf("expected context.Canceled from Slack, got %v", err)
 	}
 
+	localGuardOpts := []urlguard.Option{urlguard.WithAllowHTTP(), urlguard.WithAllowPrivateIPs()}
+
 	slackRedirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "https://example.com/other", http.StatusFound)
 	}))
 	defer slackRedirectSrv.Close()
 	slackURL := slackRedirectSrv.URL + "/services/SECRET_TOKEN"
-	slackRedir := notifications.NewSlackSender(notifications.SlackConfig{WebhookURL: slackURL})
+	slackRedir := notifications.NewSlackSender(notifications.SlackConfig{
+		WebhookURL:      slackURL,
+		URLGuardOptions: localGuardOpts,
+	})
 	err := slackRedir.Send(context.Background(), notifications.Message{
 		Title:    "Alert",
 		Metadata: map[string]string{"z": "1", "a": "2"},
@@ -1429,7 +1476,19 @@ func TestSecurityHardening_SlackWebhookAndBroker(t *testing.T) {
 		t.Fatalf("expected Slack transport error to redact WebhookURL, got %v", err)
 	}
 
-	// 5. Webhook: canceled context, header injection rejection, security headers cannot be clobbered, redirect & secret redaction
+	// 5. Webhook: default SSRF guard blocks metadata/loopback/HTTP, canceled context, header injection rejection, security headers cannot be clobbered, redirect & secret redaction
+	for _, ssrfURL := range []string{
+		"http://169.254.169.254/latest/meta-data",
+		"https://127.0.0.1/hook",
+		"http://localhost/hook",
+		"https://10.0.0.1/hook",
+	} {
+		whSSRF := notifications.NewWebhookSender(notifications.WebhookConfig{EndpointURL: ssrfURL})
+		if err := whSSRF.Send(context.Background(), notifications.Message{Title: "SSRF"}); err == nil {
+			t.Fatalf("expected default Webhook sender to block SSRF URL %q", ssrfURL)
+		}
+	}
+
 	whCanceled := notifications.NewWebhookSender(notifications.WebhookConfig{EndpointURL: "https://example.com/hook"})
 	if err := whCanceled.Send(canceledCtx, notifications.Message{Title: "T"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled from Webhook, got %v", err)
@@ -1460,9 +1519,10 @@ func TestSecurityHardening_SlackWebhookAndBroker(t *testing.T) {
 	defer whSrv.Close()
 
 	whNoClobber := notifications.NewWebhookSender(notifications.WebhookConfig{
-		EndpointURL: whSrv.URL + "/clobber",
-		Secret:      whSecret,
-		Headers:     map[string]string{notifications.HeaderSignatureSHA256: "forged"},
+		EndpointURL:     whSrv.URL + "/clobber",
+		Secret:          whSecret,
+		Headers:         map[string]string{notifications.HeaderSignatureSHA256: "forged"},
+		URLGuardOptions: localGuardOpts,
 	})
 	if err := whNoClobber.Send(context.Background(), notifications.Message{Title: "T"}); err != nil {
 		t.Fatalf("webhook send failed: %v", err)
@@ -1471,12 +1531,19 @@ func TestSecurityHardening_SlackWebhookAndBroker(t *testing.T) {
 		t.Fatalf("custom header clobbered HMAC signature header: %q", gotSig)
 	}
 
-	whRedir := notifications.NewWebhookSender(notifications.WebhookConfig{EndpointURL: whSrv.URL + "/redir"})
+	whRedir := notifications.NewWebhookSender(notifications.WebhookConfig{
+		EndpointURL:     whSrv.URL + "/redir",
+		URLGuardOptions: localGuardOpts,
+	})
 	if err := whRedir.Send(context.Background(), notifications.Message{Title: "T"}); err == nil || !strings.Contains(err.Error(), "status 302") {
 		t.Fatalf("expected webhook 302 redirect error, got %v", err)
 	}
 
-	whErr := notifications.NewWebhookSender(notifications.WebhookConfig{EndpointURL: whSrv.URL + "/err", Secret: whSecret})
+	whErr := notifications.NewWebhookSender(notifications.WebhookConfig{
+		EndpointURL:     whSrv.URL + "/err",
+		Secret:          whSecret,
+		URLGuardOptions: localGuardOpts,
+	})
 	err = whErr.Send(context.Background(), notifications.Message{Title: "T"})
 	if err == nil || strings.Contains(err.Error(), whSecret) || !strings.Contains(err.Error(), "[REDACTED]") {
 		t.Fatalf("expected redacted webhook secret error, got %v", err)

@@ -21,6 +21,15 @@ var ErrInvalidTableName = errors.New("outbox: invalid table name")
 // or been acquired by another worker.
 var ErrLeaseExpired = errors.New("outbox: lease expired or acquired by another worker")
 
+// ValidateTableName validates a SQL table name (optionally schema-qualified)
+// against a strict identifier regex to prevent SQL injection.
+func ValidateTableName(name string) error {
+	if !tableNameRegex.MatchString(name) {
+		return fmt.Errorf("%w: %q does not match identifier pattern '^[a-zA-Z_][a-zA-Z0-9_]*(\\.[a-zA-Z_][a-zA-Z0-9_]*)?$'", ErrInvalidTableName, name)
+	}
+	return nil
+}
+
 // DBOperator abstracts PostgreSQL operations across connection pools and transactions.
 type DBOperator interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
@@ -50,8 +59,8 @@ func WithDialect(d Dialect) StoreOption {
 // before fmt.Sprintf to prevent SQL injection.
 func WithTableName(name string) StoreOption {
 	return func(s *pgStore) {
-		if !tableNameRegex.MatchString(name) {
-			s.initErr = fmt.Errorf("%w: %q does not match identifier pattern '^[a-zA-Z_][a-zA-Z0-9_]*(\\.[a-zA-Z_][a-zA-Z0-9_]*)?$'", ErrInvalidTableName, name)
+		if err := ValidateTableName(name); err != nil {
+			s.initErr = err
 			s.tableName = name
 			return
 		}
@@ -70,23 +79,53 @@ func WithLeaseDuration(d time.Duration) StoreOption {
 	}
 }
 
-// Store defines persistence operations for outbox events.
-type Store interface {
-	Insert(ctx context.Context, op DBOperator, event Event) error
+// RelayStore is the driver-agnostic persistence adapter consumed by Relay.
+// Backends (PostgreSQL, MongoDB, SQLite, MemoryStore, etc.) implement RelayStore
+// without coupling callers to a specific SQL driver.
+type RelayStore interface {
 	FetchPendingBatch(ctx context.Context, limit int) ([]Event, error)
 	MarkPublished(ctx context.Context, id uuid.UUID, leaseToken ...uuid.UUID) error
 	MarkFailed(ctx context.Context, id uuid.UUID, lastErr string, nextRetry time.Time, finalFail bool, leaseToken ...uuid.UUID) error
 }
 
+// Enqueuer is the driver-agnostic interface for writing outbox events outside
+// a pgx-specific transaction handle.
+type Enqueuer interface {
+	Enqueue(ctx context.Context, event Event) error
+}
+
+// Rescheduler is an optional capability interface implemented by outbox stores
+// that support deferring an event to nextAttemptAt without incrementing retry_count.
+type Rescheduler interface {
+	Reschedule(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string, leaseToken ...uuid.UUID) error
+}
+
+// Store defines legacy PostgreSQL-coupled persistence operations for outbox events.
+// Every Store automatically satisfies RelayStore.
+type Store interface {
+	Insert(ctx context.Context, op DBOperator, event Event) error
+	RelayStore
+}
+
 type pgStore struct {
-	db            DBOperator
-	dialect       Dialect
-	tableName     string
-	leaseDuration time.Duration
-	initErr       error
+	db                         DBOperator
+	dialect                    Dialect
+	tableName                  string
+	leaseDuration              time.Duration
+	initErr                    error
+	insertQuery                string
+	fetchPendingQuery          string
+	markPublishedFencedQuery   string
+	markPublishedUnfencedQuery string
+	markFailedFencedQuery      string
+	markFailedUnfencedQuery    string
+	rescheduleFencedQuery      string
+	rescheduleUnfencedQuery    string
 }
 
 // NewPGStore creates a PostgreSQL-backed outbox store with optional configuration.
+//
+// Deprecated: Since v0.14.0 (remove in >= v0.16.0). Use github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore instead.
 func NewPGStore(db DBOperator, opts ...StoreOption) Store {
 	s := &pgStore{
 		db:            db,
@@ -97,7 +136,60 @@ func NewPGStore(db DBOperator, opts ...StoreOption) Store {
 	for _, opt := range opts {
 		opt(s)
 	}
+	s.precomputeQueries()
 	return s
+}
+
+func fencedQueryPair(updateClause, idCond, fencedCond string) (fenced, unfenced string) {
+	return updateClause + "\n\t\tWHERE " + fencedCond, updateClause + "\n\t\tWHERE " + idCond
+}
+
+func (s *pgStore) precomputeQueries() {
+	leaseSecs := int(s.leaseDuration.Seconds())
+	s.insertQuery = fmt.Sprintf(`
+		INSERT INTO %s (
+			id, aggregate_type, aggregate_id, event_type, payload, status, 
+			retry_count, max_retries, scheduled_at, next_retry_at, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	`, s.tableName)
+	s.fetchPendingQuery = fmt.Sprintf(`WITH pending AS (
+    SELECT id FROM %s
+    WHERE (status = 'PENDING' OR (status = 'PROCESSING' AND locked_until < NOW()))
+      AND next_retry_at <= NOW()
+    ORDER BY created_at ASC
+    LIMIT $1
+    FOR UPDATE SKIP LOCKED
+)
+UPDATE %s
+SET status = 'PROCESSING', locked_until = NOW() + INTERVAL '%ds', lease_token = gen_random_uuid()
+WHERE id IN (SELECT id FROM pending)
+RETURNING id, aggregate_type, aggregate_id, event_type, payload, retry_count, max_retries, status, locked_until, created_at, published_at, last_error, lease_token;`, s.tableName, s.tableName, leaseSecs)
+
+	pubUpdate := fmt.Sprintf(`
+		UPDATE %s
+		SET status = 'PUBLISHED', published_at = NOW(), locked_until = NULL, lease_token = NULL, last_error = NULL`, s.tableName)
+	s.markPublishedFencedQuery, s.markPublishedUnfencedQuery = fencedQueryPair(pubUpdate, "id = $1", "id = $1 AND lease_token = $2")
+
+	failUpdate := fmt.Sprintf(`
+		UPDATE %s
+		SET status = $1,
+		    retry_count = retry_count + 1,
+		    last_error = $2,
+		    scheduled_at = $3,
+		    next_retry_at = $3,
+		    locked_until = NULL,
+		    lease_token = NULL`, s.tableName)
+	s.markFailedFencedQuery, s.markFailedUnfencedQuery = fencedQueryPair(failUpdate, "id = $4", "id = $4 AND lease_token = $5")
+
+	reschedUpdate := fmt.Sprintf(`
+		UPDATE %s
+		SET status = 'PENDING',
+		    last_error = $1,
+		    scheduled_at = $2,
+		    next_retry_at = $2,
+		    locked_until = NULL,
+		    lease_token = NULL`, s.tableName)
+	s.rescheduleFencedQuery, s.rescheduleUnfencedQuery = fencedQueryPair(reschedUpdate, "id = $3", "id = $3 AND lease_token = $4")
 }
 
 // Insert inserts an outbox event using the given transaction or connection operator.
@@ -118,13 +210,7 @@ func (s *pgStore) Insert(ctx context.Context, op DBOperator, event Event) error 
 		nextRetryAt = scheduledAt
 	}
 
-	query := fmt.Sprintf(`
-		INSERT INTO %s (
-			id, aggregate_type, aggregate_id, event_type, payload, status, 
-			retry_count, max_retries, scheduled_at, next_retry_at, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-	`, s.tableName)
-	_, err := op.Exec(ctx, query,
+	_, err := op.Exec(ctx, s.insertQuery,
 		event.ID,
 		event.AggregateType,
 		event.AggregateID,
@@ -143,25 +229,6 @@ func (s *pgStore) Insert(ctx context.Context, op DBOperator, event Event) error 
 	return nil
 }
 
-// fetchPendingQuery returns the SQL query string used to fetch and atomically lease pending events for relay
-// utilizing row-level locking (FOR UPDATE SKIP LOCKED), fencing tokens, and an atomic CTE leasing state machine.
-func (s *pgStore) fetchPendingQuery() string {
-	leaseSecs := int(s.leaseDuration.Seconds())
-
-	return fmt.Sprintf(`WITH pending AS (
-    SELECT id FROM %s
-    WHERE (status = 'PENDING' OR (status = 'PROCESSING' AND locked_until < NOW()))
-      AND next_retry_at <= NOW()
-    ORDER BY created_at ASC
-    LIMIT $1
-    FOR UPDATE SKIP LOCKED
-)
-UPDATE %s
-SET status = 'PROCESSING', locked_until = NOW() + INTERVAL '%ds', lease_token = gen_random_uuid()
-WHERE id IN (SELECT id FROM pending)
-RETURNING id, aggregate_type, aggregate_id, event_type, payload, retry_count, max_retries, status, locked_until, created_at, published_at, last_error, lease_token;`, s.tableName, s.tableName, leaseSecs)
-}
-
 // FetchPendingBatch queries and atomically leases ready-to-process events using SKIP LOCKED row-level locking.
 func (s *pgStore) FetchPendingBatch(ctx context.Context, limit int) ([]Event, error) {
 	if s.initErr != nil {
@@ -171,8 +238,7 @@ func (s *pgStore) FetchPendingBatch(ctx context.Context, limit int) ([]Event, er
 		limit = 50
 	}
 
-	query := s.fetchPendingQuery()
-	rows, err := s.db.Query(ctx, query, limit)
+	rows, err := s.db.Query(ctx, s.fetchPendingQuery, limit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch pending outbox events: %w", err)
 	}
@@ -220,35 +286,19 @@ func (s *pgStore) FetchPendingBatch(ctx context.Context, limit int) ([]Event, er
 	return events, nil
 }
 
-// MarkPublished marks the event as successfully processed. If a lease token is provided,
-// it validates that the caller holds the active lease (strict fencing).
-func (s *pgStore) MarkPublished(ctx context.Context, id uuid.UUID, leaseToken ...uuid.UUID) error {
+func (s *pgStore) execFenced(ctx context.Context, opErrPrefix, fencedSQL, unfencedSQL string, baseArgs []any, leaseToken []uuid.UUID) error {
 	if s.initErr != nil {
 		return s.initErr
 	}
-
-	var query string
-	var args []any
-
+	query := unfencedSQL
+	args := baseArgs
 	if len(leaseToken) > 0 && leaseToken[0] != uuid.Nil {
-		query = fmt.Sprintf(`
-			UPDATE %s
-			SET status = 'PUBLISHED', published_at = NOW(), locked_until = NULL, lease_token = NULL, last_error = NULL
-			WHERE id = $1 AND lease_token = $2
-		`, s.tableName)
-		args = []any{id, leaseToken[0]}
-	} else {
-		query = fmt.Sprintf(`
-			UPDATE %s
-			SET status = 'PUBLISHED', published_at = NOW(), locked_until = NULL, lease_token = NULL, last_error = NULL
-			WHERE id = $1
-		`, s.tableName)
-		args = []any{id}
+		query = fencedSQL
+		args = append(append([]any(nil), baseArgs...), leaseToken[0])
 	}
-
 	tag, err := s.db.Exec(ctx, query, args...)
 	if err != nil {
-		return fmt.Errorf("failed to mark outbox event as published: %w", err)
+		return fmt.Errorf("%s: %w", opErrPrefix, err)
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrLeaseExpired
@@ -256,55 +306,23 @@ func (s *pgStore) MarkPublished(ctx context.Context, id uuid.UUID, leaseToken ..
 	return nil
 }
 
+// MarkPublished marks the event as successfully processed. If a lease token is provided,
+// it validates that the caller holds the active lease (strict fencing).
+func (s *pgStore) MarkPublished(ctx context.Context, id uuid.UUID, leaseToken ...uuid.UUID) error {
+	return s.execFenced(ctx, "failed to mark outbox event as published", s.markPublishedFencedQuery, s.markPublishedUnfencedQuery, []any{id}, leaseToken)
+}
+
 // MarkFailed updates the event with failure status, increments retry count, or sets to StatusDeadLetter.
 // If a lease token is provided, it validates that the caller still holds the active lease (strict fencing).
 func (s *pgStore) MarkFailed(ctx context.Context, id uuid.UUID, lastErr string, nextRetry time.Time, finalFail bool, leaseToken ...uuid.UUID) error {
-	if s.initErr != nil {
-		return s.initErr
-	}
-
 	newStatus := StatusPending
 	if finalFail {
 		newStatus = StatusDeadLetter
 	}
+	return s.execFenced(ctx, "failed to update failed outbox event", s.markFailedFencedQuery, s.markFailedUnfencedQuery, []any{newStatus, lastErr, nextRetry, id}, leaseToken)
+}
 
-	var query string
-	var args []any
-
-	if len(leaseToken) > 0 && leaseToken[0] != uuid.Nil {
-		query = fmt.Sprintf(`
-			UPDATE %s
-			SET status = $1, 
-			    retry_count = retry_count + 1, 
-			    last_error = $2, 
-			    scheduled_at = $3,
-			    next_retry_at = $3,
-			    locked_until = NULL,
-			    lease_token = NULL
-			WHERE id = $4 AND lease_token = $5
-		`, s.tableName)
-		args = []any{newStatus, lastErr, nextRetry, id, leaseToken[0]}
-	} else {
-		query = fmt.Sprintf(`
-			UPDATE %s
-			SET status = $1, 
-			    retry_count = retry_count + 1, 
-			    last_error = $2, 
-			    scheduled_at = $3,
-			    next_retry_at = $3,
-			    locked_until = NULL,
-			    lease_token = NULL
-			WHERE id = $4
-		`, s.tableName)
-		args = []any{newStatus, lastErr, nextRetry, id}
-	}
-
-	tag, err := s.db.Exec(ctx, query, args...)
-	if err != nil {
-		return fmt.Errorf("failed to update failed outbox event: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return ErrLeaseExpired
-	}
-	return nil
+// Reschedule returns a leased event to StatusPending at nextAttemptAt without incrementing retry_count.
+func (s *pgStore) Reschedule(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string, leaseToken ...uuid.UUID) error {
+	return s.execFenced(ctx, "failed to reschedule outbox event", s.rescheduleFencedQuery, s.rescheduleUnfencedQuery, []any{reason, nextAttemptAt, id}, leaseToken)
 }

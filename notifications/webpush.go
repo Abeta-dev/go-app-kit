@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -105,16 +104,7 @@ func NewWebPushSender(cfg WebPushConfig) (*WebPushSender, error) {
 		if timeout <= 0 {
 			timeout = defaultWebPushTimeout
 		}
-		transport := &http.Transport{
-			DialContext: urlguard.SafeDialContext(&net.Dialer{Timeout: timeout}, cfg.URLGuardOptions...),
-		}
-		cfg.HTTPClient = &http.Client{
-			Timeout:   timeout,
-			Transport: transport,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		}
+		cfg.HTTPClient = newSSRFGuardedHTTPClient(timeout, cfg.URLGuardOptions...)
 	}
 	return &WebPushSender{cfg: cfg, privKey: privKey}, nil
 }
@@ -127,35 +117,13 @@ func (s *WebPushSender) Channel() Channel {
 // Send dispatches msg via notifications.Broker. Each entry in msg.Recipients must be a
 // JSON-serialized WebPushSubscription; optional clickPath/category/tag are read from msg.Metadata.
 func (s *WebPushSender) Send(ctx context.Context, msg Message) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if len(msg.Recipients) == 0 {
-		return ErrEmptyRecipients
-	}
-	payload := PushPayload{
-		Version:        1,
-		NotificationID: msg.ID,
-		Category:       msg.Metadata["category"],
-		Title:          msg.Title,
-		Body:           msg.Body,
-		ClickPath:      msg.Metadata["click_path"],
-		Tag:            msg.Metadata["tag"],
-		IconURL:        msg.Metadata["icon_url"],
-		ImageURL:       msg.Metadata["image_url"],
-		Priority:       msg.Priority,
-		ReceiptToken:   msg.Metadata["receipt_token"],
-	}
-	for _, rawRecipient := range msg.Recipients {
+	return dispatchPushMessage(ctx, msg, func(ctx context.Context, rawRecipient string, payload PushPayload) error {
 		var sub WebPushSubscription
 		if err := json.Unmarshal([]byte(rawRecipient), &sub); err != nil {
 			return fmt.Errorf("%w: invalid subscription JSON: %w", ErrInvalidPushSubscription, err)
 		}
-		if err := s.SendToSubscription(ctx, sub, payload, 0); err != nil {
-			return err
-		}
-	}
-	return nil
+		return s.SendToSubscription(ctx, sub, payload, 0)
+	})
 }
 
 // SendToSubscription encrypts payload per RFC 8291 (aes128gcm), signs a VAPID ES256 header

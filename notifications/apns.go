@@ -128,31 +128,9 @@ func (s *APNSSender) Channel() Channel {
 
 // Send dispatches msg via notifications.Broker where each entry in msg.Recipients is a hex APNs device token.
 func (s *APNSSender) Send(ctx context.Context, msg Message) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if len(msg.Recipients) == 0 {
-		return ErrEmptyRecipients
-	}
-	payload := PushPayload{
-		Version:        1,
-		NotificationID: msg.ID,
-		Category:       msg.Metadata["category"],
-		Title:          msg.Title,
-		Body:           msg.Body,
-		ClickPath:      msg.Metadata["click_path"],
-		Tag:            msg.Metadata["tag"],
-		IconURL:        msg.Metadata["icon_url"],
-		ImageURL:       msg.Metadata["image_url"],
-		Priority:       msg.Priority,
-		ReceiptToken:   msg.Metadata["receipt_token"],
-	}
-	for _, token := range msg.Recipients {
-		if err := s.SendToToken(ctx, token, payload, 0); err != nil {
-			return err
-		}
-	}
-	return nil
+	return dispatchPushMessage(ctx, msg, func(ctx context.Context, token string, payload PushPayload) error {
+		return s.SendToToken(ctx, token, payload, 0)
+	})
 }
 
 // SendToToken delivers payload directly to a single Apple hex device token via APNs HTTP/2.

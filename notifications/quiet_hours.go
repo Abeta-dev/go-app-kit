@@ -20,6 +20,7 @@ type QuietHours struct {
 	StartHour       int
 	EndHour         int
 	DefaultTimezone string
+	defaultLoc      *time.Location
 }
 
 // NewQuietHours validates and constructs a QuietHours policy.
@@ -32,16 +33,22 @@ func NewQuietHours(startHour, endHour int, defaultTimezone string) (QuietHours, 
 	}
 
 	tz := strings.TrimSpace(defaultTimezone)
+	loc := time.UTC
 	if tz == "" {
 		tz = "UTC"
-	} else if _, err := time.LoadLocation(tz); err != nil {
-		return QuietHours{}, fmt.Errorf("%w: invalid default timezone %q", ErrInvalidQuietHours, tz)
+	} else {
+		loaded, err := time.LoadLocation(tz)
+		if err != nil {
+			return QuietHours{}, fmt.Errorf("%w: invalid default timezone %q", ErrInvalidQuietHours, tz)
+		}
+		loc = loaded
 	}
 
 	return QuietHours{
 		StartHour:       startHour,
 		EndHour:         endHour,
 		DefaultTimezone: tz,
+		defaultLoc:      loc,
 	}, nil
 }
 
@@ -53,18 +60,29 @@ func (q QuietHours) isActive() bool {
 	return isValidQuietHour(q.StartHour) && isValidQuietHour(q.EndHour) && q.StartHour != q.EndHour
 }
 
-func (q QuietHours) resolveLocation(tz string) *time.Location {
-	if clean := strings.TrimSpace(tz); clean != "" {
-		if loc, err := time.LoadLocation(clean); err == nil {
-			return loc
-		}
+func (q QuietHours) resolveDefaultLocation() *time.Location {
+	def := strings.TrimSpace(q.DefaultTimezone)
+	if q.defaultLoc != nil && (def == "" || def == q.defaultLoc.String()) {
+		return q.defaultLoc
 	}
-	if def := strings.TrimSpace(q.DefaultTimezone); def != "" {
+	if def != "" {
 		if loc, err := time.LoadLocation(def); err == nil {
 			return loc
 		}
 	}
 	return time.UTC
+}
+
+func (q QuietHours) resolveLocation(tz string) *time.Location {
+	if clean := strings.TrimSpace(tz); clean != "" {
+		if q.defaultLoc != nil && clean == q.defaultLoc.String() {
+			return q.defaultLoc
+		}
+		if loc, err := time.LoadLocation(clean); err == nil {
+			return loc
+		}
+	}
+	return q.resolveDefaultLocation()
 }
 
 func (q QuietHours) isLocalHourQuiet(hour int) bool {
@@ -77,11 +95,20 @@ func (q QuietHours) isLocalHourQuiet(hour int) bool {
 // IsQuiet reports whether now falls within the recipient's local quiet window.
 // Invalid or empty tz values fall back to DefaultTimezone and then time.UTC.
 func (q QuietHours) IsQuiet(now time.Time, tz string) bool {
+	return q.IsQuietIn(now, q.resolveLocation(tz))
+}
+
+// IsQuietIn reports whether now falls within the quiet window evaluated in loc
+// without re-parsing IANA timezone names on every call. When loc is nil, it falls
+// back to DefaultTimezone and then time.UTC.
+func (q QuietHours) IsQuietIn(now time.Time, loc *time.Location) bool {
 	if !q.isActive() {
 		return false
 	}
-	local := now.In(q.resolveLocation(tz))
-	return q.isLocalHourQuiet(local.Hour())
+	if loc == nil {
+		loc = q.resolveLocation("")
+	}
+	return q.isLocalHourQuiet(now.In(loc).Hour())
 }
 
 // NextAllowedTime returns now unchanged when now is outside quiet hours.
@@ -91,10 +118,20 @@ func (q QuietHours) IsQuiet(now time.Time, tz string) bool {
 // local wall-clock time, it advances to the exact transition instant (or the
 // next day's EndHour:00 when the entire allowed window is skipped).
 func (q QuietHours) NextAllowedTime(now time.Time, tz string) time.Time {
+	return q.NextAllowedTimeIn(now, q.resolveLocation(tz))
+}
+
+// NextAllowedTimeIn returns now unchanged when now is outside quiet hours in loc.
+// When now falls inside quiet hours, it returns the exact UTC instant when quiet
+// hours end in loc (handling overnight wrap-around and DST transitions cleanly).
+// When loc is nil, it falls back to DefaultTimezone and then time.UTC.
+func (q QuietHours) NextAllowedTimeIn(now time.Time, loc *time.Location) time.Time {
 	if !q.isActive() {
 		return now
 	}
-	loc := q.resolveLocation(tz)
+	if loc == nil {
+		loc = q.resolveLocation("")
+	}
 	local := now.In(loc)
 	hour := local.Hour()
 	if !q.isLocalHourQuiet(hour) {

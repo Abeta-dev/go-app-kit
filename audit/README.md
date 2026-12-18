@@ -19,7 +19,7 @@ Structured audit logging engine with automated JSON state diffing, actor context
 2. **Automated Deep Structural Diffing (`ComputeDiff`)**: Inspects `before_state` and `after_state` maps using deep reflection, producing structured JSON diffs (`{ "tax_rate": { "old": 18.0, "new": 12.0 } }`). Operators can immediately see modified fields without diffing entire snapshots manually.
 3. **Seamless Context Integration**: Automatically extracts actor credentials via `ActorFromContext` and operational justification comments via `audit.Comment(ctx)` (set via `audit.WithComment(ctx, comment)`), bridging HTTP middleware context directly into database rows.
 4. **Non-Blocking Asynchronous Execution (`RecordAsync`)**: Backed by `workerpool.Pool`. Incoming audit events are dispatched to a bounded background queue in sub-microsecond time, protecting the primary application transaction from audit write latency.
-5. **Tamper-Evident SHA-256 Hash Chaining & Verification (`ComputeHash`, `ResolveEventHashes`, `VerifyChain`, `ChainVerification`)**: `NewPGRecorder` links sequential audit events in a cryptographic SHA-256 hash chain (`event.PrevHash` and `event.Hash`, persisted in `metadata["prev_hash"]` and `metadata["hash"]`). Callers verify complete or paginated chronological slices via `audit.VerifyChain(events, initialPrevHash)`, which resolves both direct struct fields and rehydrated JSONB metadata via `ResolveEventHashes` and performs constant-time checks returning sentinel errors (`ErrEmptyHash`, `ErrPrevHashMismatch`, `ErrHashMismatch`) on tampering or missing links.
+5. **Tamper-Evident SHA-256 V2/V1 Hash Chaining & Driver-Agnostic Store (`Store`, `NewRecorder`, `audit/pgstore`, `ComputeHashV2`, `VerifyChainV2`)**: `audit.NewRecorder` (with any `audit.Store` such as `audit.NewMemoryStore()` or PostgreSQL `audit/pgstore.NewStore`/`audit/pgstore.NewRecorder`) links sequential audit events per tenant using domain-separated length-prefixed SHA-256 v2 framing (`ComputeHashV2`/`VerifyChainV2`) covering `PrevHash`, `ID`, `TenantID`, `Action`, `EntityType`, `EntityID`, full `Actor`, `Comment`, `CreatedAt`, `BeforeState`, `AfterState`, `Diff`, and filtered `Metadata`. Cold-start tail hashes are hydrated from storage and only advanced after persistence succeeds. Legacy `ComputeHash`/`VerifyChain` remain 100% supported; `NewPGRecorder` is deprecated since `v0.14.0` (remove in `>= v0.16.0`, use `audit/pgstore.NewRecorder`).
 6. **JSONB Query Flexibility**: Persists snapshots and metadata into native PostgreSQL `JSONB` columns, enabling GIN indexing and arbitrary JSON path queries across dynamic entity properties.
 
 ---
@@ -88,6 +88,7 @@ import (
 
     "github.com/jackc/pgx/v5/pgxpool"
     "github.com/abeta-dev/go-app-kit/audit"
+    auditpg "github.com/abeta-dev/go-app-kit/audit/pgstore"
 )
 
 func main() {
@@ -95,8 +96,8 @@ func main() {
     pool, _ := pgxpool.New(ctx, "postgres://user:pass@localhost:5432/app_db")
     defer pool.Close()
 
-    // 1. Initialize audit recorder with bounded background worker pool
-    recorder, err := audit.NewPGRecorder(audit.Config{
+    // 1. Initialize audit recorder with PostgreSQL adapter (or audit.NewRecorder(audit.NewMemoryStore()))
+    recorder, err := auditpg.NewRecorder(auditpg.Config{
         DB:        pool,
         Workers:   2,
         QueueSize: 200,
@@ -130,8 +131,8 @@ func main() {
         panic(err)
     }
 
-    // 6. Verify persisted audit chain integrity (pass "" for genesis, or prior page's tail hash)
-    verification := audit.VerifyChain([]audit.Event{event}, "")
+    // 6. Verify persisted v2 audit chain integrity (pass "" for genesis, or prior page's tail hash)
+    verification := audit.VerifyChainV2([]audit.Event{event}, "")
     if !verification.Valid {
         panic(verification.Err)
     }

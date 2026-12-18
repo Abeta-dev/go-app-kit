@@ -1,6 +1,6 @@
 ---
 name: go-app-kit-outbox
-description: "Implement reliable at-least-once event publishing using github.com/abeta-dev/go-app-kit/outbox with PostgreSQL SELECT FOR UPDATE SKIP LOCKED, UUID lease-token fencing, and exponential jitter backoff. Use when solving dual-write problems, wiring outbox relays, or applying PostgreSQL outbox DDL."
+description: "Implement reliable at-least-once event publishing using github.com/abeta-dev/go-app-kit/outbox (driver-agnostic RelayStore, Rescheduler, MemoryStore, DeferUntil, DedupeKey) and github.com/abeta-dev/go-app-kit/outbox/pgstore (PostgreSQL SELECT FOR UPDATE SKIP LOCKED, UUID lease-token fencing, and exponential jitter backoff). Use when solving dual-write problems, wiring outbox relays, deferring work without consuming retries, or applying PostgreSQL outbox DDL."
 ---
 
 # `go-app-kit/outbox` — PostgreSQL Transactional Outbox Subskill
@@ -9,11 +9,12 @@ Use this skill when implementing transactional event publishing in Go microservi
 
 ## 1. Required PostgreSQL Schema (DDL)
 
-Apply both DDL migrations in order before starting the outbox store or relay:
+Apply the DDL migrations in order before starting the PostgreSQL outbox store (`outbox/pgstore`) or relay:
 - `outbox/ddl/001_outbox_events.sql` — Creates `outbox_events` with `lease_token UUID`, `locked_until TIMESTAMPTZ`, `retry_count`, and `status` (`PENDING`, `PROCESSING`, `PUBLISHED`, `DEAD_LETTER`).
 - `outbox/ddl/002_outbox_concurrency_index.sql` — Creates composite partial index `idx_outbox_poll` for contention-free `SKIP LOCKED` polling and `idx_outbox_aggregate` for entity history lookups.
+- `outbox/ddl/003_outbox_dedupe_key.sql` *(optional)* — Adds `dedupe_key TEXT` and partial unique index `idx_outbox_pending_dedupe_key` when enabling `pgstore.WithDedupeKeySupport(true)`.
 
-> **Important**: `outbox` exclusively targets PostgreSQL (`$1, $2` parameter placeholders and `FOR UPDATE SKIP LOCKED`). Do not use with MySQL or SQLite.
+> **Driver-Agnostic Ports**: Core `outbox` defines driver-agnostic `RelayStore`, `Enqueuer`, optional `Rescheduler`, and `NewMemoryStore()` so MongoDB, SQLite, or custom backends plug in cleanly. For PostgreSQL, use `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore` (`outbox.NewPGStore` is deprecated since `v0.14.0`, remove in `>= v0.16.0`).
 
 ---
 
@@ -60,11 +61,22 @@ func CreateInvoiceTx(ctx context.Context, pool *pgxpool.Pool, store outbox.Store
 Run `outbox.Relay` across $N$ service replicas safely; `SELECT ... FOR UPDATE SKIP LOCKED` and UUID `lease_token` fencing prevent duplicate claims or stale worker clobbering:
 
 ```go
-store := outbox.NewPGStore(pool, outbox.WithLeaseDuration(30*time.Second))
+import (
+	"github.com/abeta-dev/go-app-kit/outbox"
+	outboxpg "github.com/abeta-dev/go-app-kit/outbox/pgstore"
+)
+
+store, err := outboxpg.NewStore(pool,
+	outboxpg.WithLeaseDuration(30*time.Second),
+	outboxpg.WithDedupeKeySupport(true), // optional: requires ddl/003_outbox_dedupe_key.sql
+)
+if err != nil {
+	log.Fatal(err)
+}
 
 relay, err := outbox.NewRelay(outbox.RelayConfig{
-	Store:          store,
-	Publisher:      myKafkaOrWebhookPublisher, // implements outbox.Publisher
+	RelayStore:     store, // accepts any driver-agnostic outbox.RelayStore (or legacy Store)
+	Publisher:      myKafkaOrWebhookPublisher, // return outbox.DeferUntil(nextAt, "quiet_hours") to reschedule without incrementing retry_count
 	PollInterval:   500 * time.Millisecond,
 	PublishTimeout: 5 * time.Second,
 	LeaseDuration:  30 * time.Second,

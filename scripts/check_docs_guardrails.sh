@@ -117,12 +117,18 @@ for vf in "${VERSION_SYNC_FILES[@]}"; do
 done
 echo "   - Release version v${EXPECTED_VER} parity across canonical docs & portal: verified ✅"
 
-# 6. Core package inventory, skills, CODEOWNERS, module-agents, leaf-import & CodeGraph parity
+# 6. Core package inventory, adapter subpackages, skills, CODEOWNERS, module-agents, leaf-import & CodeGraph parity
 CORE_PKGS=()
 while IFS= read -r pkg; do
   [ -z "${pkg}" ] && continue
   CORE_PKGS[${#CORE_PKGS[@]}]="${pkg}"
-done < <(go list ./... | sed 's|^github\.com/abeta-dev/go-app-kit/||' | grep -vE '^(github\.com/abeta-dev/go-app-kit|examples(/.*)?)$' | sort)
+done < <(go list ./... | sed 's|^github\.com/abeta-dev/go-app-kit/||' | grep -vE '^(github\.com/abeta-dev/go-app-kit|examples(/.*)?)$' | grep -v '/' | sort)
+
+ADAPTER_PKGS=()
+while IFS= read -r apkg; do
+  [ -z "${apkg}" ] && continue
+  ADAPTER_PKGS[${#ADAPTER_PKGS[@]}]="${apkg}"
+done < <(go list ./... | sed 's|^github\.com/abeta-dev/go-app-kit/||' | grep -vE '^(github\.com/abeta-dev/go-app-kit|examples(/.*)?)$' | grep '/' | sort)
 
 PKG_COUNT="${#CORE_PKGS[@]}"
 COUNT_FILES=(
@@ -160,7 +166,22 @@ for pkg in "${CORE_PKGS[@]}"; do
     fail_guard "Package ${pkg} missing from docs/CODEGRAPH.md"
   fi
 done
-echo "   - Live core package count (${PKG_COUNT}) & skill/CODEOWNERS/module-agents/leaf/CodeGraph parity: verified ✅"
+
+for apkg in "${ADAPTER_PKGS[@]}"; do
+  if ! grep -Fq "/${apkg}/" .github/CODEOWNERS; then
+    fail_guard "Adapter subpackage /${apkg}/ missing from .github/CODEOWNERS"
+  fi
+  if ! grep -Fq "\"./${apkg}\"" .github/module-agents.json; then
+    fail_guard "Adapter subpackage ./${apkg} missing from .github/module-agents.json"
+  fi
+  if ! grep -Fq "\"${apkg}\"" scripts/check_leaf_imports.sh; then
+    fail_guard "Adapter subpackage ${apkg} missing from scripts/check_leaf_imports.sh"
+  fi
+  if ! grep -Fq "\`${apkg}\`" docs/CODEGRAPH.md; then
+    fail_guard "Adapter subpackage ${apkg} missing from docs/CODEGRAPH.md"
+  fi
+done
+echo "   - Live core package count (${PKG_COUNT}) + ${#ADAPTER_PKGS[@]} adapter subpackage(s) & skill/CODEOWNERS/module-agents/leaf/CodeGraph parity: verified ✅"
 
 
 # 7. SECURITY.md active minor-series parity (prevents stale supported-version tables)

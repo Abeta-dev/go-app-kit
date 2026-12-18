@@ -1,8 +1,8 @@
-# End-to-End Execution Flows — `go-app-kit` (`v0.13.0`)
+# End-to-End Execution Flows — `go-app-kit` (`v0.14.0`)
 
 > **Step 3 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> **`docs/FLOWS.md`** -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document traces the runtime flows across all 10 packages in `github.com/abeta-dev/go-app-kit` (`v0.13.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
+This document traces the runtime flows across all 10 packages (and `audit/pgstore` / `outbox/pgstore` adapters) in `github.com/abeta-dev/go-app-kit` (`v0.14.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
 
 ---
 
@@ -30,7 +30,7 @@ sequenceDiagram
     end
 ```
 
-- **Fencing guarantee**: If a worker stalls past `lease_expires_at` and a second worker reclaims the row with a new `lease_token`, the stale worker's `MarkPublished`/`MarkFailed` returns `ErrLeaseExpired` and cannot corrupt state.
+- **Fencing & Deferral guarantees**: If a worker stalls past `lease_expires_at` and a second worker reclaims the row with a new `lease_token`, the stale worker's `MarkPublished`/`MarkFailed`/`Reschedule` returns `ErrLeaseExpired` and cannot corrupt state. Returning `outbox.DeferUntil(at, reason)` causes `Relay` to invoke optional `Rescheduler.Reschedule` (without incrementing `retry_count`, falling back gracefully to `MarkFailed(..., finalFail=false)` if unsupported). `MemoryStore` and `outbox/pgstore` (`WithDedupeKeySupport(true)`) coalesce duplicate pending writes sharing `Event.DedupeKey`.
 
 ---
 
@@ -58,14 +58,14 @@ sequenceDiagram
 4. Calls `fsync` on temp file, closes, and atomically swaps into place with `os.Rename`.
 5. Atomically writes companion `.meta` JSON sidecar (content type, size, checksum, custom metadata) via the same temp+`0600`+rename sequence.
 
-### Dual-Scope Isolation & Staged Promotion (`ScopedStore`)
+### Dual-Scope Isolation & Staged Promotion (`ScopedStore` + `Copier`)
 1. `NewScopedStore(publicStore, privateStore, opts...)` enforces non-overlapping prefix routing (`public/` -> `publicStore`, `private/` -> `privateStore`), rejecting unscoped keys and private `PublicURL` lookups with `ErrScopeViolation`.
-2. `ScopedStore.Promote(ctx, srcKey, dstKey, expectedSHA256)` validates both keys/scopes, streams staged bytes from `srcStore`, verifies the computed SHA-256 hex digest in constant time (`ErrChecksumMismatch` on mismatch), writes verified bytes to `dstStore`, and deletes `srcKey`.
+2. `ScopedStore.Promote(ctx, srcKey, dstKey, expectedSHA256)` validates both keys/scopes; when `srcKey` and `dstKey` share the same backing store implementing optional `Copier` (`MemoryStore`, `LocalStore`, or custom S3/R2 adapters), it verifies `expectedSHA256` from `Head` metadata and performs zero-RAM server-side `Copy` + `Delete`; otherwise it falls back to bounded streaming copy + constant-time SHA-256 verification (`ErrChecksumMismatch`) + `Put` + `Delete`.
 
 ### Presigned URL Flow (`PresignGet`, `PresignPut`, `PresignGetWithOptions`, `VerifyPresignedURL`)
 1. `PresignGet` / `PresignPut` signs `(method, key, contentType, expiresUnix)` using constant-time HMAC-SHA256 and returns a signed `PresignedURL`.
 2. `PresignGetWithOptions(baseURL, key, expiry, secret, opts)` sanitizes `Content-Disposition` filenames (stripping CRLF, quotes, semicolons, and traversal paths) and binds `response-content-disposition` and `response-content-type` inside the canonical HMAC-SHA256 signature.
-3. Inbound HTTP endpoints verify via `storage.VerifyPresignedURL` (or `(*LocalStore).VerifyPresignedURL` / `(*MemoryStore).VerifyPresignedURL`), rejecting tampered headers, CRLF injection, expired timestamps, and duplicate signed query parameters (HPP).
+3. Inbound HTTP endpoints verify via `storage.VerifyPresignedURL` (or `(*LocalStore).VerifyPresignedURL` / `(*MemoryStore).VerifyPresignedURL`), returning `ErrInvalidSignature` on tampered signatures, CRLF injection, malformed queries, or duplicate signed query parameters (HPP), and `ErrInvalidExpiry` on expired timestamps.
 
 ---
 
@@ -83,6 +83,7 @@ flowchart LR
 ```
 
 - **`FileLeaseStore` crash recovery**: Holds an OS-level advisory lock (`flock` on Unix) over `<dir>/<job>.lock` alongside a `0600` JSON lease file containing `{holder_id, pid, expires_at}`. If a process crashes (`SIGKILL`), the OS automatically releases the `flock` and expired/dead-PID leases are reclaimed cleanly by the next process.
+- **Jitter, Background Lease Renewal & Release-on-Complete**: Configuring `WithJitter(maxJitter)` staggers startup and inter-tick sleeps across replicas to avoid thundering herds. When `LeaseStore` implements optional `LeaseRenewer`, `RunOnce` spawns a cleanly drained background renewal goroutine (default `LeaseTTL / 3` or `WithLeaseRenewInterval`) that cancels the job context if the lease is lost. `WithReleaseOnComplete(true)` explicitly calls `LeaseStore.Release` immediately after job completion.
 - **Graceful shutdown**: Canceling `ctx` passed to `Scheduler.Start(ctx)` stops new ticks and waits for all in-flight jobs to drain before returning.
 
 ---
@@ -94,20 +95,19 @@ flowchart LR
 3. `Broker.SendAsync(ctx, msg)` deep-clones message slices/maps/attachments and submits work to a bounded internal workerpool (mapping closed-pool races to `ErrBrokerClosed`); `Broker.Close()` drains queued notifications cleanly.
 4. `NewWebPushSender(cfg)` validates every browser push endpoint via `ValidateWebPushEndpoint` (`go-libs/urlguard` + `DefaultWebPushAllowedHosts`), encrypts bounded `PushPayload` JSON (`<= 4096` bytes via `MarshalBounded`) using pure-stdlib RFC 8291 `aes128gcm` (`EncryptWebPushPayload`), signs RFC 8292 ES256 VAPID headers (`SignVAPIDHeader`), dials through `urlguard.SafeDialContext` with redirects disabled, and translates HTTP `404`/`410` responses into `ErrDeviceUnregistered`. `NewFCMSender(cfg)` dispatches to FCM HTTP v1 using pure-stdlib RS256 OAuth2 bearer tokens (`NewServiceAccountTokenProvider`) with Android channel, APNs, and webpush options, mapping `UNREGISTERED` responses to `ErrDeviceUnregistered`.
 5. `NewPushDispatcher(store, webPush, fcm, opts...)` lists active tenant/user devices, defers non-urgent pushes when `QuietHours.IsQuiet` is true (bypassing for `PriorityHigh`/`PriorityCritical` or `"security"` category), fans out across `web_vapid` and FCM transports, and automatically calls `store.RevokeDevice` whenever a delivery fails with `ErrDeviceUnregistered`.
-6. `NewResendSender(cfg)` posts pure-stdlib JSON requests to `POST /emails` with Bearer auth, optional HTML (`HTMLBody` or `Metadata["html"]`), `reply_to`, `Idempotency-Key` header, attachments, and API-key-redacted bounded error snippets; Brevo normalizes CRLF and escapes plain-text fallback bodies with `html.EscapeString` before inserting `<br/>`, WhatsApp supports optional strict JSON Meta template payloads via `Metadata["template_name"]`/`["template_lang"]`/`["template_params_json"]` and E.164 phone normalization, and all HTTP senders enforce strict HTTP/HTTPS URL validation, non-redirecting default HTTP clients (`http.ErrUseLastResponse`), strict `2xx`-only checks, secret-redacted bounded error snippets, and 1 MiB response-body caps (`io.LimitReader`).
-7. `NewQuietHours(start, end, defaultTZ)` evaluates recipient-local quiet windows (`IsQuiet`, `NextAllowedTime`) across daytime, overnight wrap-around, and DST spring-forward/fall-back transitions, deferring non-urgent alerts to the exact UTC instant when quiet hours end (falling back cleanly to `DefaultTimezone`, then `time.UTC`).
-8. Outbound webhooks sign `timestamp.payload` with HMAC-SHA256; receivers verify via `WebhookVerifier.Verify` (constant-time signature + configurable replay window).
+6. `NewResendSender(cfg)` posts pure-stdlib JSON requests to `POST /emails` with Bearer auth, optional HTML (`HTMLBody` or `Metadata["html"]`), `reply_to`, `Idempotency-Key` header, `DefaultTags` + `Metadata["tags"]`/`Metadata["tag:<name>"]` tags, attachments, `SendWithResult` / `OnSent` provider message `id` capture, and structured PII-free `*ProviderError` responses (never echoing raw upstream bodies into error strings).
+7. `NewQuietHours(start, end, defaultTZ)` evaluates recipient-local quiet windows (`IsQuiet`/`IsQuietIn`, `NextAllowedTime`/`NextAllowedTimeIn`) across daytime, overnight wrap-around, and DST spring-forward/fall-back transitions, deferring non-urgent alerts to the exact UTC instant when quiet hours end (falling back cleanly to `DefaultTimezone`, then `time.UTC`).
+8. Outbound webhooks sign `timestamp.payload` with HMAC-SHA256; receivers verify custom webhooks via `WebhookVerifier.Verify` and Standard Webhooks / Svix webhooks (`whsec_<base64>` secrets, `webhook-*` or `svix-*` headers, space-delimited `v1,<base64>` key-rotation signatures) via `StandardWebhookVerifier` / `VerifyStandardWebhook` with constant-time HMAC-SHA256 and configurable replay windows.
 9. `EvaluateCascadeWithPush(now, window, hasActivePush, urgent, policy)` and `EvaluateCascade(now, window, urgent, policy)` prioritize zero-cost `ChannelPush` and 24-hour free WhatsApp session / in-app / email delivery and only fall back to paid `ChannelWhatsAppTemplate` or `ChannelDLTSMS` when policy allows urgent paid delivery.
 
 ---
 
 ## 6. Hash-Chained Compliance Audit Trail & Tamper Verification (`audit`)
 
-1. Domain service constructs `audit.NewEvent(ctx, action, entityType, entityID, before, after)`.
+1. Domain service constructs `audit.NewEvent(ctx, action, entityType, entityID, before, after)` (with optional `TenantID`).
 2. `ComputeDiff(before, after)` generates a structured field-level change map.
-3. `ComputeHash(prevHash, event)` links the entry into a tamper-evident SHA-256 chain.
-4. `PGRecorder.Record(ctx, event)` (or `RecordAsync`) inserts into the monthly range-partitioned `audit_logs` table protected by PostgreSQL's append-only trigger (`001_audit_logs.sql`), storing `prev_hash` and `hash` inside `metadata` JSONB.
-5. Compliance verifiers call `VerifyChain(events, initialPrevHash)` over chronological or paginated slices: `ResolveEventHashes` extracts `(prevHash, hash)` from direct struct fields or `Metadata["prev_hash"]`/`Metadata["hash"]`, and each link and recomputed SHA-256 digest is checked via `subtle.ConstantTimeCompare`, returning a `ChainVerification` reporting exact `FailedIndex`, `FailedEventID`, `ExpectedHash`, `ActualHash`, and sentinel errors (`ErrEmptyHash`, `ErrPrevHashMismatch`, `ErrHashMismatch`).
+3. `audit.NewRecorder(store, opts...)` (backed by `audit/pgstore.NewStore`, `audit.NewMemoryStore`, or custom MongoDB/SQLite `audit.Store` adapters) acquires a context-cancelable chain lock, loads the cold tail hash via `store.LastHash(ctx, tenantID)`, computes length-prefixed canonical `ComputeHashV2` (or legacy `ComputeHash` via `WithHashVersion(HashVersionV1)`), persists via `store.Append(ctx, event)`, and **only advances in-memory tail state after persistence commits cleanly**.
+4. Compliance verifiers call `VerifyChainV2(events, initialPrevHash)` (or legacy `VerifyChain` for v1 chains) over chronological or paginated slices: `ResolveEventHashes` extracts `(prevHash, hash)` from direct struct fields or `Metadata["prev_hash"]`/`Metadata["hash"]`, and each link and recomputed SHA-256 digest is checked via `subtle.ConstantTimeCompare`, returning a `ChainVerification` reporting exact `FailedIndex`, `FailedEventID`, `ExpectedHash`, `ActualHash`, and sentinel errors (`ErrEmptyHash`, `ErrPrevHashMismatch`, `ErrHashMismatch`).
 
 ---
 

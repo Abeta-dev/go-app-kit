@@ -7,9 +7,9 @@ Guaranteed at-least-once domain event delivery eliminating the dual-write proble
 ## Reference Store vs. Custom Schemas
 
 > [!IMPORTANT]
-> `NewPGStore(db DBOperator, opts ...StoreOption) Store` is the production-ready reference implementation for PostgreSQL DDL (`ddl/001_outbox_events.sql` and `ddl/002_outbox_concurrency_index.sql`), implementing SKIP LOCKED worker leasing, lease-token fencing, and retry backoff.
+> `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore(db, opts...)` is the recommended PostgreSQL adapter for `ddl/001_outbox_events.sql`, `ddl/002_outbox_concurrency_index.sql`, and optional `ddl/003_outbox_dedupe_key.sql` (`outbox.NewPGStore` is deprecated since `v0.14.0`, remove in `>= v0.16.0`).
 >
-> This package defines the Store interface; production use requires implementing Store against your schema; see outbox_integration_test.go as the reference for correct SKIP LOCKED + fencing semantics.
+> Core `outbox` also exposes driver-agnostic ports (`RelayStore`, `Enqueuer`, optional `Rescheduler`), an in-memory `NewMemoryStore()`, `DeferUntil`/`AsDeferUntil` retry-preserving deferral, and `Event.DedupeKey` pending coalescing so MongoDB, SQLite, or custom backends plug in cleanly.
 
 ---
 
@@ -167,6 +167,7 @@ import (
 
     "github.com/jackc/pgx/v5/pgxpool"
     "github.com/abeta-dev/go-app-kit/outbox"
+    outboxpg "github.com/abeta-dev/go-app-kit/outbox/pgstore"
 )
 
 func main() {
@@ -174,8 +175,11 @@ func main() {
     pool, _ := pgxpool.New(ctx, "postgres://user:pass@localhost:5432/app_db")
     defer pool.Close()
 
-    // Create Postgres outbox storage with lease duration
-    outboxStore := outbox.NewPGStore(pool, outbox.WithLeaseDuration(30*time.Second))
+    // Create PostgreSQL outbox store adapter with lease duration
+    outboxStore, err := outboxpg.NewStore(pool, outboxpg.WithLeaseDuration(30*time.Second))
+    if err != nil {
+        panic(err)
+    }
 
     // 1. Transactionally write domain entity and outbox event
     tx, err := pool.Begin(ctx)

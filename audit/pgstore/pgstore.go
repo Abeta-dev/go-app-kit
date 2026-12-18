@@ -1,0 +1,227 @@
+package pgstore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"time"
+
+	"github.com/abeta-dev/go-app-kit/audit"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// DBOperator abstracts PostgreSQL execution and single-row tail-hash lookup
+// across *pgxpool.Pool, *pgx.Conn, and pgx.Tx.
+type DBOperator interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// Option configures a PostgreSQL audit Store.
+type Option func(*Store)
+
+// WithTableName specifies a custom table name for audit logs (default: "audit_logs").
+// The identifier is strictly validated via audit.ValidateTableName before SQL interpolation.
+func WithTableName(name string) Option {
+	return func(s *Store) {
+		if err := audit.ValidateTableName(name); err != nil {
+			s.initErr = err
+			return
+		}
+		s.tableName = name
+	}
+}
+
+// Store implements audit.Store backed by a range-partitioned PostgreSQL audit_logs table.
+type Store struct {
+	db              DBOperator
+	tableName       string
+	insertQuery     string
+	tailQuery       string
+	tenantTailQuery string
+	initErr         error
+}
+
+var _ audit.Store = (*Store)(nil)
+
+// NewStore creates a PostgreSQL audit.Store adapter backed by db.
+func NewStore(db DBOperator, opts ...Option) (*Store, error) {
+	if db == nil {
+		return nil, audit.ErrMissingDB
+	}
+
+	s := &Store{
+		db:        db,
+		tableName: "audit_logs",
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
+	if s.initErr != nil {
+		return nil, s.initErr
+	}
+
+	s.insertQuery = fmt.Sprintf(`
+		INSERT INTO %s (
+			id, actor_id, actor_email, actor_role, ip_address, user_agent,
+			action, entity_type, entity_id, before_state, after_state, diff,
+			comment, metadata, created_at
+		) VALUES (
+			$1, $2, $3, $4, $5, $6,
+			$7, $8, $9, $10, $11, $12,
+			$13, $14, $15
+		)
+	`, s.tableName)
+	s.tailQuery = fmt.Sprintf(
+		`SELECT COALESCE(metadata->>'hash', '') FROM %s WHERE COALESCE(metadata->>'tenant_id', '') = '' ORDER BY created_at DESC, id DESC LIMIT 1`,
+		s.tableName,
+	)
+	s.tenantTailQuery = fmt.Sprintf(
+		`SELECT COALESCE(metadata->>'hash', '') FROM %s WHERE metadata->>'tenant_id' = $1 ORDER BY created_at DESC, id DESC LIMIT 1`,
+		s.tableName,
+	)
+
+	return s, nil
+}
+
+// Append persists a single hash-chained audit event into PostgreSQL.
+func (s *Store) Append(ctx context.Context, event audit.Event) error {
+	if event.ID == uuid.Nil {
+		event.ID = uuid.New()
+	}
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = time.Now().UTC()
+	}
+	event.CreatedAt = event.CreatedAt.UTC().Truncate(time.Microsecond)
+
+	var beforeJSON, afterJSON, diffJSON []byte
+	var err error
+	if event.BeforeState != nil {
+		if beforeJSON, err = json.Marshal(event.BeforeState); err != nil {
+			return fmt.Errorf("audit/pgstore: failed to marshal before_state: %w", err)
+		}
+	}
+	if event.AfterState != nil {
+		if afterJSON, err = json.Marshal(event.AfterState); err != nil {
+			return fmt.Errorf("audit/pgstore: failed to marshal after_state: %w", err)
+		}
+	}
+	if event.Diff != nil {
+		if diffJSON, err = json.Marshal(event.Diff); err != nil {
+			return fmt.Errorf("audit/pgstore: failed to marshal diff: %w", err)
+		}
+	}
+
+	meta := make(map[string]string, len(event.Metadata)+3)
+	maps.Copy(meta, event.Metadata)
+	if event.PrevHash != "" {
+		meta["prev_hash"] = event.PrevHash
+	} else if _, ok := meta["prev_hash"]; !ok {
+		meta["prev_hash"] = ""
+	}
+	if event.Hash != "" {
+		meta["hash"] = event.Hash
+	}
+	if event.TenantID != "" {
+		meta["tenant_id"] = event.TenantID
+	} else {
+		delete(meta, "tenant_id")
+	}
+	metaJSON, _ := json.Marshal(meta)
+
+	_, err = s.db.Exec(ctx, s.insertQuery,
+		event.ID,
+		event.Actor.ID,
+		event.Actor.Email,
+		event.Actor.Role,
+		event.Actor.IPAddress,
+		event.Actor.UserAgent,
+		event.Action,
+		event.EntityType,
+		event.EntityID,
+		beforeJSON,
+		afterJSON,
+		diffJSON,
+		event.Comment,
+		metaJSON,
+		event.CreatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("audit/pgstore: failed to insert audit log: %w", err)
+	}
+	return nil
+}
+
+// LastHash loads the most recent persisted audit hash for tenantID (or the global chain when tenantID is empty).
+// Returns ("", nil) when no prior rows exist.
+func (s *Store) LastHash(ctx context.Context, tenantID string) (string, error) {
+	var row pgx.Row
+	if tenantID != "" {
+		row = s.db.QueryRow(ctx, s.tenantTailQuery, tenantID)
+	} else {
+		row = s.db.QueryRow(ctx, s.tailQuery)
+	}
+
+	var tail string
+	if err := row.Scan(&tail); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		return "", fmt.Errorf("audit/pgstore: failed to query tail hash: %w", err)
+	}
+	return tail, nil
+}
+
+// Config configures a PostgreSQL-backed audit.Recorder created via NewRecorder.
+type Config struct {
+	DB                  DBOperator
+	TableName           string
+	Workers             int
+	QueueSize           int
+	Logger              *slog.Logger
+	QueueFullPolicy     audit.QueueFullPolicy
+	SyncFallbackTimeout time.Duration
+	HashVersion         audit.HashVersion
+}
+
+// NewRecorder constructs a PostgreSQL Store and wraps it in a driver-agnostic audit.Recorder.
+func NewRecorder(cfg Config, opts ...audit.RecorderOption) (audit.Recorder, error) {
+	var storeOpts []Option
+	if cfg.TableName != "" {
+		storeOpts = append(storeOpts, WithTableName(cfg.TableName))
+	}
+	store, err := NewStore(cfg.DB, storeOpts...)
+	if err != nil {
+		return nil, err
+	}
+
+	recOpts := make([]audit.RecorderOption, 0, 6+len(opts))
+	if cfg.Workers > 0 {
+		recOpts = append(recOpts, audit.WithWorkers(cfg.Workers))
+	}
+	if cfg.QueueSize > 0 {
+		recOpts = append(recOpts, audit.WithQueueSize(cfg.QueueSize))
+	}
+	if cfg.Logger != nil {
+		recOpts = append(recOpts, audit.WithLogger(cfg.Logger))
+	}
+	if cfg.QueueFullPolicy != "" {
+		recOpts = append(recOpts, audit.WithQueueFullPolicy(cfg.QueueFullPolicy))
+	}
+	if cfg.SyncFallbackTimeout > 0 {
+		recOpts = append(recOpts, audit.WithRecorderSyncFallbackTimeout(cfg.SyncFallbackTimeout))
+	}
+	if cfg.HashVersion != 0 {
+		recOpts = append(recOpts, audit.WithHashVersion(cfg.HashVersion))
+	}
+	recOpts = append(recOpts, opts...)
+
+	return audit.NewRecorder(store, recOpts...)
+}

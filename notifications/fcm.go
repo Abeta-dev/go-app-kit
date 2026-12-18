@@ -18,7 +18,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -88,31 +87,7 @@ func (s *FCMSender) Channel() Channel {
 
 // Send dispatches msg via notifications.Broker where each entry in msg.Recipients is an FCM token.
 func (s *FCMSender) Send(ctx context.Context, msg Message) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if len(msg.Recipients) == 0 {
-		return ErrEmptyRecipients
-	}
-	payload := PushPayload{
-		Version:        1,
-		NotificationID: msg.ID,
-		Category:       msg.Metadata["category"],
-		Title:          msg.Title,
-		Body:           msg.Body,
-		ClickPath:      msg.Metadata["click_path"],
-		Tag:            msg.Metadata["tag"],
-		IconURL:        msg.Metadata["icon_url"],
-		ImageURL:       msg.Metadata["image_url"],
-		Priority:       msg.Priority,
-		ReceiptToken:   msg.Metadata["receipt_token"],
-	}
-	for _, token := range msg.Recipients {
-		if err := s.SendToToken(ctx, token, payload); err != nil {
-			return err
-		}
-	}
-	return nil
+	return dispatchPushMessage(ctx, msg, s.SendToToken)
 }
 
 // SendToToken sends payload to a single FCM registration token via FCM HTTP v1.
@@ -281,7 +256,7 @@ func NewServiceAccountTokenProvider(cfg ServiceAccountTokenConfig) (FCMTokenProv
 	}
 
 	var (
-		mu          sync.Mutex
+		sem         = make(chan struct{}, 1)
 		cachedToken string
 		expiresAt   time.Time
 	)
@@ -290,8 +265,12 @@ func NewServiceAccountTokenProvider(cfg ServiceAccountTokenConfig) (FCMTokenProv
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		mu.Lock()
-		defer mu.Unlock()
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
 
 		now := cfg.Now().UTC()
 		if cachedToken != "" && now.Add(fcmTokenRefreshBuffer).Before(expiresAt) {

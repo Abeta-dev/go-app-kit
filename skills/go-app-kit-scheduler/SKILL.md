@@ -11,6 +11,9 @@ Use this skill when scheduling singleton periodic background jobs across horizon
 
 - **Local OS `flock` + PID-File Lease Store (`NewFileLeaseStore`)**: Combines non-blocking POSIX advisory `flock(2)` locks with `0600` JSON PID/TTL lease files for single-machine cross-process mutual exclusion (desktop GUI + LaunchAgent/systemd daemon) with automatic crash/stale-PID recovery. Always `defer store.Close()` to release open lock file descriptors.
 - **Distributed Lease Fencing (`LeaseStore`)**: Calls `TryAcquire(ctx, jobName, nodeID, now, leaseTTL)` before every job tick. If another replica holds an active lease, `RunOnce` returns `(false, nil)` without duplicate execution.
+- **Anti-Herd Jitter (`WithJitter`, `WithRandInt64N`)**: Adds bounded random jitter `[0, maxJitter)` before each scheduled tick so multi-replica fleets do not contend simultaneously on the lease backend.
+- **Background Lease Renewal (`LeaseRenewer`, `WithLeaseRenewInterval`)**: When `LeaseStore` implements the optional `LeaseRenewer` capability (`Renew(ctx, jobName, nodeID, ttl) (bool, error)`, implemented by `MemoryLeaseStore` with optional `WithMemoryLeaseClock`), `RunOnce` periodically renews the lease during long-running jobs (default `LeaseTTL/3`), cancels the job context if renewal returns `false` or fails past the active lease deadline, and drains the renewal goroutine cleanly before returning.
+- **Opt-In Release-on-Complete (`WithReleaseOnComplete`)**: Optionally releases the lease immediately after a job finishes so short-running jobs do not wait for TTL expiry when desired.
 - **Panic Recovery Barrier**: Wraps every `JobFunc` invocation in a `recover()` guard that converts panics into structured errors and forwards them to `WithErrorHandler`.
 - **Graceful In-Flight Draining (`Start(ctx)`)**: Stops all periodic tickers on context cancellation and waits via `sync.WaitGroup` for all in-flight jobs to complete before returning.
 
@@ -39,6 +42,8 @@ func RunMaintenanceScheduler(ctx context.Context, lockDir, nodeID string) error 
 	sched, err := scheduler.NewScheduler(
 		store,
 		nodeID,
+		scheduler.WithJitter(5*time.Second),
+		scheduler.WithReleaseOnComplete(false),
 		scheduler.WithErrorHandler(func(jobName string, err error) {
 			log.Printf("scheduled job %s failed: %v", jobName, err)
 		}),
