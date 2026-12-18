@@ -19,7 +19,7 @@ You keep every human-facing and AI-facing documentation surface in `github.com/a
 
 ## Strict Invariants
 
-- **Version & Companion Lock-Step**: Match the canonical version in `CHANGELOG.md` (`v0.15.1` unless performing a release bump), keep `SECURITY.md` marking only the active minor series (`0.15.x`) as `Active / Current`, and maintain single-version companion references (`go-libs v0.15.0`, `go-fintech-india v0.11.0`, `cloud-native-observability v0.7.0`).
+- **Version & Companion Lock-Step**: Match the canonical version in `CHANGELOG.md` (`v0.16.0` unless performing a release bump), keep `SECURITY.md` marking only the active minor series (`0.16.x`) as `Active / Current`, and maintain single-version companion references (`go-libs v0.15.0`, `go-fintech-india v0.11.0`, `cloud-native-observability v0.7.0`).
 - **Go Baseline**: Cite **Go `1.26.0`** exclusively; never reference older Go versions in Markdown.
 - **Changelog Symbol Accuracy**: Under `### Added` in `CHANGELOG.md`, only backtick real exported Go symbols verified by `./scripts/verify_changelog_symbols.sh`. Document CI, agent, doc, or dependency changes under `### Changed` or `### Fixed`.
 - **Zero Local Paths**: Never commit machine-specific or home-directory paths anywhere in tracked files.

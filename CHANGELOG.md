@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-18
+
+### Added
+- mongo: Added the optional `mongo` adapter submodule (`github.com/abeta-dev/go-app-kit/mongo`, own `go.mod`, `go.mongodb.org/mongo-driver/v2`) so the root module stays driver-free. Ships `LeaseStore` (`NewLeaseStore`, `EnsureLeaseIndexes`, `WithLeaseClock`; `scheduler.LeaseStore` + `scheduler.LeaseRenewer` for multi-replica workers), `OutboxStore` (`NewOutboxStore`, `EnsureOutboxIndexes`, `WithOutboxLeaseDuration`, `WithOutboxClock`; `outbox.RelayStore` + `outbox.Enqueuer` + `outbox.Rescheduler` with UUID lease-token fencing, `DedupeKey` coalescing and `Reschedule`), `AuditStore` (`NewAuditStore`, `EnsureAuditIndexes`, `ListByTenant`; append-only `audit.Store` with per-tenant tail hash), `FeatureFlagStore` (`NewFeatureFlagStore`, `EnsureFeatureFlagIndexes`) and `IdempotencyStore` (`NewIdempotencyStore`, `EnsureIdempotencyIndexes`, `WithIdempotencyLockTTL`, `WithIdempotencyResponseTTL`), with `ErrNilCollection` for nil collections.
+
+### Changed
+- governance: Added `scripts/check_submodules.sh` (root dependency isolation, `go mod verify`, gofmt, `go vet`, `-race`, and exact `100.0%` coverage with live-backend integration tests), a `submodules` CI job running against `mongo:7`, the `@go-app-kit-mongo-agent` Module Code-Owner Agent (`mongo/` in `.github/CODEOWNERS` and `.github/module-agents.json`, `skills/go-app-kit-mongo/SKILL.md`), and submodule delegation in `scripts/module_agent_review.sh`.
+
+### Documentation
+- docs: Added `mongo/README.md`, the optional-submodule sections in `README.md`, `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/VERSIONING.md` (nested-module tag convention), `docs/FLOWS.md`, `docs/CODEGRAPH.md`, `docs/index.html`, `llms.txt`, and `docs/llms.txt`, and synchronized `SECURITY.md` (`0.16.x` Active / Current, `v0.16.0`) and all version references to `v0.16.0`.
+
 ## [0.15.1] - 2026-12-18
 
 ### Changed

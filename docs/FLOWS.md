@@ -1,8 +1,8 @@
-# End-to-End Execution Flows — `go-app-kit` (`v0.15.1`)
+# End-to-End Execution Flows — `go-app-kit` (`v0.16.0`)
 
 > **Step 3 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> **`docs/FLOWS.md`** -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document traces the runtime flows across all 12 packages (and `audit/pgstore` / `outbox/pgstore` adapters) in `github.com/abeta-dev/go-app-kit` (`v0.15.1`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
+This document traces the runtime flows across all 12 packages (and `audit/pgstore` / `outbox/pgstore` adapters) in `github.com/abeta-dev/go-app-kit` (`v0.16.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
 
 ---
 
@@ -157,3 +157,10 @@ flowchart LR
 1. **Target & Redirect Validation**: `HTTPFetcher.Fetch` validates the initial URL via `urlguard.Validate` (default `http`/`https`, overridable to HTTPS-only via `urlguard.WithAllowedSchemes("https")`) + scheme enforcement + single-label hostname rejection (blocking internal service names like `redis:6379` when private IPs are not explicitly enabled). Every redirect hop is bounded by `WithMaxRedirects`, re-validated via `urlguard.SafeCheckRedirect` + `validateParsedURL` (no duplicate `urlguard.Validate`), and stripped of `Authorization`, `Cookie`, and `Proxy-Authorization` headers.
 2. **DNS-Rebinding-Safe Dial & State-Aware Head Read**: Both the default `http.Transport` and any `nil` or `*http.Transport` supplied via `WithHTTPClient` disable ambient proxies (`Proxy: nil`) and dial exclusively through `urlguard.SafeDialContext`. After confirming a `2xx` status and an allowed HTML/XHTML `Content-Type`, `readHeadBounded` streams at most `WithMaxBodyBytes` (`256 KiB` default) using a state-aware scanner that halts at real `</head>` / `<body>` tags while ignoring `</head>` inside comments, `<script>`, `<style>`, and `<title>` blocks.
 3. **Pure-Stdlib Extraction, Text Sanitization & Extracted URL Re-Validation**: `extractHTMLMetadata` scans `<meta>`, `<title>`, and `<link>` tags in a single `O(n)` pass (supporting HTML5 whitespace in closing tags, capping extracted URL candidate lists at 16 entries, and stripping control chars and Unicode BiDi override/isolate runes), resolves OpenGraph -> Twitter Card -> HTML fallbacks with HTML entity unescaping and rune-safe truncation, and re-validates resolved `CanonicalURL`, `ImageURL`, and `FaviconURL` fields through `urlguard` (stripping `javascript:`, `data:`, `file:`, and internal SSRF targets cleanly).
+
+## 13. MongoDB-Backed Multi-Replica Workers (`mongo` submodule)
+
+1. **Lease Acquisition**: `LeaseStore.TryAcquire` issues one `updateOne` upsert on `_id = job` filtered by `expires_at <= now OR node_id = holder`; a live foreign lease makes the upsert collide on `_id` and is reported as `(false, nil)` so exactly one replica runs each job tick. `Renew` extends only an unexpired lease owned by the caller (`false` cancels the job context in `scheduler`).
+2. **Outbox Relay Leasing**: `OutboxStore.FetchPendingBatch` claims events one at a time with `findOneAndUpdate` (oldest first, `PENDING` or lease-expired `PROCESSING`), stamping a fresh `lease_token`; `MarkPublished`/`MarkFailed`/`Reschedule` match on that token and return `outbox.ErrLeaseExpired` when another worker has reclaimed the event. `Enqueue` with a `DedupeKey` upserts against the `PENDING` partial unique index and retries once on a concurrent-insert duplicate-key.
+3. **Audit Chain**: `AuditStore.Append` persists the JSON envelope plus `created_at_us`; `LastHash` returns the per-tenant tail (`created_at_us`, `_id` descending) for cold-start chaining and `ListByTenant` feeds `audit.VerifyChainV2`.
+4. **Idempotency**: `IdempotencyStore.Lock` inserts `IN_PROGRESS` (unique `_id`); on conflict an expired lock or expired response is taken over atomically, otherwise the stored record is replayed.

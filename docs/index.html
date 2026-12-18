@@ -1168,7 +1168,7 @@
       <a href="#" class="brand">
         <div class="brand-logo" aria-hidden="true">G</div>
         <span>go-app-kit</span>
-        <span class="brand-badge">v0.15.1</span>
+        <span class="brand-badge">v0.16.0</span>
       </a>
       <ul class="nav-links">
         <li><a href="#features">Features</a></li>
@@ -1204,13 +1204,13 @@
       <!-- Terminal Install Block -->
       <div class="install-box">
         <span class="install-prompt">$</span>
-        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.15.1</code>
-        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.15.1', this)">Copy</button>
+        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.16.0</code>
+        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.16.0', this)">Copy</button>
       </div>
 
       <!-- Badges Row -->
       <div class="badges-row">
-        <img src="https://img.shields.io/badge/release-v0.15.1-38bdf8.svg?logo=go" alt="Release v0.15.1">
+        <img src="https://img.shields.io/badge/release-v0.16.0-38bdf8.svg?logo=go" alt="Release v0.16.0">
         <img src="https://img.shields.io/badge/CI-passing-10b981.svg?logo=github-actions" alt="CI: Passing">
         <img src="https://img.shields.io/badge/Go-1.26.0-00ADD8.svg?logo=go" alt="Go 1.26.0">
         <img src="https://img.shields.io/badge/govulncheck-0%20vulns-10b981.svg" alt="0 Vulns">
@@ -1438,7 +1438,7 @@
       <input type="text" id="featSearch" class="search-input" aria-label="Search capabilities, algorithms, and exported types" placeholder="🔍 Search capabilities, algorithms, exported types (e.g. GSTIN, SKIP LOCKED, Money, BOM, PresignGet, LeaseStore, DryRun, ClamAV, OpenGraph)...">
       <div class="category-pills">
         <button class="pill-btn active" onclick="filterFeat('all', this)">All (12 Modules + Companion)</button>
-        <button class="pill-btn" onclick="filterFeat('persistence', this)">Persistence &amp; Security (outbox, audit, storage, avscan)</button>
+        <button class="pill-btn" onclick="filterFeat('persistence', this)">Persistence &amp; Security (outbox, audit, storage, avscan, mongo)</button>
         <button class="pill-btn" onclick="filterFeat('messaging', this)">Messaging, Documents &amp; Previews (notifications, pdf, linkpreview)</button>
         <button class="pill-btn" onclick="filterFeat('export', this)">Streaming, Migration &amp; Scheduling (export, dataport, scheduler)</button>
         <button class="pill-btn" onclick="filterFeat('fintech', this)">Statutory Companion (go-fintech-india)</button>
@@ -1811,6 +1811,36 @@
         </div>
         <div class="feat-action">
           <span style="font-size: 0.8rem; color: var(--text-muted);">SSRF-Hardened Link Previews</span>
+          <button class="feat-btn" onclick="selectCodeTab(0)">View Code ➔</button>
+        </div>
+      </div>
+
+      <!-- Optional submodule: mongo -->
+      <div class="feat-card" data-cat="persistence" data-keywords="mongo mongodb mongo-driver lease scheduler outbox audit idempotency featureflag multi-replica submodule">
+        <div>
+          <div class="feat-header">
+            <div class="feat-title-group">
+              <div class="feat-icon">🍃</div>
+              <div>
+                <div class="feat-name">mongo</div>
+              </div>
+            </div>
+            <span class="feat-badge">100.0% Coverage</span>
+          </div>
+          <div class="feat-import">
+            <span>import "github.com/abeta-dev/go-app-kit/mongo"</span>
+          </div>
+          <p class="feat-desc">
+            Optional MongoDB adapter submodule (own <code>go.mod</code>, <code>mongo-driver/v2</code>) so the root module stays driver-free.
+          </p>
+          <ul class="feat-highlights">
+            <li><strong>Multi-Replica Leases:</strong> <code>LeaseStore</code> implements <code>scheduler.LeaseStore</code> and <code>LeaseRenewer</code> with a single atomic conditional upsert per job.</li>
+            <li><strong>Fenced Outbox:</strong> <code>OutboxStore</code> leases events atomically with UUID lease tokens, <code>DedupeKey</code> coalescing, and <code>Reschedule</code>.</li>
+            <li><strong>Audit, Idempotency &amp; Flags:</strong> Append-only <code>AuditStore</code> with chain tail lookup, plus <code>IdempotencyStore</code> and <code>FeatureFlagStore</code>.</li>
+          </ul>
+        </div>
+        <div class="feat-action">
+          <span style="font-size: 0.8rem; color: var(--text-muted);">Optional Submodule</span>
           <button class="feat-btn" onclick="selectCodeTab(0)">View Code ➔</button>
         </div>
       </div>
@@ -2482,7 +2512,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <div class="brand">
             <div class="brand-logo">G</div>
             <span>go-app-kit</span>
-            <span class="brand-badge">v0.15.1</span>
+            <span class="brand-badge">v0.16.0</span>
           </div>
           <p>
             Production-grade enterprise application and business domain accelerator kit for Go. Hardened statutory validations, transactional outbox, multi-channel alerts, zero-disk document compilation, presigned object storage, and lease-fenced job scheduling.
@@ -2513,7 +2543,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <ul>
             <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (64 Packages · v0.15.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (26 Domain Files · v0.11.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (12 Core + 2 PG Adapters · v0.15.1)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (12 Core + 2 PG Adapters · v0.16.0)</a></li>
             <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.7.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>

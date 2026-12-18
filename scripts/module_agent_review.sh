@@ -234,6 +234,33 @@ for agent in activated_agents:
                 }
             )
 
+    # Optional adapter submodules (own go.mod) are invisible to root `go test ./...`;
+    # delegate to the submodule gate (isolation, fmt, vet, race, coverage).
+    touched_modules = [
+        m
+        for m in agent.get("modules", [])
+        if os.path.isfile(os.path.join(m, "go.mod"))
+        and any(f.startswith(m + "/") for f in owned_files)
+    ]
+    if touched_modules:
+        rc_mod, out_mod = run_cached_script(
+            "check_submodules", ["./scripts/check_submodules.sh"]
+        )
+        mod_label = ", ".join(f"`{m}`" for m in touched_modules)
+        if rc_mod == 0:
+            test_summary = f"✅ PASS (submodule gate: {mod_label})"
+        else:
+            test_passed = False
+            overall_passed = False
+            test_summary = f"❌ FAIL (submodule gate: {mod_label})"
+            failure_diagnostics.append(
+                {
+                    "agent": agent["handle"],
+                    "category": "Optional Adapter Submodule Gate (`scripts/check_submodules.sh`)",
+                    "details": out_mod,
+                }
+            )
+
     if aid == governance_id and any(f.startswith("scripts/") for f in owned_files):
         if os.path.isfile("scripts/test_bash_compat.sh"):
             rc_bash, out_bash = run_cached_script(
