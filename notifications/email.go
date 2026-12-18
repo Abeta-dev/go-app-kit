@@ -103,15 +103,16 @@ func (s *emailSender) Send(ctx context.Context, msg Message) error {
 	}
 
 	addr := fmt.Sprintf("%s:%d", s.cfg.Host, s.cfg.Port)
-	return s.cfg.SendMailFunc(addr, auth, s.cfg.From, cleanRecipients, body)
+	return s.cfg.SendMailFunc(addr, auth, sanitizeCRLF(s.cfg.From), cleanRecipients, body)
 }
 
 func (s *emailSender) buildMIMEMessage(msg Message) []byte {
 	var buf bytes.Buffer
 
-	fromHeader := s.cfg.From
+	cleanFrom := sanitizeCRLF(s.cfg.From)
+	fromHeader := cleanFrom
 	if s.cfg.FromName != "" {
-		fromHeader = fmt.Sprintf("%s <%s>", mime.QEncoding.Encode("UTF-8", sanitizeCRLF(s.cfg.FromName)), sanitizeCRLF(s.cfg.From))
+		fromHeader = fmt.Sprintf("%s <%s>", mime.QEncoding.Encode("UTF-8", sanitizeCRLF(s.cfg.FromName)), cleanFrom)
 	}
 
 	cleanRecipients := make([]string, 0, len(msg.Recipients))

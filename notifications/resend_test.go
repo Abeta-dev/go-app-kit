@@ -143,7 +143,7 @@ func TestResendSender_Send_SuccessAndHeaders(t *testing.T) {
 	assert.Equal(t, "application/json", receivedHeaders.Get("Accept"))
 	assert.Equal(t, "stmt-2026-12-001", receivedHeaders.Get("Idempotency-Key"))
 
-	assert.Equal(t, "Enterprise Billing <billing@example.com>", receivedBody.From)
+	assert.Equal(t, `"Enterprise Billing" <billing@example.com>`, receivedBody.From)
 	assert.Equal(t, []string{"finance@example.com", "ops@example.com"}, receivedBody.To)
 	assert.Equal(t, "Monthly Statement Ready", receivedBody.Subject)
 	assert.Equal(t, "Your statement is ready for review.", receivedBody.Text)
@@ -191,6 +191,23 @@ func TestResendSender_Send_HTMLBodyAndNoFromName(t *testing.T) {
 	assert.Equal(t, "alerts@example.com", receivedBody.From)
 	assert.Equal(t, "<strong>HTML body takes precedence</strong>", receivedBody.HTML)
 	assert.Empty(t, receivedBody.ReplyTo)
+
+	// RFC 5322 quoting for display names containing commas (e.g., "Acme, Inc.")
+	commaSender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_token_comma",
+		FromEmail:  "billing@acme.example.com",
+		FromName:   "Acme, Inc.",
+		BaseURL:    ts.URL,
+		HTTPClient: ts.Client(),
+	})
+	require.NoError(t, err)
+	err = commaSender.Send(context.Background(), Message{
+		Title:      "Invoice",
+		Body:       "Attached",
+		Recipients: []string{"customer@example.com"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, `"Acme, Inc." <billing@acme.example.com>`, receivedBody.From)
 }
 
 func TestResendSender_Send_ErrorPathsAndKeyRedaction(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"strings"
 	"sync"
@@ -317,60 +318,100 @@ func (s *Scheduler) Register(cfg JobConfig) error {
 	return nil
 }
 
-func (s *Scheduler) startLeaseRenewal(ctx context.Context, cfg JobConfig) (jobCtx context.Context, stop func()) {
-	renewer, ok := s.store.(LeaseRenewer)
-	if !ok {
-		return ctx, func() {}
+func (s *Scheduler) renewIntervalFor(leaseTTL time.Duration) time.Duration {
+	if s.leaseRenewInterval > 0 {
+		return s.leaseRenewInterval
 	}
-
-	interval := s.leaseRenewInterval
+	interval := leaseTTL / 3
 	if interval <= 0 {
-		interval = cfg.LeaseTTL / 3
-		if interval <= 0 {
-			interval = cfg.LeaseTTL
-		}
+		return leaseTTL
 	}
+	return interval
+}
 
-	var cancelJob context.CancelFunc
-	jobCtx, cancelJob = context.WithCancel(ctx)
-	renewCtx, cancelRenew := context.WithCancel(ctx)
-	done := make(chan struct{})
-	leaseDeadline := s.now().UTC().Add(cfg.LeaseTTL)
+func (s *Scheduler) runLeaseRenewalLoop(
+	renewCtx context.Context,
+	cancelJob context.CancelFunc,
+	watchdog *time.Timer,
+	renewer LeaseRenewer,
+	cfg JobConfig,
+	interval time.Duration,
+	leaseDeadline time.Time,
+) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
 
-	go func() {
-		defer close(done)
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-renewCtx.Done():
+	for {
+		select {
+		case <-renewCtx.Done():
+			return
+		case <-ticker.C:
+			renewStarted := s.now().UTC()
+			rem := leaseDeadline.Sub(renewStarted)
+			if rem <= 0 {
+				cancelJob()
 				return
-			case <-ticker.C:
-				renewStarted := s.now().UTC()
-				renewed, err := renewer.Renew(renewCtx, cfg.Name, s.nodeID, cfg.LeaseTTL)
-				if err != nil {
-					if !errors.Is(err, context.Canceled) {
-						s.reportError(cfg.Name, err)
-					}
-					if !s.now().UTC().Before(leaseDeadline) {
-						cancelJob()
-						return
-					}
-					continue
+			}
+			callCtx, cancelCall := context.WithDeadline(renewCtx, time.Now().Add(rem))
+			renewed, err := renewer.Renew(callCtx, cfg.Name, s.nodeID, cfg.LeaseTTL)
+			cancelCall()
+			if err != nil {
+				if !errors.Is(err, context.Canceled) {
+					s.reportError(cfg.Name, err)
 				}
-				if !renewed {
+				if !s.now().UTC().Before(leaseDeadline) {
 					cancelJob()
 					return
 				}
-				leaseDeadline = renewStarted.Add(cfg.LeaseTTL)
+				continue
 			}
+			if !renewed {
+				cancelJob()
+				return
+			}
+			leaseDeadline = renewStarted.Add(cfg.LeaseTTL)
+			nextRem := leaseDeadline.Sub(s.now().UTC())
+			if nextRem <= 0 {
+				cancelJob()
+				return
+			}
+			watchdog.Reset(nextRem)
 		}
+	}
+}
+
+func (s *Scheduler) startLeaseRenewal(ctx context.Context, cfg JobConfig, acquiredAt time.Time) (jobCtx context.Context, stop func()) {
+	jobCtx, cancelJob := context.WithCancel(ctx)
+	leaseDeadline := acquiredAt.Add(cfg.LeaseTTL)
+	remaining := leaseDeadline.Sub(s.now().UTC())
+	if remaining <= 0 {
+		cancelJob()
+		return jobCtx, cancelJob
+	}
+
+	watchdog := time.AfterFunc(remaining, cancelJob)
+
+	renewer, ok := s.store.(LeaseRenewer)
+	if !ok {
+		return jobCtx, func() {
+			watchdog.Stop()
+			cancelJob()
+		}
+	}
+
+	interval := s.renewIntervalFor(cfg.LeaseTTL)
+	renewCtx, cancelRenew := context.WithCancel(ctx)
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		s.runLeaseRenewalLoop(renewCtx, cancelJob, watchdog, renewer, cfg, interval, leaseDeadline)
 	}()
 
 	stop = func() {
 		cancelRenew()
 		<-done
+		watchdog.Stop()
 		cancelJob()
 	}
 	return jobCtx, stop
@@ -393,7 +434,8 @@ func (s *Scheduler) RunOnce(ctx context.Context, jobName string) (bool, error) {
 		return false, ErrInvalidJobName
 	}
 
-	acquired, err := s.store.TryAcquire(ctx, cfg.Name, s.nodeID, s.now().UTC(), cfg.LeaseTTL)
+	acquiredAt := s.now().UTC()
+	acquired, err := s.store.TryAcquire(ctx, cfg.Name, s.nodeID, acquiredAt, cfg.LeaseTTL)
 	if err != nil {
 		s.reportError(cfg.Name, err)
 		return false, err
@@ -402,7 +444,7 @@ func (s *Scheduler) RunOnce(ctx context.Context, jobName string) (bool, error) {
 		return false, nil
 	}
 
-	jobCtx, stopRenewal := s.startLeaseRenewal(ctx, cfg)
+	jobCtx, stopRenewal := s.startLeaseRenewal(ctx, cfg, acquiredAt)
 	execErr := executeJobSafe(jobCtx, cfg.Name, cfg.Fn)
 	stopRenewal()
 
@@ -426,7 +468,12 @@ func (s *Scheduler) nextJitter() time.Duration {
 	if s.maxJitter <= 0 {
 		return 0
 	}
-	v := s.randInt64N(int64(s.maxJitter) + 1)
+	var v int64
+	if int64(s.maxJitter) == math.MaxInt64 {
+		v = s.randInt64N(math.MaxInt64)
+	} else {
+		v = s.randInt64N(int64(s.maxJitter) + 1)
+	}
 	if v <= 0 {
 		return 0
 	}
@@ -435,6 +482,13 @@ func (s *Scheduler) nextJitter() time.Duration {
 		return s.maxJitter
 	}
 	return d
+}
+
+func addDurationCapped(a, b time.Duration) time.Duration {
+	if b > 0 && a > time.Duration(math.MaxInt64)-b {
+		return time.Duration(math.MaxInt64)
+	}
+	return a + b
 }
 
 func sleepContext(ctx context.Context, d time.Duration) bool {
@@ -477,7 +531,7 @@ func (s *Scheduler) runJobLoop(ctx context.Context, job JobConfig) {
 	}
 
 	for {
-		if !sleepContext(ctx, job.Interval+s.nextJitter()) {
+		if !sleepContext(ctx, addDurationCapped(job.Interval, s.nextJitter())) {
 			return
 		}
 		_, _ = s.RunOnce(ctx, job.Name)

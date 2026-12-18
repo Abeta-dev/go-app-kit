@@ -122,7 +122,7 @@ func TestLocalStore_Copy(t *testing.T) {
 	// Non-ErrNotExist open error
 	simOpenErr := errors.New("permission denied")
 	origOpen := store.fs.open
-	store.fs.open = func(string) (*os.File, error) { return nil, simOpenErr }
+	store.fs.open = func(string, string) (*os.File, error) { return nil, simOpenErr }
 	if err := store.Copy(ctx, "public/dst.bin", "public/dst2.bin"); !errors.Is(err, simOpenErr) {
 		t.Fatalf("expected simOpenErr, got %v", err)
 	}
@@ -312,6 +312,39 @@ func TestScopedStore_Promote_CopierFastPathAndFallbacks(t *testing.T) {
 		t.Fatalf("expected streaming fallback Get when dst Head omits SHA256Hex")
 	}
 	spy.headHook = nil
+
+	// 2d. Regression: pre-existing dstKey must NOT be overwritten or destroyed on checksum mismatch!
+	_, _ = scoped.Put(ctx, PutInput{
+		Key:         "public/live/existing.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader([]byte("precious-v1-production-object")),
+	})
+	_, _ = scoped.Put(ctx, PutInput{
+		Key:         "private/staging/existing.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader([]byte("mutated-corrupt-staging-bytes")),
+	})
+	// Simulate stale/spoofed src Head hash matching hexSum while actual staged bytes differ
+	spy.headHook = func(ctx context.Context, key string) (ObjectMeta, error) {
+		m, err := baseMem.Head(ctx, key)
+		if key == "private/staging/existing.pdf" && err == nil {
+			m.SHA256Hex = hexSum
+		}
+		return m, err
+	}
+	if _, err := scoped.Promote(ctx, "private/staging/existing.pdf", "public/live/existing.pdf", hexSum); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch when staged bytes mismatch expectedSHA256, got %v", err)
+	}
+	spy.headHook = nil
+	rcKeep, _, err := baseMem.Get(ctx, "public/live/existing.pdf")
+	if err != nil {
+		t.Fatalf("pre-existing dstKey was destroyed after failed Promote: %v", err)
+	}
+	keptBytes, _ := io.ReadAll(rcKeep)
+	_ = rcKeep.Close()
+	if string(keptBytes) != "precious-v1-production-object" {
+		t.Fatalf("pre-existing dstKey was overwritten on failed Promote: got %q", keptBytes)
+	}
 
 	// 3. Copy error, dst Head error, and src Delete error on Copier path
 	_, _ = scoped.Put(ctx, PutInput{

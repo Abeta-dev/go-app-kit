@@ -116,14 +116,26 @@ func TestStore_AppendAndLastHash(t *testing.T) {
 		t.Fatalf("unexpected persisted metadata: %+v", meta)
 	}
 
-	// Genesis append (empty PrevHash sets metadata["prev_hash"] = "")
-	if err := store.Append(ctx, audit.Event{ID: uuid.New(), CreatedAt: time.Now().UTC(), Action: "GEN", Hash: "h0"}); err != nil {
+	// Genesis append (empty PrevHash sets metadata["prev_hash"] = "", and strips spoofed metadata["tenant_id"])
+	if err := store.Append(ctx, audit.Event{
+		ID:        uuid.New(),
+		CreatedAt: time.Now().UTC(),
+		Action:    "GEN",
+		Hash:      "h0",
+		Metadata:  map[string]string{"tenant_id": "victim", "env": "prod"},
+	}); err != nil {
 		t.Fatalf("Append genesis: %v", err)
 	}
 	var genMeta map[string]string
 	_ = json.Unmarshal(db.executedArgs[1][13].([]byte), &genMeta)
 	if v, ok := genMeta["prev_hash"]; !ok || v != "" {
 		t.Fatalf("expected explicit empty prev_hash on genesis row, got %+v", genMeta)
+	}
+	if _, leaked := genMeta["tenant_id"]; leaked {
+		t.Fatalf("global event must strip reserved metadata[\"tenant_id\"] to prevent cross-tenant chain poisoning, got %+v", genMeta)
+	}
+	if genMeta["env"] != "prod" {
+		t.Fatalf("expected non-reserved user metadata preserved, got %+v", genMeta)
 	}
 
 	// Marshal errors

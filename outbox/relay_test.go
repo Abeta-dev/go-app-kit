@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -188,10 +189,13 @@ func TestRelay_ProcessBatch_MarkPublishedError_ContinuesBatch_AndSurvivesCancel(
 type panickingStore struct {
 	*mockStore
 	panicOnFetch bool
+	panicOnce    atomic.Bool
+	fetchCount   atomic.Int32
 }
 
 func (p *panickingStore) FetchPendingBatch(ctx context.Context, limit int) ([]outbox.Event, error) {
-	if p.panicOnFetch {
+	p.fetchCount.Add(1)
+	if p.panicOnFetch || p.panicOnce.Swap(false) {
 		panic("unexpected database driver panic")
 	}
 	return p.mockStore.FetchPendingBatch(ctx, limit)
@@ -222,9 +226,67 @@ func TestRelay_RunWorker_RecoversFromPanic(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start relay - worker goroutine will panic on FetchPendingBatch,
-	// but the defer-recover ensures the process/test does not crash.
+	// but the per-tick defer-recover ensures the process/test does not crash.
 	err = relay.Start(ctx)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.GreaterOrEqual(t, store.fetchCount.Load(), int32(4), "workers must survive panicking ticks and keep polling")
+}
+
+func TestRelay_RunWorker_TransientPanicDoesNotKillWorker(t *testing.T) {
+	base := newMockStore()
+	evt, err := outbox.NewEvent("Order", "ORD-SURVIVE", "OrderCreated", map[string]string{"ok": "1"})
+	require.NoError(t, err)
+	require.NoError(t, base.Insert(context.Background(), nil, *evt))
+
+	store := &panickingStore{mockStore: base}
+	store.panicOnce.Store(true)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	var published atomic.Int32
+	relay, err := outbox.NewRelay(outbox.RelayConfig{
+		Store:        store,
+		PollInterval: 15 * time.Millisecond,
+		Concurrency:  1,
+		Publisher: outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
+			published.Add(1)
+			cancel()
+			return nil
+		}),
+	})
+	require.NoError(t, err)
+
+	_ = relay.Start(ctx)
+	assert.Equal(t, int32(1), published.Load(), "single worker must survive transient FetchPendingBatch panic and publish on next tick")
+}
+
+func TestRelay_PublishContextCappedByLeaseDeadline(t *testing.T) {
+	evt, err := outbox.NewEvent("Order", "ORD-LEASE-CAP", "OrderCreated", map[string]string{"k": "v"})
+	require.NoError(t, err)
+	shortExpiry := time.Now().Add(80 * time.Millisecond)
+	evt.LockedUntil = &shortExpiry
+
+	store := &nilLeaseStore{events: []outbox.Event{*evt}}
+	var observedDeadline time.Time
+	var hasDeadline bool
+
+	relay, err := outbox.NewRelay(outbox.RelayConfig{
+		Store:          store,
+		PublishTimeout: 5 * time.Second,
+		LeaseDuration:  60 * time.Second,
+		Publisher: outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
+			observedDeadline, hasDeadline = ctx.Deadline()
+			return nil
+		}),
+	})
+	require.NoError(t, err)
+
+	count, err := relay.ProcessBatch(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	require.True(t, hasDeadline)
+	assert.False(t, observedDeadline.After(shortExpiry), "pubCtx deadline %v must be capped at LockedUntil %v", observedDeadline, shortExpiry)
 }
 
 func TestBackoffWithJitter_HighAttemptsAndMaxInt64Overflow(t *testing.T) {

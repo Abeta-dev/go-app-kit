@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -121,7 +122,7 @@ type Option func(*MemoryStore) error
 // WithMaxObjectBytes sets the maximum allowed object size in bytes.
 func WithMaxObjectBytes(limit int64) Option {
 	return func(s *MemoryStore) error {
-		if limit <= 0 {
+		if limit <= 0 || limit == math.MaxInt64 {
 			return ErrObjectTooLarge
 		}
 		s.maxObjectBytes = limit
@@ -207,7 +208,7 @@ func (s *MemoryStore) Put(ctx context.Context, in PutInput) (ObjectMeta, error) 
 		return ObjectMeta{}, err
 	}
 	contentType := strings.TrimSpace(in.ContentType)
-	if contentType == "" {
+	if contentType == "" || hasControlChar(contentType) {
 		return ObjectMeta{}, ErrEmptyContentType
 	}
 

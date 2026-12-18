@@ -308,6 +308,11 @@ func (s *ScopedStore) tryPromoteViaCopier(ctx context.Context, store Store, copi
 		if !hmac.Equal([]byte(strings.ToLower(srcMeta.SHA256Hex)), []byte(expected)) {
 			return ObjectInfo{}, true, ErrChecksumMismatch
 		}
+		// Never risk overwriting or deleting a pre-existing destination before verifying
+		// the payload digest; fall back to hash-before-write streaming verification.
+		if _, dstErr := store.Head(ctx, dstKey); !errors.Is(dstErr, ErrObjectNotFound) {
+			return ObjectInfo{}, false, nil
+		}
 	}
 
 	if err := copier.Copy(ctx, srcKey, dstKey); err != nil {

@@ -155,9 +155,13 @@ func TestPushTypesValidationAndPayloadBounds(t *testing.T) {
 	assert.ErrorIs(t, ValidateClickPath("/orders\\evil"), ErrInvalidClickPath)
 	assert.ErrorIs(t, ValidateClickPath("/orders\nheader"), ErrInvalidClickPath)
 
-	// Endpoint SSRF & allowlist validation
+	// Endpoint SSRF, HTTPS port 443 & allowlist validation
 	_, err := ValidateWebPushEndpoint("https://fcm.googleapis.com/fcm/send/abc", nil)
 	assert.NoError(t, err)
+	_, err = ValidateWebPushEndpoint("https://fcm.googleapis.com:443/fcm/send/abc", nil)
+	assert.NoError(t, err)
+	_, err = ValidateWebPushEndpoint("https://fcm.googleapis.com:8443/fcm/send/abc", nil)
+	assert.ErrorIs(t, err, ErrInvalidPushEndpoint)
 	_, err = ValidateWebPushEndpoint("https://uk.push.apple.com/3/device/abc", nil)
 	assert.NoError(t, err)
 	_, err = ValidateWebPushEndpoint("https://evil.example.com/push", nil)
@@ -167,19 +171,23 @@ func TestPushTypesValidationAndPayloadBounds(t *testing.T) {
 	_, err = ValidateWebPushEndpoint("https://custom.relay.test/send", []string{"", " ", "*"})
 	assert.NoError(t, err)
 
-	// Payload normalization & bounds
+	// Payload normalization & bounds (including BadgeURL and Data)
 	badge := 3
 	raw, err := (PushPayload{
 		NotificationID: "n-1",
 		Category:       "approvals",
 		Title:          "PO Approved",
 		Body:           "Purchase order PO-4821 has been approved.",
+		BadgeURL:       "https://cdn.abeta.dev/badge.png",
 		BadgeCount:     &badge,
 		Actions:        []PushAction{{Action: "open", Title: "Open", ClickPath: "/orders/PO-4821"}},
+		Data:           map[string]string{"orderId": "PO-4821"},
 	}).MarshalBounded()
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"v":1`)
 	assert.Contains(t, string(raw), `"clickPath":"/"`)
+	assert.Contains(t, string(raw), `"badgeUrl":"https://cdn.abeta.dev/badge.png"`)
+	assert.Contains(t, string(raw), `"orderId":"PO-4821"`)
 
 	_, err = (PushPayload{Title: "   "}).MarshalBounded()
 	assert.ErrorIs(t, err, ErrInvalidPushSubscription)
@@ -497,6 +505,35 @@ func TestFCMSenderAndServiceAccountTokenProvider(t *testing.T) {
 	require.NoError(t, err)
 	_, err = failTP(context.Background())
 	assert.ErrorContains(t, err, "oauth unreachable")
+
+	// Regression: token refresh lock must be context-cancelable while another caller holds refresh I/O
+	enteredOAuth := make(chan struct{})
+	releaseOAuth := make(chan struct{})
+	blockingOAuthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(enteredOAuth)
+		<-releaseOAuth
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"access_token":"ya29.unblocked","expires_in":3600}`))
+	}))
+	defer blockingOAuthSrv.Close()
+	blockingTP, err := NewServiceAccountTokenProvider(ServiceAccountTokenConfig{
+		ClientEmail:   "sa@proj.iam.gserviceaccount.com",
+		PrivateKeyPEM: pkcs8PEM,
+		TokenURL:      blockingOAuthSrv.URL,
+	})
+	require.NoError(t, err)
+	firstDone := make(chan error, 1)
+	go func() {
+		_, callErr := blockingTP(context.Background())
+		firstDone <- callErr
+	}()
+	<-enteredOAuth
+	waiterCtx, waiterCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer waiterCancel()
+	_, waiterErr := blockingTP(waiterCtx)
+	assert.ErrorIs(t, waiterErr, context.DeadlineExceeded)
+	close(releaseOAuth)
+	assert.NoError(t, <-firstDone)
 
 	// Live FCM HTTP v1 httptest server
 	var fcmStatus atomic.Int32

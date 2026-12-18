@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -30,6 +31,9 @@ func TestNewLocalStore_OptionsAndErrors(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := NewLocalStore(dir, WithLocalMaxObjectBytes(0)); !errors.Is(err, ErrObjectTooLarge) {
 		t.Fatalf("expected ErrObjectTooLarge, got %v", err)
+	}
+	if _, err := NewLocalStore(dir, WithLocalMaxObjectBytes(math.MaxInt64)); !errors.Is(err, ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge for math.MaxInt64, got %v", err)
 	}
 	if _, err := NewLocalStore(dir, WithLocalBaseURL("ftp://invalid")); !errors.Is(err, ErrInvalidBaseURL) {
 		t.Fatalf("expected ErrInvalidBaseURL, got %v", err)
@@ -302,9 +306,15 @@ func TestLocalStore_ErrorPathsAndRollback(t *testing.T) {
 		t.Fatalf("expected ErrInvalidKey on Delete, got %v", err)
 	}
 
-	// Empty content type, read failure, size limit exceeded (and zero orphaned temp files!)
+	// Empty or control-char content type, read failure, size limit exceeded (and zero orphaned temp files!)
 	if _, err := store.Put(ctx, PutInput{Key: "a/b.txt", ContentType: " "}); !errors.Is(err, ErrEmptyContentType) {
 		t.Fatalf("expected ErrEmptyContentType, got %v", err)
+	}
+	if _, err := store.Put(ctx, PutInput{Key: "a/b.txt", ContentType: "text/plain\r\nX-Evil: 1"}); !errors.Is(err, ErrEmptyContentType) {
+		t.Fatalf("expected ErrEmptyContentType on CRLF contentType, got %v", err)
+	}
+	if _, err := store.Put(ctx, PutInput{Key: "a/b.txt", ContentType: "text/plain\x00"}); !errors.Is(err, ErrEmptyContentType) {
+		t.Fatalf("expected ErrEmptyContentType on NUL contentType, got %v", err)
 	}
 	if _, err := store.Put(ctx, PutInput{Key: "a/b.txt", ContentType: "text/plain", Body: localFailReader{}}); err == nil {
 		t.Fatalf("expected read error")
@@ -338,7 +348,7 @@ func TestLocalStore_ErrorPathsAndRollback(t *testing.T) {
 	baseFS := defaultLocalFSOps()
 
 	store.fs = baseFS
-	store.fs.readFile = func(string) ([]byte, error) { return nil, simErr }
+	store.fs.readFile = func(string, string) ([]byte, error) { return nil, simErr }
 	if _, err := store.Head(ctx, "orphan/item.txt"); !errors.Is(err, simErr) {
 		t.Fatalf("expected simErr on readFile, got %v", err)
 	}
@@ -348,9 +358,17 @@ func TestLocalStore_ErrorPathsAndRollback(t *testing.T) {
 	if _, err := store.Put(ctx, PutInput{Key: "x/y.txt", ContentType: "text/plain", Body: strings.NewReader("ok")}); err != nil {
 		t.Fatalf("Put failed: %v", err)
 	}
-	store.fs.open = func(string) (*os.File, error) { return nil, simErr }
+	store.fs.open = func(string, string) (*os.File, error) { return nil, simErr }
 	if _, _, err := store.Get(ctx, "x/y.txt"); !errors.Is(err, simErr) {
 		t.Fatalf("expected simErr on open, got %v", err)
+	}
+
+	// Verify openInRoot / readFileInRoot return error cleanly on missing baseDir
+	if _, err := openInRoot(filepath.Join(t.TempDir(), "missing"), "a.txt"); err == nil {
+		t.Fatalf("expected error from openInRoot on missing baseDir")
+	}
+	if _, err := readFileInRoot(filepath.Join(t.TempDir(), "missing"), "a.txt"); err == nil {
+		t.Fatalf("expected error from readFileInRoot on missing baseDir")
 	}
 
 	// Delete error on object remove and meta remove
@@ -439,6 +457,57 @@ func TestLocalStore_ErrorPathsAndRollback(t *testing.T) {
 	if _, err := os.Stat(err8Obj); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected orphaned brand-new object file cleaned up after meta rename failure, got stat err=%v", err)
 	}
+
+	// Regression: Overwrite failure rollback (backup link failure, obj rename failure, and meta rename failure)
+	// must NEVER leave v2 payload paired with v1 metadata sidecar!
+	store.fs = baseFS
+	v1Meta, err := store.Put(ctx, PutInput{Key: "overwrite/doc.txt", ContentType: "text/plain", Body: strings.NewReader("v1-data")})
+	if err != nil {
+		t.Fatalf("Put v1 failed: %v", err)
+	}
+
+	// (a) Backup hard-link fails on overwrite
+	store.fs = baseFS
+	store.fs.link = func(string, string) error { return simErr }
+	if _, err := store.Put(ctx, PutInput{Key: "overwrite/doc.txt", ContentType: "text/plain", Body: strings.NewReader("v2-fail")}); !errors.Is(err, simErr) {
+		t.Fatalf("expected simErr on overwrite backup link failure, got %v", err)
+	}
+
+	// (b) Object rename fails on overwrite (backup link cleaned up)
+	store.fs = baseFS
+	store.fs.rename = func(string, string) error { return simErr }
+	if _, err := store.Put(ctx, PutInput{Key: "overwrite/doc.txt", ContentType: "text/plain", Body: strings.NewReader("v2-fail")}); !errors.Is(err, simErr) {
+		t.Fatalf("expected simErr on overwrite obj rename failure, got %v", err)
+	}
+
+	// (c) Meta sidecar rename fails on overwrite -> v1 payload atomically restored matching v1 metadata!
+	store.fs = baseFS
+	owRenameCalls := 0
+	store.fs.rename = func(oldPath, newPath string) error {
+		owRenameCalls++
+		if owRenameCalls == 2 {
+			return simErr
+		}
+		return os.Rename(oldPath, newPath)
+	}
+	if _, err := store.Put(ctx, PutInput{Key: "overwrite/doc.txt", ContentType: "text/plain", Body: strings.NewReader("v2-new!")}); !errors.Is(err, simErr) {
+		t.Fatalf("expected simErr on overwrite meta rename failure, got %v", err)
+	}
+	store.fs = baseFS
+	rc, restoredMeta, err := store.Get(ctx, "overwrite/doc.txt")
+	if err != nil {
+		t.Fatalf("Get after failed overwrite failed: %v", err)
+	}
+	restoredBytes, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(restoredBytes) != "v1-data" || restoredMeta.SHA256Hex != v1Meta.SHA256Hex {
+		t.Fatalf("overwrite rollback corrupted object: bytes=%q meta=%+v want v1=%+v", restoredBytes, restoredMeta, v1Meta)
+	}
+	owObjPath, _ := store.objectPaths("overwrite/doc.txt")
+	owEntries, err := os.ReadDir(filepath.Dir(owObjPath))
+	if err != nil || len(owEntries) != 1 || owEntries[0].Name() != "doc.txt" {
+		t.Fatalf("expected zero leftover backup/temp files after overwrite rollback, got %v err=%v", owEntries, err)
+	}
 }
 
 type hookReader struct {
@@ -515,6 +584,28 @@ func TestLocalStore_SymlinkConfinementAndNonBlockingPut(t *testing.T) {
 	})
 	if !errors.Is(err, ErrInvalidKey) {
 		t.Fatalf("expected ErrInvalidKey on TOCTOU symlink swap during Put, got %v", err)
+	}
+
+	// 3b. TOCTOU symlink planted after metaTmp closes is still rejected inside commitStagedPair under lock
+	toctouCommitObj, _ := store.objectPaths("toctou-commit/item.txt")
+	closeCount := 0
+	origClose := store.fs.closeFile
+	store.fs.closeFile = func(f *os.File) error {
+		err := origClose(f)
+		closeCount++
+		if closeCount == 2 {
+			_ = os.Symlink(outsideSecret, toctouCommitObj)
+		}
+		return err
+	}
+	_, err = store.Put(ctx, PutInput{
+		Key:         "toctou-commit/item.txt",
+		ContentType: "text/plain",
+		Body:        strings.NewReader("payload"),
+	})
+	store.fs.closeFile = origClose
+	if !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey on TOCTOU symlink swap before commitStagedPair, got %v", err)
 	}
 
 	// 4. Streaming Put does NOT hold store lock: concurrent Head succeeds while Put body blocks

@@ -12,9 +12,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/abeta-dev/go-libs/urlguard"
 )
 
 // Webhook header constants.
@@ -45,20 +48,22 @@ var (
 
 // WebhookConfig configures a webhook endpoint adapter.
 type WebhookConfig struct {
-	EndpointURL string
-	Secret      string
-	Headers     map[string]string
-	HTTPClient  HTTPClient
+	EndpointURL     string
+	Secret          string
+	Headers         map[string]string
+	HTTPClient      HTTPClient
+	URLGuardOptions []urlguard.Option // optional overrides for go-libs/urlguard SSRF validation & SafeDialContext (e.g. local tests)
 }
 
 type webhookSender struct {
 	cfg WebhookConfig
 }
 
-// NewWebhookSender creates a generic HTTP webhook sender with HMAC signature support.
+// NewWebhookSender creates an SSRF-guarded HTTP webhook sender with HMAC signature support.
 func NewWebhookSender(cfg WebhookConfig) Sender {
+	cfg.URLGuardOptions = slices.Clone(cfg.URLGuardOptions)
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = newNoRedirectHTTPClient(10 * time.Second)
+		cfg.HTTPClient = newSSRFGuardedHTTPClient(10*time.Second, cfg.URLGuardOptions...)
 	}
 	return &webhookSender{cfg: cfg}
 }
@@ -82,7 +87,7 @@ func (s *webhookSender) Send(ctx context.Context, msg Message) error {
 
 	payload, _ := json.Marshal(msg)
 
-	req, err := newValidatedPostRequest(ctx, s.cfg.EndpointURL, true, bytes.NewReader(payload))
+	req, err := newGuardedPostRequest(ctx, s.cfg.EndpointURL, bytes.NewReader(payload), s.cfg.URLGuardOptions...)
 	if err != nil {
 		return fmt.Errorf("failed to create webhook request: %w", err)
 	}

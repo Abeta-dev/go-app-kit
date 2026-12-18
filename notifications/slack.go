@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"slices"
 	"time"
+
+	"github.com/abeta-dev/go-libs/urlguard"
 )
 
 // HTTPClient represents a minimal HTTP client interface to allow mock testing.
@@ -19,20 +21,22 @@ type HTTPClient interface {
 
 // SlackConfig configures the Slack incoming webhook adapter.
 type SlackConfig struct {
-	WebhookURL string
-	Username   string
-	IconEmoji  string
-	HTTPClient HTTPClient
+	WebhookURL      string
+	Username        string
+	IconEmoji       string
+	HTTPClient      HTTPClient
+	URLGuardOptions []urlguard.Option // optional overrides for go-libs/urlguard SSRF validation & SafeDialContext (e.g. local tests)
 }
 
 type slackSender struct {
 	cfg SlackConfig
 }
 
-// NewSlackSender creates a Slack notification sender.
+// NewSlackSender creates an SSRF-guarded Slack notification sender.
 func NewSlackSender(cfg SlackConfig) Sender {
+	cfg.URLGuardOptions = slices.Clone(cfg.URLGuardOptions)
 	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = newNoRedirectHTTPClient(10 * time.Second)
+		cfg.HTTPClient = newSSRFGuardedHTTPClient(10*time.Second, cfg.URLGuardOptions...)
 	}
 	return &slackSender{cfg: cfg}
 }
@@ -105,7 +109,7 @@ func (s *slackSender) Send(ctx context.Context, msg Message) error {
 
 	data, _ := json.Marshal(payload)
 
-	req, err := newValidatedPostRequest(ctx, s.cfg.WebhookURL, true, bytes.NewReader(data))
+	req, err := newGuardedPostRequest(ctx, s.cfg.WebhookURL, bytes.NewReader(data), s.cfg.URLGuardOptions...)
 	if err != nil {
 		return fmt.Errorf("failed to create http request: %w", err)
 	}
