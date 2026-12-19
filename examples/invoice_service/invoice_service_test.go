@@ -12,6 +12,7 @@ import (
 	"github.com/abeta-dev/go-app-kit/audit"
 	"github.com/abeta-dev/go-app-kit/notifications"
 	"github.com/abeta-dev/go-app-kit/outbox"
+	outboxpg "github.com/abeta-dev/go-app-kit/outbox/pgstore"
 	"github.com/abeta-dev/go-app-kit/pdf"
 	fintech "github.com/abeta-dev/go-fintech-india"
 	"github.com/google/uuid"
@@ -41,11 +42,11 @@ func (m *mockAuditRecorder) Close() {}
 
 type mockOutboxStore struct {
 	events []outbox.Event
-	lastTx outbox.DBOperator
+	lastTx outboxpg.DBOperator
 	err    error
 }
 
-func (m *mockOutboxStore) Insert(ctx context.Context, op outbox.DBOperator, event outbox.Event) error {
+func (m *mockOutboxStore) Insert(ctx context.Context, op outboxpg.DBOperator, event outbox.Event) error {
 	if m.err != nil {
 		return m.err
 	}
@@ -136,7 +137,7 @@ func TestProcessInvoice_EndToEnd(t *testing.T) {
 		Branch:        "BKC, Mumbai",
 	}
 
-	var mockTx outbox.DBOperator = &mockTxOperator{}
+	var mockTx outboxpg.DBOperator = &mockTxOperator{}
 	pdfData, err := svc.ProcessInvoice(context.Background(), mockTx, req)
 	if err != nil {
 		t.Fatalf("ProcessInvoice failed: %v", err)
@@ -244,7 +245,7 @@ func TestProcessInvoice_MultiItemMoney(t *testing.T) {
 		Items:         []InvoiceItem{item1, item2},
 	}
 
-	var mockTx outbox.DBOperator = &mockTxOperator{}
+	var mockTx outboxpg.DBOperator = &mockTxOperator{}
 	pdfData, err := svc.ProcessInvoice(context.Background(), mockTx, req)
 	if err != nil {
 		t.Fatalf("ProcessInvoice multi-item failed: %v", err)

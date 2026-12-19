@@ -14,7 +14,16 @@ import (
 	"github.com/google/uuid"
 )
 
-const hashV2DomainSeparator = "audit-chain-v2\x00"
+const (
+	hashV2DomainSeparator = "audit-chain-v2\x00"
+
+	// MetadataHashVersionKey is the reserved metadata key recording the hash format ("v2").
+	MetadataHashVersionKey = "hash_version"
+	// MetadataHashEpochKey is the reserved metadata key marking an epoch migration boundary.
+	MetadataHashEpochKey = "hash_epoch"
+	// HashEpochV1ToV2 marks the first HashVersionV2 event chained onto a legacy HashVersionV1 tail.
+	HashEpochV1ToV2 = "v1-to-v2"
+)
 
 // HashVersion selects the cryptographic hash-chaining format used by a Recorder.
 type HashVersion int
@@ -27,12 +36,16 @@ const (
 )
 
 var (
-	// ErrEmptyHash is returned by VerifyChain and VerifyChainV2 when an event lacks a recorded hash digest.
+	// ErrEmptyHash is returned by VerifyChain, VerifyChainV2, and VerifyChainAcrossEpochs when an event lacks a recorded hash digest.
 	ErrEmptyHash = errors.New("audit: event missing hash")
-	// ErrPrevHashMismatch is returned by VerifyChain and VerifyChainV2 when an event's previous hash does not link to the prior event.
+	// ErrPrevHashMismatch is returned when an event's previous hash does not link to the prior event.
 	ErrPrevHashMismatch = errors.New("audit: previous hash link broken")
-	// ErrHashMismatch is returned by VerifyChain and VerifyChainV2 when an event's recorded hash does not match the computed digest.
+	// ErrHashMismatch is returned when an event's recorded hash does not match the computed digest.
 	ErrHashMismatch = errors.New("audit: event hash does not match computed digest")
+	// ErrUnsupportedHashVersion is returned when an event declares an unknown hash version.
+	ErrUnsupportedHashVersion = errors.New("audit: unsupported hash version")
+	// ErrHashVersionDowngrade is returned by VerifyChainAcrossEpochs when a HashVersionV1 event follows a HashVersionV2 event.
+	ErrHashVersionDowngrade = errors.New("audit: hash version downgrade from v2 to v1 is forbidden")
 )
 
 // ChainVerification summarizes the result of verifying a chronological sequence
@@ -59,7 +72,7 @@ func canonicalMetadataJSON(metadata map[string]string) []byte {
 	}
 	filtered := make(map[string]string, len(metadata))
 	for k, v := range metadata {
-		if k == "prev_hash" || k == "hash" || k == "hash_version" || k == "tenant_id" {
+		if k == "prev_hash" || k == "hash" || k == MetadataHashVersionKey || k == MetadataHashEpochKey || k == "tenant_id" {
 			continue
 		}
 		filtered[k] = v
@@ -134,9 +147,8 @@ func ResolveEventHashes(event Event) (prevHash, hash string) {
 	return prevHash, hash
 }
 
-func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string, Event) (string, error)) ChainVerification {
+func verifyChainWith(events []Event, initialPrevHash string, resolveFn func(Event) (func(string, Event) (string, error), error)) ChainVerification {
 	expectedPrev := initialPrevHash
-	checked := 0
 
 	for i := range events {
 		ev := &events[i]
@@ -144,17 +156,29 @@ func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string,
 		if hash == "" {
 			return ChainVerification{
 				Valid:         false,
-				Checked:       checked,
+				Checked:       i,
 				FailedIndex:   i,
 				FailedEventID: ev.ID,
 				Err:           ErrEmptyHash,
 			}
 		}
 
+		hashFn, err := resolveFn(*ev)
+		if err != nil {
+			return ChainVerification{
+				Valid:         false,
+				Checked:       i,
+				FailedIndex:   i,
+				FailedEventID: ev.ID,
+				ActualHash:    hash,
+				Err:           err,
+			}
+		}
+
 		if subtle.ConstantTimeCompare([]byte(prevHash), []byte(expectedPrev)) != 1 {
 			return ChainVerification{
 				Valid:         false,
-				Checked:       checked,
+				Checked:       i,
 				FailedIndex:   i,
 				FailedEventID: ev.ID,
 				ExpectedHash:  expectedPrev,
@@ -167,7 +191,7 @@ func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string,
 		if err != nil {
 			return ChainVerification{
 				Valid:         false,
-				Checked:       checked,
+				Checked:       i,
 				FailedIndex:   i,
 				FailedEventID: ev.ID,
 				ActualHash:    hash,
@@ -177,7 +201,7 @@ func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string,
 		if subtle.ConstantTimeCompare([]byte(hash), []byte(computed)) != 1 {
 			return ChainVerification{
 				Valid:         false,
-				Checked:       checked,
+				Checked:       i,
 				FailedIndex:   i,
 				FailedEventID: ev.ID,
 				ExpectedHash:  computed,
@@ -187,12 +211,11 @@ func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string,
 		}
 
 		expectedPrev = hash
-		checked++
 	}
 
 	return ChainVerification{
 		Valid:       true,
-		Checked:     checked,
+		Checked:     len(events),
 		FailedIndex: -1,
 	}
 }
@@ -205,13 +228,67 @@ func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string,
 // comparisons against ComputeHash. An empty slice is treated as valid and
 // returns ChainVerification{Valid: true, Checked: 0, FailedIndex: -1}.
 func VerifyChain(events []Event, initialPrevHash string) ChainVerification {
-	return verifyChainWith(events, initialPrevHash, func(prev string, ev Event) (string, error) {
+	v1Hash := func(prev string, ev Event) (string, error) {
 		return ComputeHash(prev, ev), nil
+	}
+	return verifyChainWith(events, initialPrevHash, func(Event) (func(string, Event) (string, error), error) {
+		return v1Hash, nil
 	})
 }
 
 // VerifyChainV2 validates a chronological sequence of v2 hash-chained audit events
 // starting from initialPrevHash using ComputeHashV2 and constant-time comparisons.
 func VerifyChainV2(events []Event, initialPrevHash string) ChainVerification {
-	return verifyChainWith(events, initialPrevHash, ComputeHashV2)
+	return verifyChainWith(events, initialPrevHash, func(Event) (func(string, Event) (string, error), error) {
+		return ComputeHashV2, nil
+	})
+}
+
+// ResolveHashVersion determines the hash format recorded on event from
+// Event.Metadata[MetadataHashVersionKey]. Legacy events lacking the key (or set
+// to "v1"/"1") resolve to HashVersionV1; "v2"/"2" resolves to HashVersionV2.
+func ResolveHashVersion(event Event) (HashVersion, error) {
+	raw := event.Metadata[MetadataHashVersionKey]
+	switch raw {
+	case "", "v1", "1":
+		return HashVersionV1, nil
+	case "v2", "2":
+		return HashVersionV2, nil
+	default:
+		return 0, fmt.Errorf("%w: %q", ErrUnsupportedHashVersion, raw)
+	}
+}
+
+// ComputeHashForVersion computes an event's chain digest using the specified HashVersion.
+func ComputeHashForVersion(version HashVersion, prevHash string, event Event) (string, error) {
+	switch version {
+	case HashVersionV1:
+		return ComputeHash(prevHash, event), nil
+	case HashVersionV2:
+		return ComputeHashV2(prevHash, event)
+	default:
+		return "", fmt.Errorf("%w: %d", ErrUnsupportedHashVersion, version)
+	}
+}
+
+// VerifyChainAcrossEpochs validates a chronological chain that begins on legacy
+// HashVersionV1 records and migrates forward to HashVersionV2 records across an
+// epoch boundary. The first HashVersionV2 record links directly to the final
+// HashVersionV1 digest via prev_hash. Any attempt to downgrade back from
+// HashVersionV2 to HashVersionV1 fails with ErrHashVersionDowngrade.
+func VerifyChainAcrossEpochs(events []Event, initialPrevHash string) ChainVerification {
+	currentVersion := HashVersion(0)
+	return verifyChainWith(events, initialPrevHash, func(ev Event) (func(string, Event) (string, error), error) {
+		evVersion, err := ResolveHashVersion(ev)
+		if err != nil {
+			return nil, err
+		}
+		if currentVersion == HashVersionV2 && evVersion == HashVersionV1 {
+			return nil, ErrHashVersionDowngrade
+		}
+		currentVersion = evVersion
+		return func(prev string, e Event) (string, error) {
+			return ComputeHashForVersion(evVersion, prev, e)
+		}, nil
+	})
 }

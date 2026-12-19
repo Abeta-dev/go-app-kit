@@ -12,9 +12,16 @@ import (
 	"github.com/abeta-dev/go-app-kit/export"
 	"github.com/abeta-dev/go-app-kit/notifications"
 	"github.com/abeta-dev/go-app-kit/outbox"
+	outboxpg "github.com/abeta-dev/go-app-kit/outbox/pgstore"
 	"github.com/abeta-dev/go-app-kit/pdf"
 	fintech "github.com/abeta-dev/go-fintech-india"
 )
+
+// OutboxStore composes transactional PostgreSQL insertion with driver-agnostic relay polling.
+type OutboxStore interface {
+	Insert(ctx context.Context, op outboxpg.DBOperator, event outbox.Event) error
+	outbox.RelayStore
+}
 
 // InvoiceItem models an individual invoice line item with exact monetary precision.
 type InvoiceItem struct {
@@ -33,7 +40,7 @@ type InvoiceItem struct {
 
 // InvoiceRequest contains inputs for creating a GST compliant invoice.
 type InvoiceRequest struct {
-	Tx            outbox.DBOperator
+	Tx            outboxpg.DBOperator
 	InvoiceNumber string
 	SupplierGSTIN string
 	SupplierName  string
@@ -54,13 +61,13 @@ type InvoiceRequest struct {
 // InvoiceService coordinates validation, PDF generation, outbox transactional dispatch, and audit logs.
 type InvoiceService struct {
 	auditRecorder      audit.Recorder
-	outboxStore        outbox.Store
+	outboxStore        OutboxStore
 	notificationBroker notifications.Broker
 	pdfOpts            []pdf.Option
 }
 
 // NewInvoiceService initializes the invoice service.
-func NewInvoiceService(ar audit.Recorder, os outbox.Store, nb notifications.Broker, pdfOpts ...pdf.Option) *InvoiceService {
+func NewInvoiceService(ar audit.Recorder, os OutboxStore, nb notifications.Broker, pdfOpts ...pdf.Option) *InvoiceService {
 	return &InvoiceService{
 		auditRecorder:      ar,
 		outboxStore:        os,
@@ -98,7 +105,7 @@ func percentageMoney(m fintech.Money, rate float64) fintech.Money {
 
 // ProcessInvoice executes end-to-end invoice creation, PDF generation, audit recording, and notifications.
 // It persists the domain event to the outbox store using the provided active database transaction.
-func (s *InvoiceService) ProcessInvoice(ctx context.Context, tx outbox.DBOperator, req InvoiceRequest) ([]byte, error) {
+func (s *InvoiceService) ProcessInvoice(ctx context.Context, tx outboxpg.DBOperator, req InvoiceRequest) ([]byte, error) {
 	if tx == nil && req.Tx != nil {
 		tx = req.Tx
 	}

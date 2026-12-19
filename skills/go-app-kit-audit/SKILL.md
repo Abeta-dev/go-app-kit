@@ -35,7 +35,7 @@ ctx = audit.ContextWithActor(ctx, audit.Actor{
 ctx = audit.WithComment(ctx, "Approved credit note adjustment")
 
 // 2. Initialize PostgreSQL recorder (or use audit.NewRecorder(audit.NewMemoryStore()) for tests/custom stores)
-// Note: audit.NewPGRecorder is deprecated since v0.14.0 (remove in >= v0.16.0); use audit/pgstore.NewRecorder.
+// Note: legacy audit.NewPGRecorder was removed in v0.18.0; use audit/pgstore.NewRecorder.
 recorder, err := auditpg.NewRecorder(auditpg.Config{
 	DB:        pgPool,
 	Workers:   4,
@@ -68,7 +68,7 @@ if err := recorder.RecordAsync(evt); err != nil {
 
 - Call `audit.ComputeDiff(oldState, newState)` directly to inspect property changes (`map[string]audit.FieldDiff{Old, New}`) for custom validation or change-log UI views.
 - `audit.NewRecorder` (and `audit/pgstore.NewRecorder`) defaults to `audit.HashVersionV2`, which uses domain-separated length-prefixed framing (`ComputeHashV2`) over `PrevHash`, `ID`, `TenantID`, `Action`, `EntityType`, `EntityID`, full `Actor`, `Comment`, `CreatedAt`, and canonical JSON of `BeforeState`, `AfterState`, `Diff`, and filtered `Metadata` — eliminating delimiter-collision attacks and covering state/actor mutations. Cold-start tail hashes are loaded from the store and only advanced after persistence succeeds.
-- Call `audit.VerifyChainV2(events, initialPrevHash)` for v2 chains (or `audit.VerifyChain(events, initialPrevHash)` for legacy v1 chains). Both resolve hashes via `audit.ResolveEventHashes(event)` and perform constant-time checks, returning a `ChainVerification` with `ErrEmptyHash`, `ErrPrevHashMismatch`, or `ErrHashMismatch` on tampering:
+- Call `audit.VerifyChainV2(events, initialPrevHash)` for v2 chains, `audit.VerifyChain(events, initialPrevHash)` for legacy v1 chains, or `audit.VerifyChainAcrossEpochs(events, initialPrevHash)` for chains migrated from v1 to v2 (marking the first v2 event with `audit.MetadataHashEpochKey: audit.HashEpochV1ToV2`; `v2 -> v1` downgrades fail with `ErrHashVersionDowngrade`). Use `audit.ResolveHashVersion` and `audit.ComputeHashForVersion` for per-event version dispatch.
 
 ```go
 // Rehydrated rows from audit_logs (ordered chronologically)

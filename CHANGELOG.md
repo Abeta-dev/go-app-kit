@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-19
+
+### Added
+- audit: Added v1-to-v2 hash-chain migration and epoch verification helpers (`MetadataHashVersionKey`, `MetadataHashEpochKey`, `HashEpochV1ToV2`, `ResolveHashVersion`, `ComputeHashForVersion`, `VerifyChainAcrossEpochs`, `ErrUnsupportedHashVersion`, `ErrHashVersionDowngrade`) so persisted v1 chains verify continuously across `v1-to-v2` transitions while forbidding `v2 -> v1` downgrades, covered by `audit/testdata/v1_chain.json`.
+- outbox: Added `NormalizeEvent` helper so store adapters (`MemoryStore`, `outbox/pgstore.Store`, and future optional submodules) share a single event-defaulting implementation.
+- linkpreview: Added adapter-friendly URL/SSRF taxonomy sentinel errors (`ErrEmptyURL`, `ErrURLTooLong`, `ErrInvalidURL`, `ErrSchemeNotAllowed`, `ErrUserInfoNotAllowed`, `ErrHostNotAllowed`, `ErrBlockedIP`, `ErrResolutionFailed`, `ErrTooManyRedirects`) wrapped via `Unwrap() []error` alongside `ErrUnsafeURL` and the underlying `urlguard.Err*` cause so callers match via `errors.Is` without string matching.
+
+### Changed
+- outbox/pgstore: Inlined PostgreSQL query, scan, and lease-fencing logic directly into `outbox/pgstore` (`Store`), removing delegation to deprecated `outbox.NewPGStore`.
+- examples/invoice_service: Migrated `InvoiceRequest`, `InvoiceService`, and `NewInvoiceService` from removed `outbox.DBOperator`/`outbox.Store` to `outbox/pgstore.DBOperator` and a local `OutboxStore` interface.
+- governance: Promoted core `audit` and `outbox` to the zero-`pgx` dependency tier in `scripts/check_leaf_imports.sh` (only `audit/pgstore` and `outbox/pgstore` allow `pgx/v5`).
+
+### Removed
+- audit: Removed N+2 deprecated PostgreSQL shim (`NewPGRecorder`, `DBOperator`, `Config`, `Option`, `WithTableName`, `WithSyncFallbackTimeout`; deprecated since `v0.14.0`, eligible in `>= v0.16.0`). Use `github.com/abeta-dev/go-app-kit/audit/pgstore.NewRecorder` instead.
+- outbox: Removed N+2 deprecated PostgreSQL shim (`NewPGStore`, `DBOperator`, `Store`, `StoreOption`, `Dialect`, `DialectPostgres`, `WithDialect`, `WithTableName`, `WithLeaseDuration`, and `RelayConfig.Store`; deprecated since `v0.14.0`, eligible in `>= v0.16.0`). Use `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore` and `RelayConfig.RelayStore` instead. Note: root `go.mod` still retains `github.com/jackc/pgx/v5` solely because `audit/pgstore`, `outbox/pgstore`, `examples/invoice_service`, and `outbox/pgstore/pgstore_integration_test.go` live inside the root module.
+
+### Documentation
+- docs: Added `v0.18.0` migration notes in `docs/VERSIONING.md`, updated `README.md`, `AGENTS.md`, `SECURITY.md` (`0.18.x` Active / Current, `v0.18.0`), `docs/{ARCHITECTURE,FLOWS,CODEGRAPH,index.html,llms.txt}`, `llms.txt`, and `skills/go-app-kit-{audit,outbox,linkpreview}/SKILL.md` to `v0.18.0`.
+
 ## [0.17.0] - 2026-12-19
 
 ### Added

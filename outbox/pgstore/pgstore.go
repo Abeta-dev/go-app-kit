@@ -64,8 +64,14 @@ type Store struct {
 	leaseDuration                 time.Duration
 	dedupeKeySupport              bool
 	initErr                       error
-	base                          outbox.Store
-	rescheduler                   outbox.Rescheduler
+	insertQuery                   string
+	fetchPendingQuery             string
+	markPublishedFencedQuery      string
+	markPublishedUnfencedQuery    string
+	markFailedFencedQuery         string
+	markFailedUnfencedQuery       string
+	rescheduleFencedQuery         string
+	rescheduleUnfencedQuery       string
 	insertDedupeQuery             string
 	fetchDedupeQuery              string
 	markFailedDedupeFenced        string
@@ -103,11 +109,7 @@ func NewStore(db DBOperator, opts ...Option) (*Store, error) {
 	if s.initErr != nil {
 		return nil, s.initErr
 	}
-	// Delegates shared PostgreSQL leasing/fencing operations to a single source of truth
-	// until the legacy outbox.NewPGStore shim moves into outbox/pgstore in >= v0.16.0.
-	//nolint:staticcheck // Single-source PG query/scan delegation during N+2 deprecation window.
-	s.base = outbox.NewPGStore(db, outbox.WithTableName(s.tableName), outbox.WithLeaseDuration(s.leaseDuration))
-	s.rescheduler = s.base.(outbox.Rescheduler)
+	s.precomputeQueries()
 	if s.dedupeKeySupport {
 		s.precomputeDedupeQueries()
 	}
@@ -116,6 +118,54 @@ func NewStore(db DBOperator, opts ...Option) (*Store, error) {
 
 func fencedUpdatePair(updateClause, idCond, fencedCond string) (fenced, unfenced string) {
 	return updateClause + "\n\t\tWHERE " + fencedCond, updateClause + "\n\t\tWHERE " + idCond
+}
+
+func (s *Store) precomputeQueries() {
+	leaseSecs := int(s.leaseDuration.Seconds())
+	s.insertQuery = fmt.Sprintf(`
+		INSERT INTO %s (
+			id, aggregate_type, aggregate_id, event_type, payload, status, 
+			retry_count, max_retries, scheduled_at, next_retry_at, created_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+	`, s.tableName)
+	s.fetchPendingQuery = fmt.Sprintf(`WITH pending AS (
+    SELECT id FROM %s
+    WHERE (status = 'PENDING' OR (status = 'PROCESSING' AND locked_until < NOW()))
+      AND next_retry_at <= NOW()
+    ORDER BY created_at ASC
+    LIMIT $1
+    FOR UPDATE SKIP LOCKED
+)
+UPDATE %s
+SET status = 'PROCESSING', locked_until = NOW() + INTERVAL '%ds', lease_token = gen_random_uuid()
+WHERE id IN (SELECT id FROM pending)
+RETURNING id, aggregate_type, aggregate_id, event_type, payload, retry_count, max_retries, status, locked_until, created_at, published_at, last_error, lease_token;`, s.tableName, s.tableName, leaseSecs)
+
+	pubUpdate := fmt.Sprintf(`
+		UPDATE %s
+		SET status = 'PUBLISHED', published_at = NOW(), locked_until = NULL, lease_token = NULL, last_error = NULL`, s.tableName)
+	s.markPublishedFencedQuery, s.markPublishedUnfencedQuery = fencedUpdatePair(pubUpdate, "id = $1", "id = $1 AND lease_token = $2")
+
+	failUpdate := fmt.Sprintf(`
+		UPDATE %s
+		SET status = $1,
+		    retry_count = retry_count + 1,
+		    last_error = $2,
+		    scheduled_at = $3,
+		    next_retry_at = $3,
+		    locked_until = NULL,
+		    lease_token = NULL`, s.tableName)
+	s.markFailedFencedQuery, s.markFailedUnfencedQuery = fencedUpdatePair(failUpdate, "id = $4", "id = $4 AND lease_token = $5")
+
+	reschedUpdate := fmt.Sprintf(`
+		UPDATE %s
+		SET status = 'PENDING',
+		    last_error = $1,
+		    scheduled_at = $2,
+		    next_retry_at = $2,
+		    locked_until = NULL,
+		    lease_token = NULL`, s.tableName)
+	s.rescheduleFencedQuery, s.rescheduleUnfencedQuery = fencedUpdatePair(reschedUpdate, "id = $3", "id = $3 AND lease_token = $4")
 }
 
 func (s *Store) precomputeDedupeQueries() {
@@ -209,22 +259,7 @@ func (s *Store) Insert(ctx context.Context, op DBOperator, event outbox.Event) e
 	if op == nil {
 		op = s.db
 	}
-	now := time.Now().UTC()
-	if event.ID == uuid.Nil {
-		event.ID = uuid.New()
-	}
-	if event.Status == "" {
-		event.Status = outbox.StatusPending
-	}
-	if event.CreatedAt.IsZero() {
-		event.CreatedAt = now
-	}
-	if event.ScheduledAt.IsZero() {
-		event.ScheduledAt = now
-	}
-	if event.NextRetryAt.IsZero() {
-		event.NextRetryAt = event.ScheduledAt
-	}
+	event = outbox.NormalizeEvent(event, time.Now())
 
 	if s.dedupeKeySupport && event.DedupeKey != "" {
 		if _, err := op.Exec(ctx, s.insertDedupeQuery,
@@ -237,7 +272,22 @@ func (s *Store) Insert(ctx context.Context, op DBOperator, event outbox.Event) e
 		return nil
 	}
 
-	return s.base.Insert(ctx, op, event)
+	if _, err := op.Exec(ctx, s.insertQuery,
+		event.ID,
+		event.AggregateType,
+		event.AggregateID,
+		event.EventType,
+		event.Payload,
+		event.Status,
+		event.RetryCount,
+		event.MaxRetries,
+		event.ScheduledAt,
+		event.NextRetryAt,
+		event.CreatedAt,
+	); err != nil {
+		return fmt.Errorf("failed to insert outbox event: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) execFenced(ctx context.Context, opErrPrefix, fencedSQL, unfencedSQL string, baseArgs []any, leaseToken []uuid.UUID) error {
@@ -260,16 +310,19 @@ func (s *Store) execFenced(ctx context.Context, opErrPrefix, fencedSQL, unfenced
 // FetchPendingBatch atomically claims up to limit ready outbox events via SELECT ... FOR UPDATE SKIP LOCKED.
 // When WithDedupeKeySupport(true) is enabled, it also scans COALESCE(dedupe_key, ”) into Event.DedupeKey.
 func (s *Store) FetchPendingBatch(ctx context.Context, limit int) ([]outbox.Event, error) {
-	if !s.dedupeKeySupport {
-		return s.base.FetchPendingBatch(ctx, limit)
-	}
 	if limit <= 0 {
 		limit = 50
 	}
+	query := s.fetchPendingQuery
+	errPrefix := "failed to "
+	if s.dedupeKeySupport {
+		query = s.fetchDedupeQuery
+		errPrefix = "outbox/pgstore: failed to "
+	}
 
-	rows, err := s.db.Query(ctx, s.fetchDedupeQuery, limit)
+	rows, err := s.db.Query(ctx, query, limit)
 	if err != nil {
-		return nil, fmt.Errorf("outbox/pgstore: failed to fetch pending outbox events: %w", err)
+		return nil, fmt.Errorf("%sfetch pending outbox events: %w", errPrefix, err)
 	}
 	defer rows.Close()
 
@@ -281,24 +334,22 @@ func (s *Store) FetchPendingBatch(ctx context.Context, limit int) ([]outbox.Even
 		var lockedUntil *time.Time
 		var leaseToken *uuid.UUID
 
-		err := rows.Scan(
-			&e.ID,
-			&e.AggregateType,
-			&e.AggregateID,
-			&e.EventType,
-			&e.DedupeKey,
-			&e.Payload,
-			&e.RetryCount,
-			&e.MaxRetries,
-			&e.Status,
-			&lockedUntil,
-			&e.CreatedAt,
-			&publishedAt,
-			&lastErr,
-			&leaseToken,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("outbox/pgstore: failed to scan outbox event: %w", err)
+		var scanErr error
+		if s.dedupeKeySupport {
+			scanErr = rows.Scan(
+				&e.ID, &e.AggregateType, &e.AggregateID, &e.EventType, &e.DedupeKey,
+				&e.Payload, &e.RetryCount, &e.MaxRetries, &e.Status,
+				&lockedUntil, &e.CreatedAt, &publishedAt, &lastErr, &leaseToken,
+			)
+		} else {
+			scanErr = rows.Scan(
+				&e.ID, &e.AggregateType, &e.AggregateID, &e.EventType,
+				&e.Payload, &e.RetryCount, &e.MaxRetries, &e.Status,
+				&lockedUntil, &e.CreatedAt, &publishedAt, &lastErr, &leaseToken,
+			)
+		}
+		if scanErr != nil {
+			return nil, fmt.Errorf("%sscan outbox event: %w", errPrefix, scanErr)
 		}
 		if lastErr != nil {
 			e.LastError = *lastErr
@@ -310,14 +361,17 @@ func (s *Store) FetchPendingBatch(ctx context.Context, limit int) ([]outbox.Even
 	}
 
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("outbox/pgstore: row iteration error: %w", err)
+		if s.dedupeKeySupport {
+			return nil, fmt.Errorf("outbox/pgstore: row iteration error: %w", err)
+		}
+		return nil, fmt.Errorf("row iteration error: %w", err)
 	}
 	return events, nil
 }
 
 // MarkPublished marks the event as StatusPublished with optional strict lease_token fencing.
 func (s *Store) MarkPublished(ctx context.Context, id uuid.UUID, leaseToken ...uuid.UUID) error {
-	return s.base.MarkPublished(ctx, id, leaseToken...)
+	return s.execFenced(ctx, "failed to mark outbox event as published", s.markPublishedFencedQuery, s.markPublishedUnfencedQuery, []any{id}, leaseToken)
 }
 
 func isUniqueViolation(err error) bool {
@@ -357,7 +411,11 @@ func (s *Store) MarkFailed(ctx context.Context, id uuid.UUID, lastErr string, ne
 			leaseToken,
 		)
 	}
-	return s.base.MarkFailed(ctx, id, lastErr, nextRetry, finalFail, leaseToken...)
+	newStatus := outbox.StatusPending
+	if finalFail {
+		newStatus = outbox.StatusDeadLetter
+	}
+	return s.execFenced(ctx, "failed to update failed outbox event", s.markFailedFencedQuery, s.markFailedUnfencedQuery, []any{newStatus, lastErr, nextRetry, id}, leaseToken)
 }
 
 // Reschedule returns the event to StatusPending at nextAttemptAt without incrementing retry_count.
@@ -377,5 +435,5 @@ func (s *Store) Reschedule(ctx context.Context, id uuid.UUID, nextAttemptAt time
 			leaseToken,
 		)
 	}
-	return s.rescheduler.Reschedule(ctx, id, nextAttemptAt, reason, leaseToken...)
+	return s.execFenced(ctx, "failed to reschedule outbox event", s.rescheduleFencedQuery, s.rescheduleUnfencedQuery, []any{reason, nextAttemptAt, id}, leaseToken)
 }

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -994,5 +995,56 @@ func BenchmarkExtractHTMLMetadata(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		_ = extractHTMLMetadata(doc)
+	}
+}
+
+func TestURLGuardErrorTaxonomy(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		src  error
+		want error
+	}{
+		{urlguard.ErrBlockedIP, ErrBlockedIP},
+		{urlguard.ErrHostNotAllowed, ErrHostNotAllowed},
+		{urlguard.ErrSchemeNotAllowed, ErrSchemeNotAllowed},
+		{urlguard.ErrTooManyRedirects, ErrTooManyRedirects},
+		{urlguard.ErrResolutionFailed, ErrResolutionFailed},
+		{urlguard.ErrInvalidURL, ErrInvalidURL},
+		{urlguard.ErrUserInfoNotAllowed, ErrUserInfoNotAllowed},
+		{urlguard.ErrURLTooLong, ErrURLTooLong},
+		{urlguard.ErrEmptyURL, ErrEmptyURL},
+	}
+
+	for _, tc := range cases {
+		wrapped := wrapUnsafeURLError(tc.src)
+		if !strings.Contains(wrapped.Error(), ErrUnsafeURL.Error()) {
+			t.Fatalf("expected %q to contain %q", wrapped.Error(), ErrUnsafeURL.Error())
+		}
+		if !errors.Is(wrapped, ErrUnsafeURL) || !errors.Is(wrapped, tc.want) || !errors.Is(wrapped, tc.src) {
+			t.Fatalf("wrapped error %q must satisfy errors.Is for ErrUnsafeURL, %v, and %v", wrapped, tc.want, tc.src)
+		}
+		if got := classifyFetchErr(context.Background(), tc.src); !errors.Is(got, tc.want) {
+			t.Fatalf("classifyFetchErr(%v) = %v, want %v", tc.src, got, tc.want)
+		}
+	}
+
+	otherErr := errors.New("unrelated transport error")
+	if got := wrapUnsafeURLError(otherErr); !errors.Is(got, ErrUnsafeURL) || !errors.Is(got, otherErr) {
+		t.Fatalf("expected fallback ErrUnsafeURL wrap, got %v", got)
+	}
+
+	f, err := NewFetcher()
+	if err != nil {
+		t.Fatalf("NewFetcher: %v", err)
+	}
+	if _, err := f.Fetch(context.Background(), "ftp://example.com/file"); !errors.Is(err, ErrUnsafeURL) || !errors.Is(err, ErrSchemeNotAllowed) {
+		t.Fatalf("expected ErrUnsafeURL + ErrSchemeNotAllowed for ftp://, got %v", err)
+	}
+	if err := f.validateParsedURL(&url.URL{Scheme: "file", Path: "/etc/passwd"}); !errors.Is(err, ErrUnsafeURL) || !errors.Is(err, ErrSchemeNotAllowed) {
+		t.Fatalf("expected ErrUnsafeURL + ErrSchemeNotAllowed for file://, got %v", err)
+	}
+	if _, err := f.Fetch(context.Background(), "http://169.254.169.254/latest/meta-data/"); !errors.Is(err, ErrUnsafeURL) || !errors.Is(err, ErrBlockedIP) {
+		t.Fatalf("expected ErrUnsafeURL + ErrBlockedIP for metadata IP, got %v", err)
 	}
 }

@@ -87,22 +87,7 @@ func (s *MemoryStore) Enqueue(ctx context.Context, event Event) error {
 		return err
 	}
 
-	now := s.now().UTC()
-	if event.ID == uuid.Nil {
-		event.ID = uuid.New()
-	}
-	if event.Status == "" {
-		event.Status = StatusPending
-	}
-	if event.CreatedAt.IsZero() {
-		event.CreatedAt = now
-	}
-	if event.ScheduledAt.IsZero() {
-		event.ScheduledAt = now
-	}
-	if event.NextRetryAt.IsZero() {
-		event.NextRetryAt = event.ScheduledAt
-	}
+	event = NormalizeEvent(event, s.now())
 
 	cp := cloneOutboxEvent(event)
 

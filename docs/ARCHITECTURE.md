@@ -1,8 +1,8 @@
-# System Architecture & Design Blueprint — `go-app-kit` (`v0.17.0`)
+# System Architecture & Design Blueprint — `go-app-kit` (`v0.18.0`)
 
 > **Step 2 of the Mandatory Grounding Order** (`AGENTS.md` -> **`docs/ARCHITECTURE.md`** -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.17.0`, Go `1.26.0`, `100.0%` statement coverage).
+This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.18.0`, Go `1.26.0`, `100.0%` statement coverage).
 
 ---
 
@@ -14,7 +14,7 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 - **Strict Dependency Isolation**: Enforced on every PR by `./scripts/check_leaf_imports.sh` via `go list -deps` and isolated temporary consumer `go.mod` sandboxes.
 - **Ports & Adapters**: Every external boundary (`outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `outbox.Publisher`, `audit.Store`/`Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`/`Copier`, `scheduler.LeaseStore`/`LeaseRenewer`, `dataport.JobStore`, `avscan.Scanner`, `linkpreview.Fetcher`) is defined as a minimal Go interface with production (`audit/pgstore`, `outbox/pgstore`, `avscan.ClamAVScanner`, `linkpreview.HTTPFetcher`) and zero-dependency in-memory/local implementations.
 - **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.15.0`, `github.com/abeta-dev/go-fintech-india v0.11.0`); local multi-module work uses a caller-owned `go.work`.
-- **Strict `N + 2` Deprecation Contract**: Legacy `pdf.WkhtmlRenderer` / `pdf.NewWkhtmlRenderer` (deprecated since `v0.8.0`, remove in `>= v0.10.0`), `audit.NewPGRecorder` (deprecated since `v0.14.0`, remove in `>= v0.16.0`), and `outbox.NewPGStore` (deprecated since `v0.14.0`, remove in `>= v0.16.0`) are enforced by `./scripts/check_deprecation.sh` and [`docs/VERSIONING.md`](VERSIONING.md).
+- **Strict `N + 2` Deprecation Contract**: Legacy `pdf.WkhtmlRenderer` / `pdf.NewWkhtmlRenderer` (deprecated since `v0.8.0`, remove in `>= v0.10.0`) is enforced by `./scripts/check_deprecation.sh` and [`docs/VERSIONING.md`](VERSIONING.md). Legacy `audit.NewPGRecorder` and `outbox.NewPGStore` (previously deprecated in `v0.14.0`) were retired in `v0.18.0`.
 
 ---
 
@@ -63,8 +63,10 @@ flowchart TB
 | **`dataport`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-dataport/SKILL.md`](../skills/go-app-kit-dataport/SKILL.md) |
 | **`avscan`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-avscan/SKILL.md`](../skills/go-app-kit-avscan/SKILL.md) |
 | **`linkpreview`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-linkpreview/SKILL.md`](../skills/go-app-kit-linkpreview/SKILL.md) |
-| **`audit`** (+ `audit/pgstore`) | Forbidden (adapter imports parent only) | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
-| **`outbox`** (+ `outbox/pgstore`) | Forbidden (adapter imports parent only) | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-outbox/SKILL.md`](../skills/go-app-kit-outbox/SKILL.md) |
+| **`audit`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
+| **`audit/pgstore`** | Parent `audit` only | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
+| **`outbox`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-outbox/SKILL.md`](../skills/go-app-kit-outbox/SKILL.md) |
+| **`outbox/pgstore`** | Parent `outbox` only | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-outbox/SKILL.md`](../skills/go-app-kit-outbox/SKILL.md) |
 
 ---
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
@@ -312,11 +313,11 @@ func TestVerifyChain(t *testing.T) {
 	})
 }
 
-func TestVerifyChain_PGRecorderRoundtrip(t *testing.T) {
-	mockDB := &mockDBOperator{}
-	recorder, err := audit.NewPGRecorder(audit.Config{DB: mockDB})
+func TestVerifyChain_MemoryRecorderRoundtrip(t *testing.T) {
+	store := audit.NewMemoryStore()
+	recorder, err := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersionV1))
 	if err != nil {
-		t.Fatalf("NewPGRecorder failed: %v", err)
+		t.Fatalf("NewRecorder failed: %v", err)
 	}
 	defer recorder.Close()
 
@@ -343,58 +344,18 @@ func TestVerifyChain_PGRecorderRoundtrip(t *testing.T) {
 		}
 	}
 
-	// Rehydrate audit.Event rows directly from persisted SQL args (JSONB metadata only).
-	mockDB.mu.Lock()
-	rows := make([][]any, len(mockDB.executedArgs))
-	copy(rows, mockDB.executedArgs)
-	mockDB.mu.Unlock()
-
-	if len(rows) != 4 {
-		t.Fatalf("expected 4 persisted rows, got %d", len(rows))
-	}
-
-	rehydrated := make([]audit.Event, 0, len(rows))
-	for i, args := range rows {
-		metaBytes, ok := args[13].([]byte)
-		if !ok {
-			t.Fatalf("row %d: expected []byte metadata at args[13], got %T", i, args[13])
-		}
-		var meta map[string]string
-		if err := json.Unmarshal(metaBytes, &meta); err != nil {
-			t.Fatalf("row %d: failed to unmarshal metadata: %v", i, err)
-		}
-		rehydrated = append(rehydrated, audit.Event{
-			ID: args[0].(uuid.UUID),
-			Actor: audit.Actor{
-				ID:        args[1].(string),
-				Email:     args[2].(string),
-				Role:      args[3].(string),
-				IPAddress: args[4].(string),
-				UserAgent: args[5].(string),
-			},
-			Action:     args[6].(string),
-			EntityType: args[7].(string),
-			EntityID:   args[8].(string),
-			Comment:    args[12].(string),
-			Metadata:   meta,
-			CreatedAt:  args[14].(time.Time),
-		})
-	}
-
-	// 1. Full genesis chain verification passes via JSONB metadata fallback
+	rehydrated := store.Events()
 	res := audit.VerifyChain(rehydrated, "")
 	if !res.Valid || res.Checked != 4 || res.FailedIndex != -1 || res.Err != nil {
-		t.Fatalf("expected valid PGRecorder roundtrip chain, got %+v", res)
+		t.Fatalf("expected valid Recorder roundtrip chain, got %+v", res)
 	}
 
-	// 2. Deleting an interior row breaks the chain with ErrPrevHashMismatch
 	gapped := []audit.Event{rehydrated[0], rehydrated[2], rehydrated[3]}
 	gapRes := audit.VerifyChain(gapped, "")
 	if gapRes.Valid || !errors.Is(gapRes.Err, audit.ErrPrevHashMismatch) || gapRes.FailedIndex != 1 {
 		t.Fatalf("expected ErrPrevHashMismatch at index 1 for missing middle row, got %+v", gapRes)
 	}
 
-	// 3. Mutating a rehydrated row's comment triggers ErrHashMismatch
 	tampered := make([]audit.Event, len(rehydrated))
 	copy(tampered, rehydrated)
 	tampered[2].Comment = "forged post-hoc note"
@@ -402,4 +363,122 @@ func TestVerifyChain_PGRecorderRoundtrip(t *testing.T) {
 	if tamperRes.Valid || !errors.Is(tamperRes.Err, audit.ErrHashMismatch) || tamperRes.FailedIndex != 2 {
 		t.Fatalf("expected ErrHashMismatch at index 2 for tampered row, got %+v", tamperRes)
 	}
+}
+
+func TestVerifyChainAcrossEpochs_PersistedV1Fixture(t *testing.T) {
+	raw, err := os.ReadFile("testdata/v1_chain.json")
+	if err != nil {
+		t.Fatalf("read persisted v1 fixture: %v", err)
+	}
+	var legacy []audit.Event
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		t.Fatalf("unmarshal v1 fixture: %v", err)
+	}
+	if len(legacy) != 3 {
+		t.Fatalf("expected 3 legacy v1 events, got %d", len(legacy))
+	}
+
+	// Legacy fixture still verifies with VerifyChain.
+	if res := audit.VerifyChain(legacy, ""); !res.Valid || res.Checked != 3 {
+		t.Fatalf("VerifyChain on v1 fixture failed: %+v", res)
+	}
+
+	// Seed a MemoryStore with persisted v1 records, then start a V2 Recorder on top of it.
+	store := audit.NewMemoryStore()
+	ctx := context.Background()
+	for _, ev := range legacy {
+		if err := store.Append(ctx, ev); err != nil {
+			t.Fatalf("seed Append: %v", err)
+		}
+	}
+	v2Rec, err := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersionV2))
+	if err != nil {
+		t.Fatalf("NewRecorder v2: %v", err)
+	}
+	defer v2Rec.Close()
+
+	migrationEvt := audit.NewEvent(ctx, "MIGRATION_OP_1", "Invoice", "INV-V2-001", nil, map[string]any{"status": "ISSUED"})
+	migrationEvt.TenantID = "tenant-mig"
+	migrationEvt.Metadata[audit.MetadataHashEpochKey] = audit.HashEpochV1ToV2
+	if err := v2Rec.Record(ctx, migrationEvt); err != nil {
+		t.Fatalf("Record migration event: %v", err)
+	}
+	followUp := audit.NewEvent(ctx, "POST_MIGRATION_OP_2", "Invoice", "INV-V2-002", nil, map[string]any{"status": "PAID"})
+	followUp.TenantID = "tenant-mig"
+	if err := v2Rec.Record(ctx, followUp); err != nil {
+		t.Fatalf("Record follow-up event: %v", err)
+	}
+
+	all := store.EventsByTenant("tenant-mig")
+	if len(all) != 5 {
+		t.Fatalf("expected 5 total events across epoch, got %d", len(all))
+	}
+	if all[3].Metadata[audit.MetadataHashEpochKey] != audit.HashEpochV1ToV2 {
+		t.Fatalf("expected epoch marker %q on transition event", audit.HashEpochV1ToV2)
+	}
+	if res := audit.VerifyChainAcrossEpochs(all, ""); !res.Valid || res.Checked != 5 || res.FailedIndex != -1 {
+		t.Fatalf("VerifyChainAcrossEpochs failed on valid v1->v2 chain: %+v", res)
+	}
+
+	// Explicit "v1" / "1" and "2" metadata tags resolve correctly.
+	if v, err := audit.ResolveHashVersion(audit.Event{Metadata: map[string]string{"hash_version": "1"}}); err != nil || v != audit.HashVersionV1 {
+		t.Fatalf("expected v1, got %v err=%v", v, err)
+	}
+	if v, err := audit.ResolveHashVersion(audit.Event{Metadata: map[string]string{"hash_version": "2"}}); err != nil || v != audit.HashVersionV2 {
+		t.Fatalf("expected v2, got %v err=%v", v, err)
+	}
+	if _, err := audit.ComputeHashForVersion(audit.HashVersion(99), "", audit.Event{}); !errors.Is(err, audit.ErrUnsupportedHashVersion) {
+		t.Fatalf("expected ErrUnsupportedHashVersion, got %v", err)
+	}
+
+	// Failure cases across epoch verification.
+	t.Run("missing hash", func(t *testing.T) {
+		bad := append([]audit.Event(nil), all...)
+		bad[1].Metadata = map[string]string{"prev_hash": bad[1].Metadata["prev_hash"]}
+		if res := audit.VerifyChainAcrossEpochs(bad, ""); res.Valid || !errors.Is(res.Err, audit.ErrEmptyHash) || res.FailedIndex != 1 {
+			t.Fatalf("expected ErrEmptyHash at index 1, got %+v", res)
+		}
+	})
+	t.Run("unsupported hash version", func(t *testing.T) {
+		bad := append([]audit.Event(nil), all...)
+		bad[3].Metadata = map[string]string{"hash_version": "v9", "prev_hash": all[3].PrevHash, "hash": all[3].Hash}
+		if res := audit.VerifyChainAcrossEpochs(bad, ""); res.Valid || !errors.Is(res.Err, audit.ErrUnsupportedHashVersion) || res.FailedIndex != 3 {
+			t.Fatalf("expected ErrUnsupportedHashVersion at index 3, got %+v", res)
+		}
+	})
+	t.Run("forbidden downgrade v2 to v1", func(t *testing.T) {
+		downgrade := audit.Event{
+			ID:        uuid.New(),
+			TenantID:  "tenant-mig",
+			Action:    "DOWNGRADE",
+			CreatedAt: time.Now().UTC(),
+		}
+		downgrade.PrevHash = all[4].Hash
+		downgrade.Hash = audit.ComputeHash(downgrade.PrevHash, downgrade)
+		chain := append(append([]audit.Event(nil), all...), downgrade)
+		if res := audit.VerifyChainAcrossEpochs(chain, ""); res.Valid || !errors.Is(res.Err, audit.ErrHashVersionDowngrade) || res.FailedIndex != 5 {
+			t.Fatalf("expected ErrHashVersionDowngrade at index 5, got %+v", res)
+		}
+	})
+	t.Run("broken cross-epoch link", func(t *testing.T) {
+		bad := append([]audit.Event(nil), all...)
+		bad[3].PrevHash = "broken-link"
+		if res := audit.VerifyChainAcrossEpochs(bad, ""); res.Valid || !errors.Is(res.Err, audit.ErrPrevHashMismatch) || res.FailedIndex != 3 {
+			t.Fatalf("expected ErrPrevHashMismatch at index 3, got %+v", res)
+		}
+	})
+	t.Run("unmarshalable v2 state", func(t *testing.T) {
+		bad := append([]audit.Event(nil), all...)
+		bad[4].AfterState = map[string]any{"bad": make(chan int)}
+		if res := audit.VerifyChainAcrossEpochs(bad, ""); res.Valid || res.Err == nil || res.FailedIndex != 4 {
+			t.Fatalf("expected marshal error at index 4, got %+v", res)
+		}
+	})
+	t.Run("tampered v2 payload", func(t *testing.T) {
+		bad := append([]audit.Event(nil), all...)
+		bad[4].AfterState = map[string]any{"status": "TAMPERED"}
+		if res := audit.VerifyChainAcrossEpochs(bad, ""); res.Valid || !errors.Is(res.Err, audit.ErrHashMismatch) || res.FailedIndex != 4 {
+			t.Fatalf("expected ErrHashMismatch at index 4, got %+v", res)
+		}
+	})
 }
