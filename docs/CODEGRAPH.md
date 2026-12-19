@@ -1,14 +1,14 @@
-# CodeGraph & Exported Symbol Index — `go-app-kit` (v0.15.1)
+# CodeGraph & Exported Symbol Index — `go-app-kit` (v0.16.0)
 
 > **Step 5 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> **`docs/CODEGRAPH.md`** -> targeted source reads only for verification).
 
-This deterministic AST index maps every production package, internal/external dependency edge, and exported symbol with exact `file:line` coordinates for `github.com/abeta-dev/go-app-kit` (`v0.15.1`, Go `1.26.0`). Use it to jump directly to verified targets instead of scanning entire source trees.
+This deterministic AST index maps every production package, internal/external dependency edge, and exported symbol with exact `file:line` coordinates for `github.com/abeta-dev/go-app-kit` (`v0.16.0`, Go `1.26.0`). Use it to jump directly to verified targets instead of scanning entire source trees.
 
 ## 1. Graph Summary
 
 | Metric | Measured Value |
 | :--- | :--- |
-| **Module** | `github.com/abeta-dev/go-app-kit` (`v0.15.1`) |
+| **Module** | `github.com/abeta-dev/go-app-kit` (`v0.16.0`) |
 | **Indexed Go Packages** | `15` (`12` Depth-0 internal leaf packages + `2` driver adapter subpackages + `examples/invoice_service`) |
 | **Exported AST Symbols** | `685` (types, interfaces, structs, functions, methods, consts, vars) |
 | **Distinct External Packages Imported** | `10` |
@@ -140,3 +140,14 @@ Before reading full source files, verify a symbol signature directly with `go do
 ```bash
 go doc github.com/abeta-dev/go-app-kit/<pkg>.<SymbolName>
 ```
+
+## 5. Optional Adapter Submodules (separate Go modules)
+
+Submodules are excluded from the root graph above (`go list ./...` never enters a nested `go.mod`), so the root module stays free of their heavy drivers (enforced by `./scripts/check_submodules.sh`). Their exported symbols are indexed separately.
+
+### `mongo` — optional submodule `github.com/abeta-dev/go-app-kit/mongo` (61 symbols)
+
+- **Module**: separate `go.mod` (`go.mongodb.org/mongo-driver/v2`); imports `audit`, `outbox`, `scheduler` from the published root module and `featureflag` / `idempotency` from `go-libs`.
+- **Types / Interfaces / Structs**: `AuditStore` (`mongo/audit.go:34`), `FeatureFlagStore` (`mongo/featureflag.go:23`), `FeatureFlagOption` (`mongo/featureflag.go:32`), `IdempotencyStore` (`mongo/idempotency.go:49`), `IdempotencyOption` (`mongo/idempotency.go:60`), `LeaseStore` (`mongo/lease.go:19`), `LeaseOption` (`mongo/lease.go:30`), `OutboxStore` (`mongo/outbox.go:28`), `OutboxOption` (`mongo/outbox.go:41`)
+- **Functions / Methods**: `NewAuditStore` (`mongo/audit.go:41`), `EnsureAuditIndexes` (`mongo/audit.go:67`), `*AuditStore.Append` (`mongo/audit.go:87`), `*AuditStore.LastHash` (`mongo/audit.go:128`), `*AuditStore.ListByTenant` (`mongo/audit.go:170`), `*AuditStore.ListByTenantAfter` (`mongo/audit.go:178`), `WithFeatureFlagClock` (`mongo/featureflag.go:35`), `NewFeatureFlagStore` (`mongo/featureflag.go:44`), `EnsureFeatureFlagIndexes` (`mongo/featureflag.go:67`), `*FeatureFlagStore.LoadFlags` (`mongo/featureflag.go:92`), `*FeatureFlagStore.LoadOverrides` (`mongo/featureflag.go:112`), `*FeatureFlagStore.UpsertFlag` (`mongo/featureflag.go:146`), `*FeatureFlagStore.SetOverride` (`mongo/featureflag.go:178`), `*FeatureFlagStore.DeleteOverride` (`mongo/featureflag.go:211`), `WithIdempotencyLockTTL` (`mongo/idempotency.go:64`), `WithIdempotencyResponseTTL` (`mongo/idempotency.go:78`), `WithIdempotencyClock` (`mongo/idempotency.go:91`), `NewIdempotencyStore` (`mongo/idempotency.go:100`), `EnsureIdempotencyIndexes` (`mongo/idempotency.go:126`), `*IdempotencyStore.Lock` (`mongo/idempotency.go:213`), `*IdempotencyStore.Save` (`mongo/idempotency.go:313`), `*IdempotencyStore.Unlock` (`mongo/idempotency.go:354`), `*IdempotencyStore.Delete` (`mongo/idempotency.go:370`), `WithLeaseClock` (`mongo/lease.go:33`), `NewLeaseStore` (`mongo/lease.go:42`), `EnsureLeaseIndexes` (`mongo/lease.go:61`), `*LeaseStore.TryAcquire` (`mongo/lease.go:89`), `*LeaseStore.Renew` (`mongo/lease.go:162`), `*LeaseStore.Release` (`mongo/lease.go:193`), `WithOutboxLeaseDuration` (`mongo/outbox.go:44`), `WithOutboxClock` (`mongo/outbox.go:56`), `NewOutboxStore` (`mongo/outbox.go:65`), `EnsureOutboxIndexes` (`mongo/outbox.go:114`), `*OutboxStore.Enqueue` (`mongo/outbox.go:172`), `*OutboxStore.FetchPendingBatch` (`mongo/outbox.go:257`), `*OutboxStore.MarkPublished` (`mongo/outbox.go:371`), `*OutboxStore.MarkFailed` (`mongo/outbox.go:394`), `*OutboxStore.Reschedule` (`mongo/outbox.go:410`)
+- **Constants / Vars**: `DefaultAuditCollection` (`mongo/audit.go:18`), `DefaultAuditListLimit` (`mongo/audit.go:21`), `ErrNilCollection` (`mongo/collection.go:15`), `DefaultFlagCollection` (`mongo/featureflag.go:17`), `DefaultOverrideCollection` (`mongo/featureflag.go:18`), `DefaultIdempotencyCollection` (`mongo/idempotency.go:18`), `DefaultLockTTL` (`mongo/idempotency.go:20`), `DefaultResponseTTL` (`mongo/idempotency.go:22`), `ErrEmptyKey` (`mongo/idempotency.go:32`), `ErrInvalidTTL` (`mongo/idempotency.go:34`), `ErrIdempotencyLockLost` (`mongo/idempotency.go:37`), `ErrIdempotencyContended` (`mongo/idempotency.go:40`), `DefaultLeaseCollection` (`mongo/lease.go:14`), `DefaultOutboxCollection` (`mongo/outbox.go:15`)

@@ -1,0 +1,564 @@
+//go:build integration
+
+package mongo
+
+import (
+	"context"
+	"errors"
+	"os"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/abeta-dev/go-app-kit/audit"
+	"github.com/abeta-dev/go-app-kit/outbox"
+	"github.com/abeta-dev/go-libs/featureflag"
+	"github.com/abeta-dev/go-libs/idempotency"
+	"github.com/google/uuid"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	mdb "go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+// testDB connects to MONGO_TEST_URL (for example mongodb://127.0.0.1:27017) and returns an
+// isolated database that is dropped on cleanup. When REQUIRE_INTEGRATION=1 is set, missing
+// MONGO_TEST_URL or an unreachable MongoDB fails the test loudly instead of skipping.
+func testDB(t *testing.T) *mdb.Database {
+	t.Helper()
+	requireIntegration := os.Getenv("REQUIRE_INTEGRATION") == "1"
+	uri := os.Getenv("MONGO_TEST_URL")
+	if uri == "" {
+		if requireIntegration {
+			t.Fatal("REQUIRE_INTEGRATION=1 but MONGO_TEST_URL is not set")
+		}
+		t.Skip("MONGO_TEST_URL not set; skipping MongoDB integration test")
+	}
+	client, err := mdb.Connect(options.Client().ApplyURI(uri).SetServerSelectionTimeout(5 * time.Second))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	db := client.Database("gak_it_" + uuid.NewString()[:8])
+	t.Cleanup(func() {
+		_ = db.Drop(context.Background())
+		_ = client.Disconnect(context.Background())
+	})
+	if err := client.Ping(context.Background(), nil); err != nil {
+		if requireIntegration {
+			t.Fatalf("REQUIRE_INTEGRATION=1 but MongoDB is unreachable: %v", err)
+		}
+		t.Skipf("MongoDB unreachable: %v", err)
+	}
+	return db
+}
+
+func TestIntegrationLeaseMultiReplica(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	coll := db.Collection(DefaultLeaseCollection)
+	if err := EnsureLeaseIndexes(ctx, coll); err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewLeaseStore(coll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := NewLeaseStore(coll)
+
+	// Exactly one of many contenders wins a fresh lease.
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Add(1)
+		node := "node-a"
+		store := a
+		if i%2 == 1 {
+			node, store = "node-b", b
+		}
+		go func() {
+			defer wg.Done()
+			_, err := store.TryAcquire(ctx, "sla-watcher", node, time.Now(), time.Minute)
+			if err != nil {
+				t.Errorf("acquire: %v", err)
+				return
+			}
+		}()
+	}
+	wg.Wait()
+	// The same node may legitimately re-acquire (renew semantics); what matters is a single stored holder.
+	var held struct {
+		NodeID string `bson:"node_id"`
+	}
+	if err := coll.FindOne(ctx, bson.D{{Key: "_id", Value: "sla-watcher"}}).Decode(&held); err != nil || held.NodeID == "" {
+		t.Fatalf("lease document missing: %v", err)
+	}
+	other, otherNode := b, "node-b"
+	if held.NodeID == "node-b" {
+		other, otherNode = a, "node-a"
+	}
+	if ok, err := other.TryAcquire(ctx, "sla-watcher", otherNode, time.Now(), time.Minute); err != nil || ok {
+		t.Fatalf("second replica must not steal a live lease: %v %v", ok, err)
+	}
+
+	holder, holderNode := a, "node-a"
+	if held.NodeID == "node-b" {
+		holder, holderNode = b, "node-b"
+	}
+	if ok, err := holder.Renew(ctx, "sla-watcher", holderNode, time.Minute); err != nil || !ok {
+		t.Fatalf("holder renew: %v %v", ok, err)
+	}
+	if ok, err := other.Renew(ctx, "sla-watcher", otherNode, time.Minute); err != nil || ok {
+		t.Fatalf("non-holder renew must fail: %v %v", ok, err)
+	}
+	if err := other.Release(ctx, "sla-watcher", otherNode); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := other.TryAcquire(ctx, "sla-watcher", otherNode, time.Now(), time.Minute); ok {
+		t.Fatal("non-holder release must not free the lease")
+	}
+	if err := holder.Release(ctx, "sla-watcher", holderNode); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := other.TryAcquire(ctx, "sla-watcher", otherNode, time.Now(), time.Minute); err != nil || !ok {
+		t.Fatalf("released lease must be acquirable: %v %v", ok, err)
+	}
+
+	// Expired leases are taken over; expired leases cannot be renewed.
+	if ok, err := holder.TryAcquire(ctx, "vault-purge", holderNode, time.Now().Add(-time.Hour), time.Minute); err != nil || !ok {
+		t.Fatal("seed expired lease", err)
+	}
+	if ok, err := other.Renew(ctx, "vault-purge", holderNode, time.Minute); err != nil || ok {
+		t.Fatalf("expired lease cannot be renewed: %v %v", ok, err)
+	}
+	if ok, err := other.TryAcquire(ctx, "vault-purge", otherNode, time.Now(), time.Minute); err != nil || !ok {
+		t.Fatalf("expired lease must be taken over: %v %v", ok, err)
+	}
+	// Server-time zero-now TryAcquire path works end-to-end against real MongoDB $$NOW.
+	if ok, err := holder.TryAcquire(ctx, "server-clock-job", holderNode, time.Time{}, time.Minute); err != nil || !ok {
+		t.Fatalf("server-time fresh acquire: %v %v", ok, err)
+	}
+	if ok, err := other.TryAcquire(ctx, "server-clock-job", otherNode, time.Time{}, time.Minute); err != nil || ok {
+		t.Fatalf("server-time held lease must block second node: %v %v", ok, err)
+	}
+}
+
+func TestIntegrationOutboxLifecycle(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	coll := db.Collection(DefaultOutboxCollection)
+	if err := EnsureOutboxIndexes(ctx, coll); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewOutboxStore(coll, WithOutboxLeaseDuration(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range 3 {
+		ev, _ := outbox.NewEvent("order", "o"+string(rune('1'+i)), "created", map[string]int{"n": i})
+		if err := s.Enqueue(ctx, *ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	batch, err := s.FetchPendingBatch(ctx, 2)
+	if err != nil || len(batch) != 2 {
+		t.Fatalf("batch: %d %v", len(batch), err)
+	}
+	if batch[0].AggregateID != "o1" || batch[0].LeaseToken == nil || batch[0].Status != outbox.StatusProcessing {
+		t.Fatalf("oldest first + leased: %+v", batch[0])
+	}
+	// A concurrent relay must not receive leased events.
+	rest, err := s.FetchPendingBatch(ctx, 10)
+	if err != nil || len(rest) != 1 || rest[0].AggregateID != "o3" {
+		t.Fatalf("remaining: %v %v", rest, err)
+	}
+
+	if err := s.MarkPublished(ctx, batch[0].ID, uuid.New()); !errors.Is(err, outbox.ErrLeaseExpired) {
+		t.Fatalf("wrong token must be fenced: %v", err)
+	}
+	if err := s.MarkPublished(ctx, batch[0].ID, *batch[0].LeaseToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkFailed(ctx, batch[1].ID, "transient", time.Now().Add(-time.Second), false, *batch[1].LeaseToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reschedule(ctx, rest[0].ID, time.Now().Add(-time.Second), "deferred", *rest[0].LeaseToken); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := s.FetchPendingBatch(ctx, 10)
+	if err != nil || len(retry) != 2 {
+		t.Fatalf("retryable events: %v %v", retry, err)
+	}
+	for _, e := range retry {
+		if e.ID == batch[1].ID && (e.RetryCount != 1 || e.LastError != "transient") {
+			t.Fatalf("MarkFailed must count a retry: %+v", e)
+		}
+		if e.ID == rest[0].ID && (e.RetryCount != 0 || e.LastError != "deferred") {
+			t.Fatalf("Reschedule must not consume a retry: %+v", e)
+		}
+	}
+	if err := s.MarkFailed(ctx, retry[0].ID, "fatal", time.Now(), true); err != nil {
+		t.Fatal(err)
+	}
+	var dead outboxDoc
+	if err := coll.FindOne(ctx, bson.D{{Key: "_id", Value: retry[0].ID.String()}}).Decode(&dead); err != nil || dead.Status != string(outbox.StatusDeadLetter) {
+		t.Fatalf("dead letter: %+v %v", dead, err)
+	}
+	// Terminal events (PUBLISHED / DEAD_LETTER) cannot be resurrected by unfenced transitions.
+	if err := s.MarkFailed(ctx, batch[0].ID, "stale", time.Now(), false); !errors.Is(err, outbox.ErrLeaseExpired) {
+		t.Fatalf("unfenced MarkFailed must not resurrect PUBLISHED event: %v", err)
+	}
+	if err := s.Reschedule(ctx, retry[0].ID, time.Now(), "stale"); !errors.Is(err, outbox.ErrLeaseExpired) {
+		t.Fatalf("unfenced Reschedule must not resurrect DEAD_LETTER event: %v", err)
+	}
+
+	// An expired lease makes the event claimable again.
+	short, _ := NewOutboxStore(coll, WithOutboxClock(func() time.Time { return time.Now().Add(time.Hour) }))
+	again, err := short.FetchPendingBatch(ctx, 10)
+	if err != nil || len(again) != 1 {
+		t.Fatalf("expired lease reclaim: %v %v", again, err)
+	}
+}
+
+func TestIntegrationOutboxDedupe(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	coll := db.Collection(DefaultOutboxCollection)
+	if err := EnsureOutboxIndexes(ctx, coll); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := NewOutboxStore(coll)
+
+	mk := func(payload string) outbox.Event {
+		ev, _ := outbox.NewEvent("vault", "v1", "purge", payload)
+		ev.DedupeKey = "vault-v1-purge"
+		return *ev
+	}
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := s.Enqueue(ctx, mk(string(rune('a'+i)))); err != nil {
+				t.Errorf("enqueue: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	n, err := coll.CountDocuments(ctx, bson.D{{Key: "dedupe_key", Value: "vault-v1-purge"}})
+	if err != nil || n != 1 {
+		t.Fatalf("pending events with one dedupe key must coalesce to a single row: %d %v", n, err)
+	}
+
+	// Lease the row, enqueue a newer PENDING one, then fail the first: the dedupe key
+	// is cleared instead of livelocking on the unique index.
+	first, err := s.FetchPendingBatch(ctx, 1)
+	if err != nil || len(first) != 1 {
+		t.Fatalf("lease: %v %v", first, err)
+	}
+	if err := s.Enqueue(ctx, mk("newer")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkFailed(ctx, first[0].ID, "retry", time.Now(), false, *first[0].LeaseToken); err != nil {
+		t.Fatalf("retry write must survive the dedupe collision: %v", err)
+	}
+	var back outboxDoc
+	if err := coll.FindOne(ctx, bson.D{{Key: "_id", Value: first[0].ID.String()}}).Decode(&back); err != nil || back.DedupeKey != "" || back.Status != string(outbox.StatusPending) {
+		t.Fatalf("collision must clear dedupe_key: %+v %v", back, err)
+	}
+	if err := s.Enqueue(ctx, outbox.Event{ID: first[0].ID}); err == nil {
+		t.Fatal("duplicate _id must be rejected")
+	}
+}
+
+func TestIntegrationAuditChain(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	coll := db.Collection(DefaultAuditCollection)
+	if err := EnsureAuditIndexes(ctx, coll); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewAuditStore(coll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, err := store.LastHash(ctx, "tenant"); err != nil || h != "" {
+		t.Fatalf("empty tail: %q %v", h, err)
+	}
+	rec, err := audit.NewRecorder(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Close()
+	sameInstant := time.Now().UTC().Truncate(time.Microsecond)
+	const largeInt64 int64 = 9007199254740993
+	for i := range 5 {
+		ev := audit.Event{
+			TenantID: "tenant", Actor: audit.Actor{ID: "u"}, Action: "UPDATE", EntityType: "doc", EntityID: "d",
+			AfterState: map[string]any{"i": i, "big_id": largeInt64, "nested": map[string]any{"ok": true}},
+			CreatedAt:  sameInstant,
+		}
+		if err := rec.Record(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tail, err := store.LastHash(ctx, "tenant")
+	if err != nil || tail == "" {
+		t.Fatalf("tail: %q %v", tail, err)
+	}
+	events, err := store.ListByTenant(ctx, "tenant", 0)
+	if err != nil || len(events) != 5 {
+		t.Fatalf("list: %d %v", len(events), err)
+	}
+	if v := audit.VerifyChainV2(events, ""); !v.Valid {
+		t.Fatalf("same-microsecond chain read back from MongoDB must verify: %+v", v)
+	}
+	// Cursor pagination traverses the chain deterministically.
+	p1, cur, err := store.ListByTenantAfter(ctx, "tenant", "", 2)
+	if err != nil || len(p1) != 2 || cur == "" {
+		t.Fatalf("page 1: %d cur=%q err=%v", len(p1), cur, err)
+	}
+	p2, _, err := store.ListByTenantAfter(ctx, "tenant", cur, 10)
+	if err != nil || len(p2) != 3 {
+		t.Fatalf("page 2: %d err=%v", len(p2), err)
+	}
+	// Multi-replica fork attempt reusing an existing (tenant_id, prev_hash) must fail fast on unique index.
+	forkEv := audit.Event{
+		TenantID: "tenant", Actor: audit.Actor{ID: "u2"}, Action: "FORK", EntityType: "doc", EntityID: "d",
+		PrevHash: events[0].PrevHash, Hash: "forged-fork-hash",
+	}
+	if err := store.Append(ctx, forkEv); err == nil {
+		t.Fatal("partial unique (tenant_id, prev_hash) index must reject concurrent chain fork")
+	}
+	if limited, err := store.ListByTenant(ctx, "tenant", 2); err != nil || len(limited) != 2 {
+		t.Fatalf("limit: %d %v", len(limited), err)
+	}
+	other, _ := store.ListByTenant(ctx, "someone-else", 0)
+	if len(other) != 0 {
+		t.Fatal("tenants are isolated")
+	}
+	// A fresh recorder resumes the chain from the persisted tail.
+	rec2, _ := audit.NewRecorder(store)
+	defer rec2.Close()
+	if err := rec2.Record(ctx, audit.Event{TenantID: "tenant", Actor: audit.Actor{ID: "u"}, Action: "X", EntityType: "doc", EntityID: "d"}); err != nil {
+		t.Fatal(err)
+	}
+	events, _ = store.ListByTenant(ctx, "tenant", 0)
+	if v := audit.VerifyChainV2(events, ""); !v.Valid || len(events) != 6 {
+		t.Fatalf("cold-start chain: %+v", v)
+	}
+}
+
+func TestIntegrationFeatureFlags(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	if err := EnsureFeatureFlagIndexes(ctx, db.Collection(DefaultOverrideCollection)); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewFeatureFlagStore(db.Collection(DefaultFlagCollection), db.Collection(DefaultOverrideCollection))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := featureflag.NewRegistry(store)
+	if err := reg.UpsertFlag(ctx, featureflag.Flag{Key: "beta", Enabled: true, RolloutPct: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.UpsertFlag(ctx, featureflag.Flag{Key: "beta", Enabled: true, RolloutPct: 100, Description: "updated"}); err != nil {
+		t.Fatal(err)
+	}
+	if !reg.IsEnabled(ctx, "t1", "beta") {
+		t.Fatal("globally enabled flag must be on")
+	}
+	if err := reg.SetTenantOverride(ctx, featureflag.Override{TenantID: "t1", FlagKey: "beta", Enabled: false, Reason: "optout"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetTenantOverride(ctx, featureflag.Override{TenantID: "t1", FlagKey: "beta", Enabled: false, Reason: "still"}); err != nil {
+		t.Fatal(err)
+	}
+	if reg.IsEnabled(ctx, "t1", "beta") {
+		t.Fatal("tenant override must win")
+	}
+	flags, err := store.LoadFlags(ctx)
+	if err != nil || len(flags) != 1 || flags[0].Description != "updated" {
+		t.Fatalf("flags: %+v %v", flags, err)
+	}
+	ovs, err := store.LoadOverrides(ctx, "t1")
+	if err != nil || len(ovs) != 1 || ovs[0].Reason != "still" {
+		t.Fatalf("overrides: %+v %v", ovs, err)
+	}
+	if err := reg.DeleteTenantOverride(ctx, "t1", "beta"); err != nil {
+		t.Fatal(err)
+	}
+	reg.Invalidate()
+	if !reg.IsEnabled(ctx, "t1", "beta") {
+		t.Fatal("deleting the override restores the global value")
+	}
+}
+
+func TestIntegrationIdempotency(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	coll := db.Collection(DefaultIdempotencyCollection)
+	if err := EnsureIdempotencyIndexes(ctx, coll); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewIdempotencyStore(coll, WithIdempotencyLockTTL(time.Hour), WithIdempotencyResponseTTL(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var owners atomic.Int32
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			exists, _, err := s.Lock(ctx, "req-1")
+			if err != nil {
+				t.Errorf("lock: %v", err)
+			}
+			if !exists {
+				owners.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if owners.Load() != 1 {
+		t.Fatalf("exactly one caller must own the key, got %d", owners.Load())
+	}
+	if exists, rec, _ := s.Lock(ctx, "req-1"); !exists || rec.Status != idempotency.StatusInProgress {
+		t.Fatalf("in-progress replay: %v %+v", exists, rec)
+	}
+	resp := idempotency.Response{
+		StatusCode: 201,
+		Headers:    map[string][]string{"X-A": {"1", "2"}, "$X-Trace": {"safe-dollar-header"}},
+		Body:       []byte("created"),
+	}
+	if err := s.Save(ctx, "req-1", resp); err != nil {
+		t.Fatal(err)
+	}
+	// Fenced Save must refuse to overwrite an already-COMPLETED record.
+	if err := s.Save(ctx, "req-1", idempotency.Response{StatusCode: 500}); !errors.Is(err, ErrIdempotencyLockLost) {
+		t.Fatalf("Save must not overwrite COMPLETED record: %v", err)
+	}
+	exists, rec, err := s.Lock(ctx, "req-1")
+	if err != nil || !exists || rec.Status != idempotency.StatusCompleted || rec.Response.StatusCode != 201 ||
+		string(rec.Response.Body) != "created" || len(rec.Response.Headers["X-A"]) != 2 ||
+		len(rec.Response.Headers["$X-Trace"]) != 1 {
+		t.Fatalf("completed replay: %v %+v %v", exists, rec, err)
+	}
+	if err := s.Unlock(ctx, "req-1"); err != nil {
+		t.Fatal(err)
+	}
+	if exists, _, _ := s.Lock(ctx, "req-1"); !exists {
+		t.Fatal("Unlock must not remove COMPLETED records")
+	}
+	if err := s.Delete(ctx, "req-1"); err != nil {
+		t.Fatal(err)
+	}
+	// Fenced Save must refuse to resurrect a deleted record.
+	if err := s.Save(ctx, "req-1", resp); !errors.Is(err, ErrIdempotencyLockLost) {
+		t.Fatalf("Save must not resurrect deleted record: %v", err)
+	}
+
+	// Failure path: Unlock frees an in-progress key for retry.
+	if exists, _, _ := s.Lock(ctx, "req-2"); exists {
+		t.Fatal("fresh key")
+	}
+	if err := s.Unlock(ctx, "req-2"); err != nil {
+		t.Fatal(err)
+	}
+	if exists, _, _ := s.Lock(ctx, "req-2"); exists {
+		t.Fatal("unlocked key must be lockable again")
+	}
+
+	// Expired lock and expired completed response are taken over.
+	past := time.Now().Add(-time.Minute)
+	if _, err := coll.InsertOne(ctx, idempotencyDoc{Key: "stale-lock", Status: "IN_PROGRESS", UpdatedAt: past, ExpiresAt: &past}); err != nil {
+		t.Fatal(err)
+	}
+	if exists, rec, err := s.Lock(ctx, "stale-lock"); err != nil || exists || rec != nil {
+		t.Fatalf("expired lock takeover: %v %v %v", exists, rec, err)
+	}
+	if _, err := coll.InsertOne(ctx, idempotencyDoc{Key: "stale-resp", Status: "COMPLETED", Response: &responseDoc{StatusCode: 200}, UpdatedAt: past, ExpiresAt: &past}); err != nil {
+		t.Fatal(err)
+	}
+	if exists, _, err := s.Lock(ctx, "stale-resp"); err != nil || exists {
+		t.Fatalf("expired response takeover: %v %v", exists, err)
+	}
+	// Safe default TTLs always populate expires_at so crashed workers cannot deadlock keys.
+	defaultStore, err := NewIdempotencyStore(coll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coll.InsertOne(ctx, idempotencyDoc{Key: "stale-2", Status: "IN_PROGRESS", UpdatedAt: past, ExpiresAt: &past}); err != nil {
+		t.Fatal(err)
+	}
+	if exists, _, err := defaultStore.Lock(ctx, "stale-2"); err != nil || exists {
+		t.Fatalf("takeover with default TTL: %v %v", exists, err)
+	}
+	if err := defaultStore.Save(ctx, "stale-2", resp); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := coll.CountDocuments(ctx, bson.D{{Key: "_id", Value: "stale-2"}, {Key: "expires_at", Value: bson.D{{Key: "$type", Value: "date"}}}}); n != 1 {
+		t.Fatal("default TTL must populate expires_at as a BSON Date")
+	}
+}
+
+func TestIntegrationDriverErrorPaths(t *testing.T) {
+	db := testDB(t)
+	coll := db.Collection("errs")
+	d, err := newDriverCollection(coll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := canceledCtx()
+	if err := d.insertOne(ctx, bson.D{{Key: "_id", Value: 1}}); err == nil {
+		t.Error("insertOne must surface driver errors")
+	}
+	if _, err := d.updateOne(ctx, bson.D{}, bson.D{{Key: "$set", Value: bson.D{{Key: "a", Value: 1}}}}, false); err == nil {
+		t.Error("updateOne must surface driver errors")
+	}
+	var doc bson.M
+	if _, err := d.findOne(ctx, bson.D{}, nil, &doc); err == nil {
+		t.Error("findOne must surface driver errors")
+	}
+	if _, err := d.findOneAndUpdate(ctx, bson.D{}, bson.D{{Key: "$set", Value: bson.D{{Key: "a", Value: 1}}}}, nil, &doc); err == nil {
+		t.Error("findOneAndUpdate must surface driver errors")
+	}
+	if _, err := d.deleteOne(ctx, bson.D{}); err == nil {
+		t.Error("deleteOne must surface driver errors")
+	}
+	var docs []bson.M
+	if err := d.find(ctx, bson.D{}, nil, 0, &docs); err == nil {
+		t.Error("find must surface driver errors")
+	}
+	if err := ensureIndexes(ctx, coll, []indexSpec{{Keys: bson.D{{Key: "a", Value: 1}}}}); err == nil {
+		t.Error("ensureIndexes must surface driver errors")
+	}
+
+	// Happy paths for plain and sorted/limited reads.
+	live := context.Background()
+	for i := range 3 {
+		if err := d.insertOne(live, bson.D{{Key: "_id", Value: i}, {Key: "v", Value: i}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.find(live, bson.D{}, bson.D{{Key: "v", Value: -1}}, 2, &docs); err != nil || len(docs) != 2 {
+		t.Fatalf("find: %v %v", docs, err)
+	}
+	if ok, err := d.findOne(live, bson.D{}, bson.D{{Key: "v", Value: -1}}, &doc); err != nil || !ok {
+		t.Fatalf("findOne: %v %v", ok, err)
+	}
+	if ok, err := d.findOne(live, bson.D{{Key: "v", Value: 99}}, nil, &doc); err != nil || ok {
+		t.Fatalf("findOne miss: %v %v", ok, err)
+	}
+	if ok, err := d.findOneAndUpdate(live, bson.D{}, bson.D{{Key: "$set", Value: bson.D{{Key: "x", Value: 1}}}}, bson.D{{Key: "v", Value: 1}}, &doc); err != nil || !ok {
+		t.Fatalf("findOneAndUpdate: %v %v", ok, err)
+	}
+	if n, err := d.deleteOne(live, bson.D{{Key: "v", Value: 0}}); err != nil || n != 1 {
+		t.Fatalf("deleteOne: %d %v", n, err)
+	}
+	if n, err := d.updateOne(live, bson.D{{Key: "_id", Value: "new"}}, bson.D{{Key: "$set", Value: bson.D{{Key: "a", Value: 1}}}}, true); err != nil || n != 1 {
+		t.Fatalf("upsert: %d %v", n, err)
+	}
+}

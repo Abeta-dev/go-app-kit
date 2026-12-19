@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-18
+
+### Added
+- mongo: Added the optional `mongo` adapter submodule (`github.com/abeta-dev/go-app-kit/mongo`, own `go.mod`, `go.mongodb.org/mongo-driver/v2`) so the root module stays driver-free. Ships `LeaseStore` (`NewLeaseStore`, `EnsureLeaseIndexes`, `WithLeaseClock`; `scheduler.LeaseStore` + `scheduler.LeaseRenewer` with server `$$NOW` and sub-ms TTL rounding), `OutboxStore` (`NewOutboxStore`, `EnsureOutboxIndexes`, `WithOutboxLeaseDuration`, `WithOutboxClock`; `outbox.RelayStore` + `outbox.Enqueuer` + `outbox.Rescheduler` with ESR partial polling indexes, server `$$NOW` leasing, mid-batch partial return safety, UUID lease-token + terminal-status fencing, bounded `DedupeKey` coalescing retries, and `Reschedule`), `AuditStore` (`NewAuditStore`, `EnsureAuditIndexes`, `ListByTenant`, `ListByTenantAfter`, `DefaultAuditListLimit`; append-only `audit.Store` over a narrow `appendReader` seam with monotonic UUIDv7 ordering, partial unique `(tenant_id, prev_hash)` fork protection, and `UseNumber()` JSON decoding), `FeatureFlagStore` (`NewFeatureFlagStore`, `EnsureFeatureFlagIndexes`; Unicode/control key validation and `SERVER-14322` concurrent upsert retry), and `IdempotencyStore` (`NewIdempotencyStore`, `EnsureIdempotencyIndexes`, `WithIdempotencyLockTTL`, `WithIdempotencyResponseTTL`, `DefaultLockTTL`, `DefaultResponseTTL`, `ErrEmptyKey`, `ErrInvalidTTL`, `ErrIdempotencyLockLost`, `ErrIdempotencyContended`; server `$$NOW`, fenced `Save`, and BSON-safe header encoding), with `ErrNilCollection` for nil collections.
+
+### Changed
+- governance: Added multi-module release and security coverage across `.github/workflows/release.yml`, `scripts/verify_release.sh`, `scripts/check_tag_readiness.sh`, `scripts/check_version.sh`, `Makefile` (`tag-release` auto-discovering nested `go.mod` submodules for `mongo/vX.Y.Z` tagging, `proxy.golang.org` verification, and isolated consumer builds), `.github/workflows/ci.yml` (`submodules` job against `mongo:7` + `govulncheck` and CycloneDX SBOM across nested submodules), `.github/workflows/codeql.yml` (manual multi-module build), `scripts/check_submodules.sh` (root dependency isolation, `go mod verify`, gofmt, `go vet`, `golangci-lint`, `-race`, `>= 90.0%` offline unit coverage floor, and `100.0%` integration coverage with fail-loudly `REQUIRE_INTEGRATION=1`), `@go-app-kit-mongo-agent` (`mongo/` in `.github/CODEOWNERS` and `.github/module-agents.json`, `skills/go-app-kit-mongo/SKILL.md`), and nested-module-aware linting/coverage in `scripts/module_agent_review.sh`.
+
+### Documentation
+- docs: Added `mongo/README.md`, the optional-submodule sections in `README.md`, `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/VERSIONING.md` (nested-module tag convention), `docs/FLOWS.md`, `docs/CODEGRAPH.md`, `docs/index.html`, `llms.txt`, and `docs/llms.txt`, and synchronized `SECURITY.md` (`0.16.x` Active / Current, `v0.16.0`) and all version references to `v0.16.0`.
+
 ## [0.15.1] - 2026-12-18
 
 ### Changed

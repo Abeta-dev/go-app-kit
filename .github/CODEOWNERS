@@ -122,3 +122,10 @@
 /llms.txt               @umesh0492
 /go.mod                 @umesh0492
 /go.sum                 @umesh0492
+
+# ------------------------------------------------------------------------------
+# @go-app-kit-mongo-agent (skills/go-app-kit-mongo/SKILL.md)
+#    Optional MongoDB adapter submodule (own go.mod, mongo-driver/v2): scheduler
+#    leases, outbox, audit, idempotency and feature-flag stores.
+# ------------------------------------------------------------------------------
+/mongo/                 @umesh0492
