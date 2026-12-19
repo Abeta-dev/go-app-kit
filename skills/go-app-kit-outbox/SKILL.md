@@ -14,7 +14,7 @@ Apply the DDL migrations in order before starting the PostgreSQL outbox store (`
 - `outbox/ddl/002_outbox_concurrency_index.sql` — Creates composite partial index `idx_outbox_poll` for contention-free `SKIP LOCKED` polling and `idx_outbox_aggregate` for entity history lookups.
 - `outbox/ddl/003_outbox_dedupe_key.sql` *(optional)* — Adds `dedupe_key TEXT` and partial unique index `idx_outbox_pending_dedupe_key` when enabling `pgstore.WithDedupeKeySupport(true)`.
 
-> **Driver-Agnostic Ports**: Core `outbox` defines driver-agnostic `RelayStore`, `Enqueuer`, optional `Rescheduler`, and `NewMemoryStore()` so MongoDB, SQLite, or custom backends plug in cleanly. For PostgreSQL, use `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore` (`outbox.NewPGStore` is deprecated since `v0.14.0`, remove in `>= v0.16.0`).
+> **Driver-Agnostic Ports**: Core `outbox` is `pgx`-free and defines driver-agnostic `RelayStore`, `Enqueuer`, optional `Rescheduler`, and `NewMemoryStore()` so MongoDB, SQLite, or custom backends plug in cleanly. For PostgreSQL, use `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore` (legacy `outbox.NewPGStore` / `DBOperator` / `Store` were removed in `v0.18.0`).
 
 ---
 

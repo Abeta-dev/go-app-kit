@@ -1,8 +1,8 @@
-# End-to-End Execution Flows — `go-app-kit` (`v0.17.0`)
+# End-to-End Execution Flows — `go-app-kit` (`v0.18.0`)
 
 > **Step 3 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> **`docs/FLOWS.md`** -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document traces the runtime flows across all 12 packages (and `audit/pgstore` / `outbox/pgstore` adapters) in `github.com/abeta-dev/go-app-kit` (`v0.17.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
+This document traces the runtime flows across all 12 packages (and `audit/pgstore` / `outbox/pgstore` adapters) in `github.com/abeta-dev/go-app-kit` (`v0.18.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
 
 ---
 
@@ -107,7 +107,7 @@ flowchart LR
 1. Domain service constructs `audit.NewEvent(ctx, action, entityType, entityID, before, after)` (with optional `TenantID`).
 2. `ComputeDiff(before, after)` generates a structured field-level change map.
 3. `audit.NewRecorder(store, opts...)` (backed by `audit/pgstore.NewStore`, `audit.NewMemoryStore`, or custom MongoDB/SQLite `audit.Store` adapters) acquires a context-cancelable chain lock, loads the cold tail hash via `store.LastHash(ctx, tenantID)`, computes length-prefixed canonical `ComputeHashV2` (or legacy `ComputeHash` via `WithHashVersion(HashVersionV1)`), persists via `store.Append(ctx, event)`, and **only advances in-memory tail state after persistence commits cleanly**.
-4. Compliance verifiers call `VerifyChainV2(events, initialPrevHash)` (or legacy `VerifyChain` for v1 chains) over chronological or paginated slices: `ResolveEventHashes` extracts `(prevHash, hash)` from direct struct fields or `Metadata["prev_hash"]`/`Metadata["hash"]`, and each link and recomputed SHA-256 digest is checked via `subtle.ConstantTimeCompare`, returning a `ChainVerification` reporting exact `FailedIndex`, `FailedEventID`, `ExpectedHash`, `ActualHash`, and sentinel errors (`ErrEmptyHash`, `ErrPrevHashMismatch`, `ErrHashMismatch`).
+4. Compliance verifiers call `VerifyChainV2(events, initialPrevHash)` (v2-only), `VerifyChain` (legacy v1-only), or `VerifyChainAcrossEpochs(events, initialPrevHash)` (migrated `v1 -> v2` chains, forbidding `v2 -> v1` downgrades with `ErrHashVersionDowngrade`) over chronological or paginated slices: `ResolveEventHashes` extracts `(prevHash, hash)` from direct struct fields or `Metadata["prev_hash"]`/`Metadata["hash"]`, `ResolveHashVersion` selects the digest format via `ComputeHashForVersion`, and each link and recomputed SHA-256 digest is checked via `subtle.ConstantTimeCompare`, returning a `ChainVerification` reporting exact `FailedIndex`, `FailedEventID`, `ExpectedHash`, `ActualHash`, and sentinel errors (`ErrEmptyHash`, `ErrPrevHashMismatch`, `ErrHashMismatch`, `ErrUnsupportedHashVersion`, `ErrHashVersionDowngrade`).
 
 ---
 

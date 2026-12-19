@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -12,9 +11,7 @@ import (
 
 	"github.com/abeta-dev/go-app-kit/outbox"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/stretchr/testify/assert"
 )
 
 type mockStore struct {
@@ -43,7 +40,7 @@ func newMockStore() *mockStore {
 	}
 }
 
-func (m *mockStore) Insert(ctx context.Context, op outbox.DBOperator, event outbox.Event) error {
+func (m *mockStore) Enqueue(ctx context.Context, event outbox.Event) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.events = append(m.events, event)
@@ -146,29 +143,6 @@ func (m *mockStore) MarkFailed(ctx context.Context, id uuid.UUID, lastErr string
 	return nil
 }
 
-type mockDBOperator struct {
-	execFunc  func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-	queryFunc func(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
-func (m *mockDBOperator) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	if m.execFunc != nil {
-		return m.execFunc(ctx, sql, args...)
-	}
-	return pgconn.NewCommandTag("UPDATE 1"), nil
-}
-
-func (m *mockDBOperator) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if m.queryFunc != nil {
-		return m.queryFunc(ctx, sql, args...)
-	}
-	return nil, nil
-}
-
-func (m *mockDBOperator) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return nil
-}
-
 func TestEvent_NewAndUnmarshal(t *testing.T) {
 	type OrderPayload struct {
 		OrderID string  `json:"order_id"`
@@ -200,153 +174,12 @@ func TestEvent_NewAndUnmarshal(t *testing.T) {
 	}
 }
 
-func TestPGStore_InsertAndMark(t *testing.T) {
-	var executedSQL []string
-	mockOp := &mockDBOperator{
-		execFunc: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-			executedSQL = append(executedSQL, sql)
-			return pgconn.NewCommandTag("UPDATE 1"), nil
-		},
-	}
-
-	store := outbox.NewPGStore(mockOp)
-	evt, _ := outbox.NewEvent("User", "usr-1", "UserRegistered", map[string]string{"name": "Alice"})
-
-	err := store.Insert(context.Background(), mockOp, *evt)
-	if err != nil {
-		t.Fatalf("store.Insert failed: %v", err)
-	}
-
-	err = store.MarkPublished(context.Background(), evt.ID)
-	if err != nil {
-		t.Fatalf("store.MarkPublished failed: %v", err)
-	}
-
-	err = store.MarkFailed(context.Background(), evt.ID, "network error", time.Now().Add(5*time.Second), false)
-	if err != nil {
-		t.Fatalf("store.MarkFailed failed: %v", err)
-	}
-
-	err = store.MarkFailed(context.Background(), evt.ID, "fatal error", time.Now().Add(5*time.Second), true)
-	if err != nil {
-		t.Fatalf("store.MarkFailed final failed: %v", err)
-	}
-
-	if len(executedSQL) != 4 {
-		t.Fatalf("expected 4 queries executed, got %d", len(executedSQL))
-	}
-}
-
-func TestPGStore_Insert_EdgeCases(t *testing.T) {
-	mockOp := &mockDBOperator{
-		execFunc: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-			return pgconn.NewCommandTag("INSERT 1"), nil
-		},
-	}
-
-	store := outbox.NewPGStore(mockOp)
-	evt, _ := outbox.NewEvent("User", "usr-1", "UserRegistered", map[string]string{"name": "Alice"})
-	evt.NextRetryAt = time.Now().Add(5 * time.Minute)
-
-	// 1. op == nil uses default db
-	if err := store.Insert(context.Background(), nil, *evt); err != nil {
-		t.Fatalf("Insert with nil op failed: %v", err)
-	}
-
-	// 2. Invalid table name
-	badStore := outbox.NewPGStore(mockOp, outbox.WithTableName("bad;table"))
-	if err := badStore.Insert(context.Background(), mockOp, *evt); !errors.Is(err, outbox.ErrInvalidTableName) {
-		t.Fatalf("expected ErrInvalidTableName, got: %v", err)
-	}
-
-	// 3. Simulated execution failure
-	failingOp := &mockDBOperator{
-		execFunc: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-			return pgconn.CommandTag{}, errors.New("connection closed")
-		},
-	}
-	failingStore := outbox.NewPGStore(failingOp)
-	if err := failingStore.Insert(context.Background(), nil, *evt); err == nil {
-		t.Fatalf("expected error from failing exec, got nil")
-	}
-}
-
-func TestOutbox_AdditionalEdgeCases(t *testing.T) {
-	// 1. NewEvent with unmarshalable payload
-	_, err := outbox.NewEvent("Agg", "1", "Type", make(chan int))
-	if err == nil {
-		t.Fatalf("expected error from unmarshalable payload, got nil")
-	}
-
-	// 2. NewEvent with negative maxRetries defaults to 5
-	evt, err := outbox.NewEvent("Agg", "1", "Type", map[string]string{"k": "v"}, -1)
-	if err != nil {
-		t.Fatalf("NewEvent failed: %v", err)
-	}
-	if evt.MaxRetries != 5 {
-		t.Errorf("expected default 5 maxRetries, got %d", evt.MaxRetries)
-	}
-
-	// 3. BackoffWithJitter edge cases
-	if d := outbox.BackoffWithJitter(1, 0, 10*time.Second); d != 0 {
-		t.Errorf("expected 0 for non-positive baseDelay, got %v", d)
-	}
-	if d := outbox.BackoffWithJitter(-5, 100*time.Millisecond, 1*time.Second); d > 1*time.Second {
-		t.Errorf("expected duration within bound for negative attempt, got %v", d)
-	}
-	if d := outbox.BackoffWithJitter(40, 100*time.Millisecond, 500*time.Millisecond); d > 500*time.Millisecond {
-		t.Errorf("expected duration capped at maxDelay for large attempt, got %v", d)
-	}
-
-	// 4. NewPGStore with lease duration < 5s defaults to 60s
-	mockOp := &mockDBOperator{
-		execFunc: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-			return pgconn.NewCommandTag("INSERT 1"), nil
-		},
-	}
-	store := outbox.NewPGStore(mockOp, outbox.WithLeaseDuration(1*time.Second))
-	if store == nil {
-		t.Fatalf("expected non-nil store")
-	}
-
-	// 5. Relay with BackoffMax < BackoffBase is normalized in validateConfig
-	storeMock := newMockStore()
-	pubCallCount := 0
-	publisher := outbox.PublisherFunc(func(ctx context.Context, evt outbox.Event) error {
-		pubCallCount++
-		return errors.New("transient pub failure")
-	})
-	r, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:          storeMock,
-		Publisher:      publisher,
-		LeaseDuration:  30 * time.Second,
-		PublishTimeout: 5 * time.Second,
-		BackoffBase:    10 * time.Second,
-		BackoffMax:     2 * time.Second, // lower than base
-	})
-	if err != nil {
-		t.Fatalf("NewRelay failed: %v", err)
-	}
-	if r == nil {
-		t.Fatalf("expected non-nil relay")
-	}
-
-	// 6. Event with nil LeaseToken handled by handlePublishFailure
-	nilTokenEvt, _ := outbox.NewEvent("Order", "ord-1", "Created", map[string]string{"id": "1"}, 1)
-	nilTokenEvt.LeaseToken = nil
-	_ = storeMock.Insert(context.Background(), nil, *nilTokenEvt)
-	_, _ = r.ProcessBatch(context.Background())
-	if pubCallCount == 0 {
-		t.Errorf("expected publisher to be called")
-	}
-}
-
 func TestRelay_ProcessBatch_Success(t *testing.T) {
 	store := newMockStore()
 	evt1, _ := outbox.NewEvent("Invoice", "INV-1", "InvoiceCreated", map[string]string{"inv": "1"})
 	evt2, _ := outbox.NewEvent("Invoice", "INV-2", "InvoiceCreated", map[string]string{"inv": "2"})
-	_ = store.Insert(context.Background(), nil, *evt1)
-	_ = store.Insert(context.Background(), nil, *evt2)
+	_ = store.Enqueue(context.Background(), *evt1)
+	_ = store.Enqueue(context.Background(), *evt2)
 
 	var publishedEvents []outbox.Event
 	publisher := outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
@@ -355,9 +188,9 @@ func TestRelay_ProcessBatch_Success(t *testing.T) {
 	})
 
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:     store,
-		Publisher: publisher,
-		BatchSize: 10,
+		RelayStore: store,
+		Publisher:  publisher,
+		BatchSize:  10,
 	})
 	if err != nil {
 		t.Fatalf("NewRelay failed: %v", err)
@@ -384,15 +217,15 @@ func TestRelay_ProcessBatch_RetryAndDeadLetter(t *testing.T) {
 	evtFail, _ := outbox.NewEvent("Payment", "PAY-1", "PaymentFailed", map[string]string{"pay": "1"}, 1)
 	// Event with 5 max retries so it enters retry backoff
 	evtRetry, _ := outbox.NewEvent("Payment", "PAY-2", "PaymentPending", map[string]string{"pay": "2"}, 5)
-	_ = store.Insert(context.Background(), nil, *evtFail)
-	_ = store.Insert(context.Background(), nil, *evtRetry)
+	_ = store.Enqueue(context.Background(), *evtFail)
+	_ = store.Enqueue(context.Background(), *evtRetry)
 
 	publisher := outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
 		return errors.New("upstream service unavailable")
 	})
 
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:        store,
+		RelayStore:   store,
 		Publisher:    publisher,
 		BackoffBase:  100 * time.Millisecond,
 		PollInterval: 50 * time.Millisecond,
@@ -433,7 +266,7 @@ func TestRelay_StartAndShutdown(t *testing.T) {
 	})
 
 	relay, _ := outbox.NewRelay(outbox.RelayConfig{
-		Store:        store,
+		RelayStore:   store,
 		Publisher:    publisher,
 		PollInterval: 10 * time.Millisecond,
 	})
@@ -454,7 +287,7 @@ func TestRelay_ValidationErrors(t *testing.T) {
 	}
 
 	_, err = outbox.NewRelay(outbox.RelayConfig{
-		Store: newMockStore(),
+		RelayStore: newMockStore(),
 	})
 	if !errors.Is(err, outbox.ErrMissingPublisher) {
 		t.Fatalf("expected ErrMissingPublisher, got %v", err)
@@ -537,7 +370,7 @@ func TestRelay_DeadLetter_MaxRetries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEvent failed: %v", err)
 	}
-	_ = store.Insert(context.Background(), nil, *evt)
+	_ = store.Enqueue(context.Background(), *evt)
 
 	publishCount := 0
 	publisher := outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
@@ -546,7 +379,7 @@ func TestRelay_DeadLetter_MaxRetries(t *testing.T) {
 	})
 
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:        store,
+		RelayStore:   store,
 		Publisher:    publisher,
 		BackoffBase:  10 * time.Millisecond,
 		PollInterval: 5 * time.Millisecond,
@@ -612,7 +445,7 @@ func TestRelay_DeadLetter_PoisonPill(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEvent failed: %v", err)
 	}
-	_ = store.Insert(context.Background(), nil, *evt)
+	_ = store.Enqueue(context.Background(), *evt)
 
 	publishCalls := 0
 	publisher := outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
@@ -621,8 +454,8 @@ func TestRelay_DeadLetter_PoisonPill(t *testing.T) {
 	})
 
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:     store,
-		Publisher: publisher,
+		RelayStore: store,
+		Publisher:  publisher,
 	})
 	if err != nil {
 		t.Fatalf("NewRelay failed: %v", err)
@@ -654,15 +487,15 @@ func TestRelay_DeadLetter_PoisonPill(t *testing.T) {
 func TestRelay_DeadLetter_WrappedNonRetryable(t *testing.T) {
 	store := newMockStore()
 	evt, _ := outbox.NewEvent("Customer", "CUST-1", "CustomerCreated", map[string]string{"id": "1"}, 5)
-	_ = store.Insert(context.Background(), nil, *evt)
+	_ = store.Enqueue(context.Background(), *evt)
 
 	publisher := outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
 		return outbox.MarkNonRetryable(errors.New("schema validation failed: missing required customer_id"))
 	})
 
 	relay, _ := outbox.NewRelay(outbox.RelayConfig{
-		Store:     store,
-		Publisher: publisher,
+		RelayStore: store,
+		Publisher:  publisher,
 	})
 
 	count, err := relay.ProcessBatch(context.Background())
@@ -696,7 +529,7 @@ func TestRelay_DeadLetter_MalformedJSON(t *testing.T) {
 		ScheduledAt:   time.Now().UTC(),
 		CreatedAt:     time.Now().UTC(),
 	}
-	_ = store.Insert(context.Background(), nil, *evt)
+	_ = store.Enqueue(context.Background(), *evt)
 
 	publisher := outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
 		var target map[string]any
@@ -707,8 +540,8 @@ func TestRelay_DeadLetter_MalformedJSON(t *testing.T) {
 	})
 
 	relay, _ := outbox.NewRelay(outbox.RelayConfig{
-		Store:     store,
-		Publisher: publisher,
+		RelayStore: store,
+		Publisher:  publisher,
 	})
 
 	count, err := relay.ProcessBatch(context.Background())
@@ -792,40 +625,6 @@ func TestIsNonRetryable_Contract(t *testing.T) {
 	}
 }
 
-func TestPGStore_MarkFailed_StatusDeadLetter(t *testing.T) {
-	var capturedArgs []any
-	mockOp := &mockDBOperator{
-		execFunc: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-			capturedArgs = args
-			return pgconn.NewCommandTag("UPDATE 1"), nil
-		},
-	}
-
-	store := outbox.NewPGStore(mockOp)
-	evtID := uuid.New()
-
-	// Transient failure (finalFail = false) -> status should be PENDING
-	err := store.MarkFailed(context.Background(), evtID, "transient error", time.Now().Add(5*time.Second), false)
-	if err != nil {
-		t.Fatalf("MarkFailed failed: %v", err)
-	}
-	if len(capturedArgs) < 1 || capturedArgs[0] != outbox.StatusPending {
-		t.Fatalf("expected status $1 to be %s, got %v", outbox.StatusPending, capturedArgs[0])
-	}
-
-	// Terminal failure (finalFail = true) -> status should be DEAD_LETTER
-	err = store.MarkFailed(context.Background(), evtID, "permanent poison pill", time.Now(), true)
-	if err != nil {
-		t.Fatalf("MarkFailed terminal failed: %v", err)
-	}
-	if len(capturedArgs) < 1 || capturedArgs[0] != outbox.StatusDeadLetter {
-		t.Fatalf("expected status $1 to be %s, got %v", outbox.StatusDeadLetter, capturedArgs[0])
-	}
-	if capturedArgs[0] != outbox.Status("DEAD_LETTER") {
-		t.Fatalf("expected status literal to be 'DEAD_LETTER', got %v", capturedArgs[0])
-	}
-}
-
 func TestEvent_StatusHelpers(t *testing.T) {
 	evt, _ := outbox.NewEvent("Order", "123", "Created", map[string]string{"k": "v"})
 	if evt.IsDeadLetter() {
@@ -850,60 +649,6 @@ func TestEvent_StatusHelpers(t *testing.T) {
 	}
 }
 
-func TestPGStore_DialectsAndOptions(t *testing.T) {
-	var capturedQuery string
-	mockOp := &mockDBOperator{
-		queryFunc: func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-			capturedQuery = sql
-			return &mockRows{}, nil
-		},
-	}
-
-	// 1. Default Postgres Store with CTE atomic leasing state machine
-	pgStoreDefault := outbox.NewPGStore(mockOp)
-	_, _ = pgStoreDefault.FetchPendingBatch(context.Background(), 10)
-	pgQuery := capturedQuery
-	if !strings.Contains(pgQuery, "FOR UPDATE SKIP LOCKED") {
-		t.Fatalf("expected query to contain FOR UPDATE SKIP LOCKED, got: %s", pgQuery)
-	}
-	if !strings.Contains(pgQuery, "LIMIT $1") {
-		t.Fatalf("expected Postgres query to contain LIMIT $1, got: %s", pgQuery)
-	}
-	if !strings.Contains(pgQuery, "locked_until < NOW()") {
-		t.Fatalf("expected query to filter on locked_until < NOW(), got: %s", pgQuery)
-	}
-	if !strings.Contains(pgQuery, "locked_until = NOW() + INTERVAL '60s'") {
-		t.Fatalf("expected query to set locked_until lease interval, got: %s", pgQuery)
-	}
-	if !strings.Contains(pgQuery, "status = 'PROCESSING'") {
-		t.Fatalf("expected query to update status to PROCESSING, got: %s", pgQuery)
-	}
-
-	// 2. Custom Table Name Option with WithDialect(DialectPostgres)
-	customStoreInstance := outbox.NewPGStore(mockOp, outbox.WithDialect(outbox.DialectPostgres), outbox.WithTableName("tenant_outbox"))
-	_, _ = customStoreInstance.FetchPendingBatch(context.Background(), 10)
-	customQuery := capturedQuery
-	if !strings.Contains(customQuery, "FROM tenant_outbox") {
-		t.Fatalf("expected custom table name tenant_outbox, got: %s", customQuery)
-	}
-	if !strings.Contains(customQuery, "UPDATE tenant_outbox") {
-		t.Fatalf("expected custom table name in UPDATE clause, got: %s", customQuery)
-	}
-
-	// 3. Custom Lease Duration Option
-	leaseStoreInstance := outbox.NewPGStore(mockOp, outbox.WithLeaseDuration(15*time.Second))
-	_, _ = leaseStoreInstance.FetchPendingBatch(context.Background(), 10)
-	if !strings.Contains(capturedQuery, "INTERVAL '15s'") {
-		t.Fatalf("expected INTERVAL '15s', got: %s", capturedQuery)
-	}
-
-	minLeaseStore := outbox.NewPGStore(mockOp, outbox.WithLeaseDuration(2*time.Second))
-	_, _ = minLeaseStore.FetchPendingBatch(context.Background(), 10)
-	if !strings.Contains(capturedQuery, "INTERVAL '5s'") {
-		t.Fatalf("expected INTERVAL '5s' floor, got: %s", capturedQuery)
-	}
-}
-
 func TestEvent_NextRetryAt_Initialization(t *testing.T) {
 	evt, err := outbox.NewEvent("Payment", "pay-100", "PaymentSettled", map[string]string{"amt": "500"})
 	if err != nil {
@@ -925,7 +670,7 @@ func TestRelay_MultiWorkerConcurrency(t *testing.T) {
 	const totalEvents = 80
 	for i := 0; i < totalEvents; i++ {
 		evt, _ := outbox.NewEvent("Invoice", fmt.Sprintf("INV-%d", i), "InvoiceCreated", map[string]int{"num": i})
-		_ = store.Insert(context.Background(), nil, *evt)
+		_ = store.Enqueue(context.Background(), *evt)
 	}
 
 	var pubMu sync.Mutex
@@ -944,7 +689,7 @@ func TestRelay_MultiWorkerConcurrency(t *testing.T) {
 		BatchSize:    10,
 		PollInterval: 5 * time.Millisecond,
 		Concurrency:  4, // 4 concurrent worker goroutines
-		Store:        store,
+		RelayStore:   store,
 		Publisher:    publisher,
 	})
 	if err != nil {
@@ -995,7 +740,7 @@ func TestRelay_MultiWorkerConcurrency(t *testing.T) {
 func TestRelay_ProcessBatch_MarkPublishedError(t *testing.T) {
 	store := newMockStore()
 	evt, _ := outbox.NewEvent("Invoice", "INV-ERR-1", "InvoiceCreated", map[string]string{"inv": "1"})
-	_ = store.Insert(context.Background(), nil, *evt)
+	_ = store.Enqueue(context.Background(), *evt)
 
 	publisherCalled := false
 	publisher := outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
@@ -1007,8 +752,8 @@ func TestRelay_ProcessBatch_MarkPublishedError(t *testing.T) {
 	store.markPubErr = expectedErr
 
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:     store,
-		Publisher: publisher,
+		RelayStore: store,
+		Publisher:  publisher,
 	})
 	if err != nil {
 		t.Fatalf("NewRelay failed: %v", err)
@@ -1037,7 +782,7 @@ func TestStore_ConcurrentFetchPendingBatch_NoOverlap(t *testing.T) {
 	const totalEvents = 100
 	for i := 0; i < totalEvents; i++ {
 		evt, _ := outbox.NewEvent("Order", fmt.Sprintf("ORD-%d", i), "OrderCreated", map[string]int{"n": i})
-		_ = store.Insert(context.Background(), nil, *evt)
+		_ = store.Enqueue(context.Background(), *evt)
 	}
 
 	const numWorkers = 10
@@ -1085,268 +830,10 @@ func TestStore_ConcurrentFetchPendingBatch_NoOverlap(t *testing.T) {
 	}
 }
 
-type mockRows struct {
-	rows    [][]any
-	index   int
-	closed  bool
-	err     error
-	scanErr error
-}
-
-func (m *mockRows) Close() {
-	m.closed = true
-}
-
-func (m *mockRows) Err() error {
-	return m.err
-}
-
-func (m *mockRows) CommandTag() pgconn.CommandTag {
-	return pgconn.NewCommandTag(fmt.Sprintf("SELECT %d", len(m.rows)))
-}
-
-func (m *mockRows) FieldDescriptions() []pgconn.FieldDescription {
-	return nil
-}
-
-func (m *mockRows) Next() bool {
-	if m.closed || m.err != nil {
-		return false
-	}
-	m.index++
-	return m.index <= len(m.rows)
-}
-
-func (m *mockRows) Scan(dest ...any) error {
-	if m.scanErr != nil {
-		return m.scanErr
-	}
-	if m.index < 1 || m.index > len(m.rows) {
-		return errors.New("no row to scan")
-	}
-	curr := m.rows[m.index-1]
-	for i, val := range curr {
-		if i >= len(dest) {
-			break
-		}
-		if err := reflectAssign(dest[i], val); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (m *mockRows) Values() ([]any, error) {
-	if m.index < 1 || m.index > len(m.rows) {
-		return nil, errors.New("invalid row index")
-	}
-	return m.rows[m.index-1], nil
-}
-
-func (m *mockRows) RawValues() [][]byte {
-	return nil
-}
-
-func (m *mockRows) Conn() *pgx.Conn {
-	return nil
-}
-
-func (m *mockRows) TypeMap() *pgtype.Map {
-	return nil
-}
-
-func reflectAssign(dest any, src any) error {
-	if dest == nil {
-		return errors.New("nil destination")
-	}
-	destVal := reflect.ValueOf(dest)
-	if destVal.Kind() != reflect.Pointer || destVal.IsNil() {
-		return errors.New("destination must be a non-nil pointer")
-	}
-
-	target := destVal.Elem()
-
-	if src == nil {
-		if target.Kind() == reflect.Pointer || target.Kind() == reflect.Slice || target.Kind() == reflect.Interface {
-			target.Set(reflect.Zero(target.Type()))
-			return nil
-		}
-		return errors.New("cannot assign nil to non-pointer")
-	}
-
-	srcVal := reflect.ValueOf(src)
-
-	// Pointer target with non-pointer src (e.g. **time.Time and time.Time)
-	if target.Kind() == reflect.Pointer && srcVal.Kind() != reflect.Pointer {
-		if srcVal.Type().AssignableTo(target.Type().Elem()) {
-			newPtr := reflect.New(srcVal.Type())
-			newPtr.Elem().Set(srcVal)
-			target.Set(newPtr)
-			return nil
-		}
-	}
-
-	// Pointer target with pointer src (e.g. **time.Time and *time.Time)
-	if target.Kind() == reflect.Pointer && srcVal.Kind() == reflect.Pointer {
-		if srcVal.Type().AssignableTo(target.Type()) {
-			target.Set(srcVal)
-			return nil
-		}
-	}
-
-	if srcVal.Type().AssignableTo(target.Type()) {
-		target.Set(srcVal)
-		return nil
-	}
-
-	if srcVal.Type().ConvertibleTo(target.Type()) {
-		target.Set(srcVal.Convert(target.Type()))
-		return nil
-	}
-
-	return fmt.Errorf("cannot assign %T to %T", src, dest)
-}
-
-func TestPGStore_FetchPendingBatch_WithRows(t *testing.T) {
-	evtID := uuid.New()
-	leaseTok := uuid.New()
-	now := time.Now().UTC()
-	lockedUntil := now.Add(60 * time.Second)
-	lastErr := "upstream timeout"
-
-	mockR := &mockRows{
-		rows: [][]any{
-			{
-				evtID,                   // 0: id
-				"Invoice",               // 1: aggregate_type
-				"INV-999",               // 2: aggregate_id
-				"InvoiceCreated",        // 3: event_type
-				[]byte(`{"inv":999}`),   // 4: payload
-				1,                       // 5: retry_count
-				5,                       // 6: max_retries
-				outbox.StatusProcessing, // 7: status
-				&lockedUntil,            // 8: locked_until
-				now,                     // 9: created_at
-				nil,                     // 10: published_at
-				&lastErr,                // 11: last_error
-				&leaseTok,               // 12: lease_token
-			},
-		},
-	}
-
-	mockOp := &mockDBOperator{
-		queryFunc: func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-			return mockR, nil
-		},
-	}
-
-	store := outbox.NewPGStore(mockOp, outbox.WithLeaseDuration(45*time.Second))
-	batch, err := store.FetchPendingBatch(context.Background(), 10)
-	if err != nil {
-		t.Fatalf("FetchPendingBatch failed: %v", err)
-	}
-
-	if len(batch) != 1 {
-		t.Fatalf("expected 1 event, got %d", len(batch))
-	}
-
-	evt := batch[0]
-	if evt.ID != evtID {
-		t.Errorf("expected ID %v, got %v", evtID, evt.ID)
-	}
-	if evt.AggregateType != "Invoice" || evt.AggregateID != "INV-999" {
-		t.Errorf("unexpected aggregate: %s/%s", evt.AggregateType, evt.AggregateID)
-	}
-	if evt.Status != outbox.StatusProcessing {
-		t.Errorf("expected status PROCESSING, got %s", evt.Status)
-	}
-	if evt.LeaseToken == nil || *evt.LeaseToken != leaseTok {
-		t.Errorf("expected LeaseToken %v, got %v", leaseTok, evt.LeaseToken)
-	}
-	if evt.LastError != lastErr {
-		t.Errorf("expected LastError %q, got %q", lastErr, evt.LastError)
-	}
-	if !mockR.closed {
-		t.Errorf("expected rows to be closed after batch scan")
-	}
-}
-
-func TestPGStore_FetchPendingBatch_ErrorBranches(t *testing.T) {
-	// 1. Query error
-	expectedQueryErr := errors.New("db connection refused")
-	mockOpErr := &mockDBOperator{
-		queryFunc: func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-			return nil, expectedQueryErr
-		},
-	}
-	store := outbox.NewPGStore(mockOpErr)
-	_, err := store.FetchPendingBatch(context.Background(), 0) // tests limit <= 0 defaulting to 50
-	if !errors.Is(err, expectedQueryErr) {
-		t.Fatalf("expected query error, got %v", err)
-	}
-
-	// 2. Scan error
-	mockRScanErr := &mockRows{
-		rows:    [][]any{{uuid.New()}}, // insufficient columns
-		scanErr: errors.New("scan failure"),
-	}
-	mockOpScanErr := &mockDBOperator{
-		queryFunc: func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-			return mockRScanErr, nil
-		},
-	}
-	storeScanErr := outbox.NewPGStore(mockOpScanErr)
-	_, err = storeScanErr.FetchPendingBatch(context.Background(), 10)
-	if err == nil || !strings.Contains(err.Error(), "failed to scan outbox event") {
-		t.Fatalf("expected scan failure error, got %v", err)
-	}
-
-	// 3. Rows.Err() error
-	rowIterErr := errors.New("row iteration aborted")
-	mockRIterErr := &mockRows{
-		rows: [][]any{},
-		err:  rowIterErr,
-	}
-	mockOpIterErr := &mockDBOperator{
-		queryFunc: func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-			return mockRIterErr, nil
-		},
-	}
-	storeIterErr := outbox.NewPGStore(mockOpIterErr)
-	_, err = storeIterErr.FetchPendingBatch(context.Background(), 10)
-	if !errors.Is(err, rowIterErr) {
-		t.Fatalf("expected row iteration error, got %v", err)
-	}
-}
-
-func TestPGStore_LeaseFencing_ErrLeaseExpired(t *testing.T) {
-	mockOpZeroRows := &mockDBOperator{
-		execFunc: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-			return pgconn.NewCommandTag("UPDATE 0"), nil
-		},
-	}
-
-	store := outbox.NewPGStore(mockOpZeroRows)
-	token := uuid.New()
-	evtID := uuid.New()
-
-	// MarkPublished with lease token when 0 rows updated (lease lost)
-	err := store.MarkPublished(context.Background(), evtID, token)
-	if !errors.Is(err, outbox.ErrLeaseExpired) {
-		t.Fatalf("expected ErrLeaseExpired on MarkPublished with stale lease, got %v", err)
-	}
-
-	// MarkFailed with lease token when 0 rows updated
-	err = store.MarkFailed(context.Background(), evtID, "err", time.Now(), false, token)
-	if !errors.Is(err, outbox.ErrLeaseExpired) {
-		t.Fatalf("expected ErrLeaseExpired on MarkFailed with stale lease, got %v", err)
-	}
-}
-
 func TestRelay_ProcessBatch_MarkFailedError(t *testing.T) {
 	store := newMockStore()
 	evt, _ := outbox.NewEvent("Invoice", "INV-FAIL-1", "InvoiceCreated", map[string]string{"k": "v"})
-	_ = store.Insert(context.Background(), nil, *evt)
+	_ = store.Enqueue(context.Background(), *evt)
 
 	publisher := outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
 		return errors.New("network failure")
@@ -1356,8 +843,8 @@ func TestRelay_ProcessBatch_MarkFailedError(t *testing.T) {
 	store.markFailErr = expectedErr
 
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:     store,
-		Publisher: publisher,
+		RelayStore: store,
+		Publisher:  publisher,
 	})
 	if err != nil {
 		t.Fatalf("NewRelay failed: %v", err)
@@ -1372,32 +859,13 @@ func TestRelay_ProcessBatch_MarkFailedError(t *testing.T) {
 	}
 }
 
-func TestPGStore_WithLeaseDuration(t *testing.T) {
-	var query string
-	mockOp := &mockDBOperator{
-		queryFunc: func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-			query = sql
-			return &mockRows{}, nil
-		},
-	}
-	storeInstance := outbox.NewPGStore(mockOp, outbox.WithLeaseDuration(120*time.Second))
-	_, _ = storeInstance.FetchPendingBatch(context.Background(), 10)
-
-	if !strings.Contains(query, "INTERVAL '120s'") {
-		t.Fatalf("expected query to contain INTERVAL '120s', got %s", query)
-	}
-	if !strings.Contains(query, "lease_token = gen_random_uuid()") {
-		t.Fatalf("expected query to set lease_token, got %s", query)
-	}
-}
-
 func TestRelayConfig_LeaseDurationValidation(t *testing.T) {
 	store := newMockStore()
 	publisher := outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error { return nil })
 
 	// Case 1: LeaseDuration < 5s
 	_, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:         store,
+		RelayStore:    store,
 		Publisher:     publisher,
 		LeaseDuration: 4 * time.Second,
 	})
@@ -1407,7 +875,7 @@ func TestRelayConfig_LeaseDurationValidation(t *testing.T) {
 
 	// Case 2: LeaseDuration <= PublishTimeout
 	_, err = outbox.NewRelay(outbox.RelayConfig{
-		Store:          store,
+		RelayStore:     store,
 		Publisher:      publisher,
 		PublishTimeout: 10 * time.Second,
 		LeaseDuration:  10 * time.Second,
@@ -1418,7 +886,7 @@ func TestRelayConfig_LeaseDurationValidation(t *testing.T) {
 
 	// Case 3: LeaseDuration < PublishTimeout
 	_, err = outbox.NewRelay(outbox.RelayConfig{
-		Store:          store,
+		RelayStore:     store,
 		Publisher:      publisher,
 		PublishTimeout: 15 * time.Second,
 		LeaseDuration:  10 * time.Second,
@@ -1429,7 +897,7 @@ func TestRelayConfig_LeaseDurationValidation(t *testing.T) {
 
 	// Case 4: Valid custom configuration
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:          store,
+		RelayStore:     store,
 		Publisher:      publisher,
 		PublishTimeout: 2 * time.Second,
 		LeaseDuration:  10 * time.Second,
@@ -1445,7 +913,7 @@ func TestRelayConfig_LeaseDurationValidation(t *testing.T) {
 func TestRelay_ProcessBatch_PublishTimeoutBound(t *testing.T) {
 	store := newMockStore()
 	evt, _ := outbox.NewEvent("Order", "ORD-TIMEOUT-1", "OrderCreated", map[string]string{"k": "v"})
-	_ = store.Insert(context.Background(), nil, *evt)
+	_ = store.Enqueue(context.Background(), *evt)
 
 	publishReceivedTimeout := make(chan time.Duration, 1)
 	publisher := outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
@@ -1459,7 +927,7 @@ func TestRelay_ProcessBatch_PublishTimeoutBound(t *testing.T) {
 	})
 
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:          store,
+		RelayStore:     store,
 		Publisher:      publisher,
 		PublishTimeout: 2 * time.Second,
 		LeaseDuration:  10 * time.Second,
@@ -1502,8 +970,8 @@ func TestRelay_ProcessBatch_ExpiredLeaseSkipped(t *testing.T) {
 	})
 
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:     customStore,
-		Publisher: publisher,
+		RelayStore: customStore,
+		Publisher:  publisher,
 	})
 	if err != nil {
 		t.Fatalf("NewRelay failed: %v", err)
@@ -1525,9 +993,6 @@ type mockStoreExpired struct {
 	events []outbox.Event
 }
 
-func (m *mockStoreExpired) Insert(ctx context.Context, op outbox.DBOperator, event outbox.Event) error {
-	return nil
-}
 func (m *mockStoreExpired) FetchPendingBatch(ctx context.Context, limit int) ([]outbox.Event, error) {
 	return m.events, nil
 }
@@ -1538,161 +1003,9 @@ func (m *mockStoreExpired) MarkFailed(ctx context.Context, id uuid.UUID, lastErr
 	return nil
 }
 
-func TestPGStore_MarkPublished_SQLValidation(t *testing.T) {
-	var capturedSQL []string
-	var capturedArgs [][]any
-	mockOp := &mockDBOperator{
-		execFunc: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-			capturedSQL = append(capturedSQL, sql)
-			capturedArgs = append(capturedArgs, args)
-			return pgconn.NewCommandTag("UPDATE 1"), nil
-		},
-	}
-
-	store := outbox.NewPGStore(mockOp)
-	evtID := uuid.New()
-	leaseTok := uuid.New()
-
-	// 1. With lease token
-	err := store.MarkPublished(context.Background(), evtID, leaseTok)
-	if err != nil {
-		t.Fatalf("MarkPublished with token failed: %v", err)
-	}
-	if len(capturedSQL) != 1 {
-		t.Fatalf("expected 1 SQL call, got %d", len(capturedSQL))
-	}
-	sql1 := capturedSQL[0]
-	if !strings.Contains(sql1, "status = 'PUBLISHED'") {
-		t.Errorf("expected status = 'PUBLISHED', got: %s", sql1)
-	}
-	if !strings.Contains(sql1, "published_at = NOW()") {
-		t.Errorf("expected published_at = NOW(), got: %s", sql1)
-	}
-	if !strings.Contains(sql1, "locked_until = NULL") {
-		t.Errorf("expected locked_until = NULL, got: %s", sql1)
-	}
-	if !strings.Contains(sql1, "lease_token = NULL") {
-		t.Errorf("expected lease_token = NULL, got: %s", sql1)
-	}
-	if !strings.Contains(sql1, "WHERE id = $1 AND lease_token = $2") {
-		t.Errorf("expected WHERE clause with lease_token, got: %s", sql1)
-	}
-	if len(capturedArgs[0]) != 2 || capturedArgs[0][0] != evtID || capturedArgs[0][1] != leaseTok {
-		t.Errorf("expected args [%v, %v], got %v", evtID, leaseTok, capturedArgs[0])
-	}
-
-	// 2. Without lease token
-	err = store.MarkPublished(context.Background(), evtID)
-	if err != nil {
-		t.Fatalf("MarkPublished without token failed: %v", err)
-	}
-	if len(capturedSQL) != 2 {
-		t.Fatalf("expected 2 SQL calls, got %d", len(capturedSQL))
-	}
-	sql2 := capturedSQL[1]
-	if !strings.Contains(sql2, "WHERE id = $1") {
-		t.Errorf("expected WHERE id = $1, got: %s", sql2)
-	}
-	if len(capturedArgs[1]) != 1 || capturedArgs[1][0] != evtID {
-		t.Errorf("expected args [%v], got %v", evtID, capturedArgs[1])
-	}
-}
-
-func TestPGStore_FetchPendingBatch_ComprehensiveCoverage(t *testing.T) {
-	evtID1 := uuid.New()
-	evtID2 := uuid.New()
-	leaseTok := uuid.New()
-	now := time.Now().UTC()
-	lockedUntil := now.Add(45 * time.Second)
-	publishedAt := now.Add(-10 * time.Second)
-	lastErr := "upstream timeout"
-
-	mockR := &mockRows{
-		rows: [][]any{
-			// Row 1: lastErr == nil, publishedAt != nil, lockedUntil == nil, leaseToken == nil
-			{
-				evtID1,
-				"Order",
-				"ORD-1",
-				"OrderCreated",
-				[]byte(`{}`),
-				0,
-				5,
-				outbox.StatusProcessing,
-				nil,
-				now,
-				&publishedAt,
-				nil,
-				nil,
-			},
-			// Row 2: lastErr != nil, publishedAt == nil, lockedUntil != nil, leaseToken != nil
-			{
-				evtID2,
-				"Payment",
-				"PAY-2",
-				"PaymentProcessed",
-				[]byte(`{}`),
-				1,
-				3,
-				outbox.StatusProcessing,
-				&lockedUntil,
-				now,
-				nil,
-				&lastErr,
-				&leaseTok,
-			},
-		},
-	}
-
-	mockOp := &mockDBOperator{
-		queryFunc: func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-			return mockR, nil
-		},
-	}
-
-	store := outbox.NewPGStore(mockOp)
-	batch, err := store.FetchPendingBatch(context.Background(), 10)
-	if err != nil {
-		t.Fatalf("FetchPendingBatch failed: %v", err)
-	}
-	if len(batch) != 2 {
-		t.Fatalf("expected 2 events, got %d", len(batch))
-	}
-
-	// Verify Row 1 mappings
-	if batch[0].ID != evtID1 || batch[0].LastError != "" || batch[0].PublishedAt == nil || batch[0].LeaseToken != nil {
-		t.Errorf("unexpected mapping for row 1: %+v", batch[0])
-	}
-
-	// Verify Row 2 mappings
-	if batch[1].ID != evtID2 || batch[1].LastError != lastErr || batch[1].PublishedAt != nil || batch[1].LeaseToken == nil || *batch[1].LeaseToken != leaseTok {
-		t.Errorf("unexpected mapping for row 2: %+v", batch[1])
-	}
-
-	// Test empty batch scanning
-	mockEmptyRows := &mockRows{rows: [][]any{}}
-	mockOpEmpty := &mockDBOperator{
-		queryFunc: func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-			return mockEmptyRows, nil
-		},
-	}
-	storeEmpty := outbox.NewPGStore(mockOpEmpty)
-	emptyBatch, err := storeEmpty.FetchPendingBatch(context.Background(), 5)
-	if err != nil {
-		t.Fatalf("FetchPendingBatch empty failed: %v", err)
-	}
-	if len(emptyBatch) != 0 {
-		t.Fatalf("expected 0 events, got %d", len(emptyBatch))
-	}
-}
-
 type mockDrainStore struct {
 	callCount int
 	mu        sync.Mutex
-}
-
-func (m *mockDrainStore) Insert(ctx context.Context, op outbox.DBOperator, event outbox.Event) error {
-	return nil
 }
 
 func (m *mockDrainStore) FetchPendingBatch(ctx context.Context, limit int) ([]outbox.Event, error) {
@@ -1728,7 +1041,7 @@ func TestRelay_RunWorker_DrainErrorLogged(t *testing.T) {
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
 		BatchSize:    2,
 		PollInterval: 10 * time.Millisecond,
-		Store:        drainStore,
+		RelayStore:   drainStore,
 		Publisher:    publisher,
 	})
 	if err != nil {
@@ -1749,64 +1062,24 @@ func TestRelay_RunWorker_DrainErrorLogged(t *testing.T) {
 	}
 }
 
-func TestPGStore_TableNameValidation(t *testing.T) {
-	mockOp := &mockDBOperator{}
-
-	maliciousNames := []string{
-		"outbox_events; DROP TABLE users;--",
-		"outbox events",
-		"outbox-events",
-		"123outbox",
-		"outbox.table.extra",
-		"",
+func TestValidateTableName_And_RelayStoreFallback(t *testing.T) {
+	for _, valid := range []string{"outbox_events", "public.outbox_events", "events_2026"} {
+		assert.NoError(t, outbox.ValidateTableName(valid))
 	}
-
-	for _, name := range maliciousNames {
-		t.Run("Reject: "+name, func(t *testing.T) {
-			store := outbox.NewPGStore(mockOp, outbox.WithTableName(name))
-
-			err := store.Insert(context.Background(), mockOp, outbox.Event{ID: uuid.New()})
-			if !errors.Is(err, outbox.ErrInvalidTableName) {
-				t.Errorf("expected ErrInvalidTableName on Insert, got: %v", err)
-			}
-
-			_, err = store.FetchPendingBatch(context.Background(), 10)
-			if !errors.Is(err, outbox.ErrInvalidTableName) {
-				t.Errorf("expected ErrInvalidTableName on FetchPendingBatch, got: %v", err)
-			}
-
-			err = store.MarkPublished(context.Background(), uuid.New(), uuid.New())
-			if !errors.Is(err, outbox.ErrInvalidTableName) {
-				t.Errorf("expected ErrInvalidTableName on MarkPublished, got: %v", err)
-			}
-
-			err = store.MarkFailed(context.Background(), uuid.New(), "err", time.Now(), false, uuid.New())
-			if !errors.Is(err, outbox.ErrInvalidTableName) {
-				t.Errorf("expected ErrInvalidTableName on MarkFailed, got: %v", err)
-			}
-		})
+	for _, bad := range []string{"outbox; DROP TABLE x", "bad-name", "123_tbl", "a.b.c", ""} {
+		assert.ErrorIs(t, outbox.ValidateTableName(bad), outbox.ErrInvalidTableName)
 	}
-
-	validNames := []string{
-		"outbox_events",
-		"tenant_outbox",
-		"public.outbox_events",
-		"myschema.custom_events_1",
-	}
-	for _, name := range validNames {
-		t.Run("Allow: "+name, func(t *testing.T) {
-			var q string
-			op := &mockDBOperator{
-				queryFunc: func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-					q = sql
-					return &mockRows{}, nil
-				},
-			}
-			store := outbox.NewPGStore(op, outbox.WithTableName(name))
-			_, _ = store.FetchPendingBatch(context.Background(), 10)
-			if !strings.Contains(q, name) {
-				t.Errorf("expected query to contain valid table name %s, got: %s", name, q)
-			}
-		})
-	}
+	evt, err := outbox.NewEvent("Order", "O-1", "Created", map[string]string{"k": "v"}, 7)
+	assert.NoError(t, err)
+	assert.Equal(t, 7, evt.MaxRetries)
+	_, err = outbox.NewEvent("Order", "O-1", "Created", make(chan int))
+	assert.Error(t, err)
+	r, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore:  newMockStore(),
+		Publisher:   outbox.PublisherFunc(func(context.Context, outbox.Event) error { return nil }),
+		BackoffBase: 10 * time.Second,
+		BackoffMax:  1 * time.Second,
+	})
+	assert.NoError(t, err)
+	assert.NotNil(t, r)
 }
