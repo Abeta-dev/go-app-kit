@@ -1,8 +1,8 @@
-# End-to-End Execution Flows — `go-app-kit` (`v0.16.0`)
+# End-to-End Execution Flows — `go-app-kit` (`v0.17.0`)
 
 > **Step 3 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> **`docs/FLOWS.md`** -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document traces the runtime flows across all 12 packages (and `audit/pgstore` / `outbox/pgstore` adapters) in `github.com/abeta-dev/go-app-kit` (`v0.16.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
+This document traces the runtime flows across all 12 packages (and `audit/pgstore` / `outbox/pgstore` adapters) in `github.com/abeta-dev/go-app-kit` (`v0.17.0`, Go `1.26.0`) so agents understand concurrency, fencing, atomicity, and failure paths before reading source files.
 
 ---
 
@@ -164,3 +164,9 @@ flowchart LR
 2. **Outbox Relay Leasing**: `OutboxStore.FetchPendingBatch` claims events one at a time with `findOneAndUpdate` (oldest first, `PENDING` or lease-expired `PROCESSING`), stamping a fresh `lease_token`; `MarkPublished`/`MarkFailed`/`Reschedule` match on that token and return `outbox.ErrLeaseExpired` when another worker has reclaimed the event. `Enqueue` with a `DedupeKey` upserts against the `PENDING` partial unique index and retries once on a concurrent-insert duplicate-key.
 3. **Audit Chain**: `AuditStore.Append` persists the JSON envelope plus `created_at_us`; `LastHash` returns the per-tenant tail (`created_at_us`, `_id` descending) for cold-start chaining and `ListByTenant` feeds `audit.VerifyChainV2`.
 4. **Idempotency**: `IdempotencyStore.Lock` inserts `IN_PROGRESS` (unique `_id`); on conflict an expired lock or expired response is taken over atomically, otherwise the stored record is replayed.
+
+## 14. S3-Compatible Object Storage & Length-Bound Presigning (`storage/s3` submodule)
+
+1. **Bounded Upload & SHA-256 Metadata**: `Store.Put` validates keys and control-character-free content types, buffers through `io.LimitReader(in.Body, maxObjectBytes+1)` (`storage.ErrObjectTooLarge` on overflow), computes the SHA-256 hex digest, and stores it as `x-amz-meta-sha256` alongside user metadata.
+2. **SigV4 Presigning**: `PresignPutWithLength` passes `Content-Type` and exact `Content-Length` via `PresignHeader` so both appear in `X-Amz-SignedHeaders`; `PresignPost` binds exact `key`, `Content-Type`, expiration (`1s..7d`), and `[minBytes, maxBytes]` `content-length-range`; `PresignGetWithOptions` sanitizes `response-content-disposition` and `response-content-type` query overrides.
+3. **Dual-Bucket & Shared-Bucket Promotion**: `NewScopedStore` namespaces keys with optional `TenantPrefix` and reuses one `*Store` instance when `PublicBucket == PrivateBucket` so `ScopedStore.Promote` executes zero-RAM server-side `CopyObject`.

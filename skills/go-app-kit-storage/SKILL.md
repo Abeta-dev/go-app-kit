@@ -105,3 +105,13 @@ if err := storage.VerifyPresignedURL("https://files.example.com", signingSecret,
 	return err
 }
 ```
+
+---
+
+## 4. Optional S3 / Cloudflare R2 / MinIO Submodule (`storage/s3`)
+
+For production AWS S3, Cloudflare R2, or MinIO buckets without pulling `minio-go/v7` into the root module, import the nested submodule `github.com/abeta-dev/go-app-kit/storage/s3`:
+- `s3.NewClient(s3.ClientConfig{...})` / `s3.NewStore(client, bucket, s3.WithKeyPrefix("tenants/acme/"))` implements `storage.Store` and `storage.Copier` (server-side `CopyObject` + `x-amz-meta-sha256`).
+- `PresignPutWithLength` binds `Content-Type` and exact `Content-Length` in SigV4 `X-Amz-SignedHeaders`; `PresignPost` enforces `content-length-range`, exact `key`, and `Content-Type`; `PresignGetWithOptions` sets sanitized `response-content-disposition` and `response-content-type`.
+- `s3.NewScopedStore(client, s3.ScopedConfig{...})` wires dual-bucket (or shared-bucket zero-RAM `CopyObject`) `storage.ScopedStore` routing with optional `TenantPrefix`.
+- `contracttest.RunStoreSuite` verifies any `storage.Store` (and optional `storage.Copier`).

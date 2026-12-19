@@ -7,7 +7,8 @@ set -euo pipefail
 # go-app-kit keeps heavy third-party drivers out of the root module by shipping
 # them as separate Go modules (own go.mod) nested in the repository tree:
 #
-#   mongo  -> github.com/abeta-dev/go-app-kit/mongo  (mongo-driver/v2)
+#   mongo      -> github.com/abeta-dev/go-app-kit/mongo      (mongo-driver/v2)
+#   storage/s3 -> github.com/abeta-dev/go-app-kit/storage/s3 (minio-go/v7)
 #
 # For every registered submodule this gate enforces:
 #   1. Root isolation: the root go.mod / go.sum never mention the submodule's
@@ -29,6 +30,7 @@ cd "${ROOT_DIR}"
 # "<dir>|<heavy dependency pattern>"
 SUBMODULES=(
   "mongo|go\\.mongodb\\.org/mongo-driver"
+  "storage/s3|github\\.com/minio/minio-go"
 )
 
 FAILED_COUNT=0

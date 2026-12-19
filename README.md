@@ -1,6 +1,6 @@
 # go-app-kit
 
-> Current main-line published release: `v0.16.0`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
+> Current main-line published release: `v0.17.0`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
 
 [![CI](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/abeta-dev/go-app-kit.svg)](https://pkg.go.dev/github.com/abeta-dev/go-app-kit)
@@ -64,7 +64,7 @@ While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero
 ### Standalone Import
 When consuming `go-app-kit` in your microservice:
 ```bash
-go get github.com/abeta-dev/go-app-kit@v0.16.0
+go get github.com/abeta-dev/go-app-kit@v0.17.0
 ```
 
 ### Multi-Module Local Development (`go.work`)
@@ -397,6 +397,7 @@ Heavy third-party drivers never enter the root module. They ship as separate Go 
 | Submodule | Import Path | Implements |
 | :--- | :--- | :--- |
 | **`mongo`** | `github.com/abeta-dev/go-app-kit/mongo` | `scheduler.LeaseStore` + `LeaseRenewer` (`LeaseStore`), `outbox.RelayStore` / `Enqueuer` / `Rescheduler` (`OutboxStore`), `audit.Store` (`AuditStore`), and the `go-libs` `featureflag.Store` / `idempotency.Store` — multi-replica safe on MongoDB (`mongo-driver/v2`). See [`mongo/README.md`](mongo/README.md). |
+| **`storage/s3`** | `github.com/abeta-dev/go-app-kit/storage/s3` | `storage.Store` + `storage.Copier` (`Store`, server-side `CopyObject`), SigV4 `Content-Length`-bound `PresignPutWithLength`, `PresignPost`, attachment-safe `PresignGetWithOptions`, dual-bucket/tenant-prefixed `NewScopedStore`, and `contracttest.RunStoreSuite` — AWS S3, Cloudflare R2, and MinIO (`minio-go/v7`). See [`storage/s3/README.md`](storage/s3/README.md). |
 
 ### Companion Architecture: Indian Statutory Compliance (go-fintech-india)
 
@@ -516,7 +517,7 @@ Machine-readable LLM context index: [`llms.txt`](llms.txt) (published at [`https
 | :--- | :--- | :--- | :--- |
 | **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.15.0`) | Low-level microservice systems engineering (64 foundational packages: `workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `etag`, `sse`, `urlguard`, `fileguard`, `oauthstate`, `revocation`, `tokenmgr`, `batcher`, `runtimesettings`, `idgen`, `buildinfo`, `loopbackguard`, `tenantguard`, `featureflag`, `impersonation`, `piimask`, `cryptoutil`, `fieldcrypto`, `configlayer`, `markdownutil`, `ginmw`, `httpmw`, `httpclient`, `db`, `sqlite`, `rbac`, `jwks`, `telemetry`, `logger`) | [`abeta-dev.github.io/go-libs`](https://abeta-dev.github.io/go-libs/) | [`pkg.go.dev/github.com/abeta-dev/go-libs`](https://pkg.go.dev/github.com/abeta-dev/go-libs) |
 | **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.11.0`) | Zero-dependency Indian FinTech & statutory compliance engine (26 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff $D_5$, IFSC, VPA/UPI, overflow-safe `Money` paise math, stateless & inclusive GST/CGST Rule 35/Section 170 rounding & GST 2.0 `GSTSlab40`, TDS incl. `CalculateBaseTDS`/Section 194R/Rule 119A(c) & FY-aware thresholds, ITA 1961 ↔ ITA 2025 `taxref`, EPF/ESIC, Form 24Q, Tally Prime XML, PII redaction, FY & AP/AR aging) | [`abeta-dev.github.io/go-fintech-india`](https://abeta-dev.github.io/go-fintech-india/) | [`pkg.go.dev/github.com/abeta-dev/go-fintech-india`](https://pkg.go.dev/github.com/abeta-dev/go-fintech-india) |
-| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.16.0`) | Enterprise application infrastructure (12 core packages + `audit/pgstore` & `outbox/pgstore` adapters: driver-agnostic `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Web Push VAPID/FCM HTTP v1/direct APNs HTTP/2 `.p8`/Resend/Brevo/Standard Webhooks & Svix/24h cascade/quiet hours, compliance `audit` with SHA-256 `ComputeHashV2`/`VerifyChainV2`, streaming CSV `export`, `Copier`/atomic/dual-scope/presigned `storage`, jittered lease-renewing `scheduler`, `expirywatch`, `consent` ledger, staged CSV migration `dataport`, zero-dep ClamAV `avscan`, and SSRF-hardened `linkpreview`) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
+| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.17.0`) | Enterprise application infrastructure (12 core packages + `audit/pgstore` & `outbox/pgstore` adapters: driver-agnostic `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Web Push VAPID/FCM HTTP v1/direct APNs HTTP/2 `.p8`/Resend/Brevo/Standard Webhooks & Svix/24h cascade/quiet hours, compliance `audit` with SHA-256 `ComputeHashV2`/`VerifyChainV2`, streaming CSV `export`, `Copier`/atomic/dual-scope/presigned `storage`, jittered lease-renewing `scheduler`, `expirywatch`, `consent` ledger, staged CSV migration `dataport`, zero-dep ClamAV `avscan`, and SSRF-hardened `linkpreview`) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
 | **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.7.0`) | Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices | [`abeta-dev.github.io/cloud-native-observability`](https://abeta-dev.github.io/cloud-native-observability/) | [`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability) |
 
 ---

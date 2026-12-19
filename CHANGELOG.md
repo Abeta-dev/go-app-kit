@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-19
+
+### Added
+- storage/s3: Added optional S3-compatible adapter submodule (`github.com/abeta-dev/go-app-kit/storage/s3`, own `go.mod`, `github.com/minio/minio-go/v7`) supporting AWS S3, Cloudflare R2, and MinIO while keeping the root module SDK-free. Ships `NewClient`, `ClientConfig`, `Store`, `NewStore`, `Option`, `WithMaxObjectBytes`, `WithKeyPrefix`, `WithClock` (implementing `storage.Store` and `storage.Copier` via server-side `CopyObject`), SigV4 `Content-Length`-bound `PresignPutWithLength` (`PresignedRequest`), policy-constrained `PresignPost` (`PresignedPost`), attachment-safe `PresignGetWithOptions`, dual-bucket/tenant-prefixed `NewScopedStore` (`ScopedConfig`), sentinels (`ErrNilClient`, `ErrEmptyBucket`, `ErrInvalidEndpoint`, `ErrEmptyCredentials`, `ErrInvalidKeyPrefix`, `ErrInvalidContentLength`), and reusable `contracttest.RunStoreSuite`.
+
+### Changed
+- governance: Registered `storage/s3` in `scripts/check_submodules.sh`, `.github/workflows/ci.yml` (`submodules` job with `golangci-lint` + `100.0%` coverage), `.github/CODEOWNERS`, and `.github/module-agents.json` (`@go-app-kit-storage-agent`), keeping root `go.mod`/`go.sum` free of `minio-go`.
+
+### Documentation
+- docs: Added `storage/s3/README.md`, updated `README.md`, `AGENTS.md`, `SECURITY.md` (`0.17.x` Active / Current, `v0.17.0`), `docs/{ARCHITECTURE,FLOWS,CODEGRAPH,VERSIONING,index.html,llms.txt}`, `llms.txt`, and `skills/go-app-kit-storage/SKILL.md` to `v0.17.0`.
+
 ## [0.16.0] - 2026-12-18
 
 ### Added

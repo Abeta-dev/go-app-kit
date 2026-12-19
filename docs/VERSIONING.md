@@ -1,14 +1,14 @@
 # Versioning Policy, Leaf-Import Isolation & Deprecation Contract
 
-This document defines the Semantic Versioning contract, the 12-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.16.0`, toolchain baseline: `Go 1.26.0`).
+This document defines the Semantic Versioning contract, the 12-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.17.0`, toolchain baseline: `Go 1.26.0`).
 
 ---
 
-## 1. Semantic Versioning Contract (`v0.16.0`)
+## 1. Semantic Versioning Contract (`v0.17.0`)
 
 `go-app-kit` adheres to [Semantic Versioning 2.0.0](https://semver.org/):
 
-- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.16.0` (built on `github.com/abeta-dev/go-libs` `v0.15.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.11.0`).
+- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.17.0` (built on `github.com/abeta-dev/go-libs` `v0.15.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.11.0`).
 - **Minor Releases (`v0.X.0`)**: Introduce new enterprise application capabilities, package enhancements, or scheduled removals of deprecated symbols whose `N + 2` minor-release deprecation window has elapsed.
 - **Patch Releases (`v0.x.Y`)**: Strictly reserved for backward-compatible bug fixes, security hardening, and performance optimizations. Zero breaking API changes or symbol removals are permitted in patch releases.
 - **Changelog Symbol Parity**: Enforced automatically on every commit by `./scripts/verify_changelog_symbols.sh` and `./scripts/check_version.sh`.
@@ -71,7 +71,7 @@ Every core package in `go-app-kit` is designed as an independent, self-contained
 
 ### Optional Adapter Submodule Versioning
 
-Submodules under the repository (currently `mongo/`) are independent Go modules released in lock-step with the root minor series but tagged with Go's nested-module convention: `mongo/vX.Y.Z` (the root keeps `vX.Y.Z`). A submodule requires a published root release, so it never lags behind an API it consumes. The `N + 2` deprecation policy applies to submodule exports exactly as to root packages. Consumers add them explicitly: `go get github.com/abeta-dev/go-app-kit/mongo`.
+Submodules under the repository (currently `mongo/` and `storage/s3/`) are independent Go modules released in lock-step with the root minor series but tagged with Go's nested-module convention: `mongo/vX.Y.Z` and `storage/s3/vX.Y.Z` (the root keeps `vX.Y.Z`). A submodule requires a published root release, so it never lags behind an API it consumes. The `N + 2` deprecation policy applies to submodule exports exactly as to root packages. Consumers add them explicitly: `go get github.com/abeta-dev/go-app-kit/mongo` or `go get github.com/abeta-dev/go-app-kit/storage/s3`.
 
 ## 4. Path to `v1.0.0`
 

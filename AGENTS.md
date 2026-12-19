@@ -1,6 +1,6 @@
 # `go-app-kit` — Agent Instructions (`AGENTS.md`)
 
-`github.com/abeta-dev/go-app-kit` (`v0.16.0`, `Go 1.26.0`, **100.0% statement coverage**) is the production enterprise application and domain accelerator kit for Go (`1.26.0`+). It provides 12 core enterprise application infrastructure packages (plus `audit/pgstore` and `outbox/pgstore` PostgreSQL driver adapters) built atop `github.com/abeta-dev/go-libs` (`v0.15.0`, 64 packages) and paired with statutory companion `github.com/abeta-dev/go-fintech-india` (`v0.11.0`, 26 domain files).
+`github.com/abeta-dev/go-app-kit` (`v0.17.0`, `Go 1.26.0`, **100.0% statement coverage**) is the production enterprise application and domain accelerator kit for Go (`1.26.0`+). It provides 12 core enterprise application infrastructure packages (plus `audit/pgstore` and `outbox/pgstore` PostgreSQL driver adapters and optional submodules `mongo`, `storage/s3`) built atop `github.com/abeta-dev/go-libs` (`v0.15.0`, 64 packages) and paired with statutory companion `github.com/abeta-dev/go-fintech-india` (`v0.11.0`, 26 domain files).
 
 ---
 
@@ -37,6 +37,7 @@ When working inside or consuming `go-app-kit`, load the subskill matching the ta
 | **`avscan`** | `github.com/abeta-dev/go-app-kit/avscan` | `skills/go-app-kit-avscan/SKILL.md` | Zero-dependency pluggable malware/antivirus scanner (`Scanner`, `Result`, `ClamAVScanner`, `NewClamAVScanner` over TCP & Unix sockets `zPING`/`zINSTREAM`, `sync.Pool` frame buffers, early-verdict fail-closed enforcement, bounded `NoopScanner`, `FuncScanner`, `WithMaxBytes`, `WithFailOpen`, `context.AfterFunc` immediate cancellation). |
 | **`linkpreview`** | `github.com/abeta-dev/go-app-kit/linkpreview` | `skills/go-app-kit-linkpreview/SKILL.md` | SSRF-hardened OpenGraph, Twitter Card, and HTML link metadata fetcher atop `go-libs/urlguard` (`Fetcher`, `HTTPFetcher`, `NewFetcher`, `Preview`, DNS-rebinding-resistant dialer including hardened `WithHTTPClient`, redirect credential stripping, state-aware bounded `</head>` scanning, BiDi/control-char text sanitization, and extracted URL re-validation). |
 | **`mongo`** *(optional submodule)* | `github.com/abeta-dev/go-app-kit/mongo` | `skills/go-app-kit-mongo/SKILL.md` | Separate Go module (`mongo-driver/v2`, root stays driver-free): MongoDB `LeaseStore` (`scheduler.LeaseStore` + `LeaseRenewer`), `OutboxStore` (`outbox.RelayStore`/`Enqueuer`/`Rescheduler`, lease fencing, `DedupeKey` coalescing), append-only `AuditStore`, `FeatureFlagStore`, `IdempotencyStore`, `Ensure*Indexes`. Gate: `scripts/check_submodules.sh`. |
+| **`storage/s3`** *(optional submodule)* | `github.com/abeta-dev/go-app-kit/storage/s3` | `skills/go-app-kit-storage/SKILL.md` | Separate Go module (`minio-go/v7`, root stays SDK-free): S3/R2/MinIO `Store` (`storage.Store` + `storage.Copier` via `CopyObject`), SigV4 `Content-Length`-bound `PresignPutWithLength`, `PresignPost`, `PresignGetWithOptions`, dual-bucket/tenant-prefixed `NewScopedStore`, `contracttest.RunStoreSuite`. Gate: `scripts/check_submodules.sh`. |
 
 ---
 
@@ -51,7 +52,7 @@ Every file and package in `go-app-kit` is governed by one of **14 Module Code-Ow
 | **`@go-app-kit-notifications-agent`** | [`skills/go-app-kit-notifications/SKILL.md`](skills/go-app-kit-notifications/SKILL.md) | `/notifications/` |
 | **`@go-app-kit-pdf-agent`** | [`skills/go-app-kit-pdf/SKILL.md`](skills/go-app-kit-pdf/SKILL.md) | `/pdf/` |
 | **`@go-app-kit-export-agent`** | [`skills/go-app-kit-export/SKILL.md`](skills/go-app-kit-export/SKILL.md) | `/export/` |
-| **`@go-app-kit-storage-agent`** | [`skills/go-app-kit-storage/SKILL.md`](skills/go-app-kit-storage/SKILL.md) | `/storage/` |
+| **`@go-app-kit-storage-agent`** | [`skills/go-app-kit-storage/SKILL.md`](skills/go-app-kit-storage/SKILL.md) | `/storage/`, `/storage/s3/` |
 | **`@go-app-kit-scheduler-agent`** | [`skills/go-app-kit-scheduler/SKILL.md`](skills/go-app-kit-scheduler/SKILL.md) | `/scheduler/` |
 | **`@go-app-kit-expirywatch-agent`** | [`skills/go-app-kit-expirywatch/SKILL.md`](skills/go-app-kit-expirywatch/SKILL.md) | `/expirywatch/` |
 | **`@go-app-kit-consent-agent`** | [`skills/go-app-kit-consent/SKILL.md`](skills/go-app-kit-consent/SKILL.md) | `/consent/` |

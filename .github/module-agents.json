@@ -115,8 +115,12 @@
       "packages": [
         "./storage"
       ],
+      "modules": [
+        "storage/s3"
+      ],
       "rules": [
-        "100.0% statement coverage across storage package (storage.go, local.go, scoped.go)",
+        "100.0% statement coverage across storage package (storage.go, local.go, scoped.go) and optional storage/s3 submodule",
+        "Optional storage/s3 submodule (own go.mod, minio-go/v7): root module must never require minio-go (scripts/check_submodules.sh)",
         "Strict object key hygiene (ValidateKey rejecting .., leading/trailing slashes, backslashes, ASCII control chars, and ?/# delimiters), optional Copier zero-RAM same-store promotion, and dual-scope ScopedStore isolation + bounded checksum-verified Promote",
         "LocalStore atomic temp-file + fsync + os.Rename writes and streaming Copy with 0600 file / 0700 dir permissions and bounded io.LimitReader size guards",
         "Constant-time attachment-safe HMAC-SHA256 presigned GET/PUT URL generation and verification returning ErrInvalidSignature on invalid signatures (PresignGet, PresignPut, PresignGetWithOptions, VerifyPresignedURL)"
