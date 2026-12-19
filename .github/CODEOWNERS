@@ -55,6 +55,8 @@
 #    attachment-safe HMAC-SHA256 presigned GET/PUT URLs (PresignGetWithOptions).
 # ------------------------------------------------------------------------------
 /storage/               @umesh0492
+/storage/storagetest/   @umesh0492
+/storage/s3/            @umesh0492
 
 # ------------------------------------------------------------------------------
 # 7. @go-app-kit-scheduler-agent (skills/go-app-kit-scheduler/SKILL.md)

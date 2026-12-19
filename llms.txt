@@ -1,4 +1,4 @@
-# go-app-kit (github.com/abeta-dev/go-app-kit@v0.16.0)
+# go-app-kit (github.com/abeta-dev/go-app-kit@v0.17.0)
 
 > Production-grade enterprise application and domain accelerator kit for Go (Go 1.26.0, 100.0% statement coverage): driver-agnostic & PostgreSQL (`outbox/pgstore`) transactional outbox with `DeferUntil` rescheduling & `DedupeKey` coalescing, driver-agnostic & PostgreSQL (`audit/pgstore`) SHA-256 v2 hash-chained compliance audit logging, HTML-to-PDF GST tax invoice generation (headless Chromium + zero-dep pure-Go PDF 1.4), multi-channel notifications (pure-stdlib Web Push RFC 8291/8292 VAPID, FCM HTTP v1, direct APNs HTTP/2 `.p8`, multi-device PushDispatcher, SMTP, Brevo, Resend HTTP API with tags/structured `*ProviderError`/`SendWithResult`, recipient-timezone `QuietHours` with `*time.Location`, WhatsApp Cloud API, Indian DLT SMS, Slack, HMAC & Standard Webhooks/Svix verifiers, push-first 24h cascade router), RFC 4180 streaming CSV/HTTP exports, zero-leak in-memory, local atomic 0600 filesystem, & dual-scope public/private object storage with `Copier` zero-RAM promotion and attachment-safe HMAC-SHA256 presigned URLs, distributed + local OS flock/PID lease-fenced periodic job scheduling with jitter & lease renewal, expiry evaluation, consent ledger, staged CSV data migration with FSM-enforced commit/rollback lifecycles, zero-dependency ClamAV malware scanning (`avscan`), and SSRF-hardened OpenGraph/HTML link previews (`linkpreview`).
 
@@ -6,7 +6,7 @@
 
 ```bash
 # Install the Go module
-go get github.com/abeta-dev/go-app-kit@v0.16.0
+go get github.com/abeta-dev/go-app-kit@v0.17.0
 
 # Install vendor-neutral AI Agent Skills (Claude Code, Google Antigravity, Gemini CLI, Codex, Cursor)
 npx skills add abeta-dev/go-app-kit
@@ -111,17 +111,18 @@ npx skills add abeta-dev/go-app-kit
   - `WithBOM(enable bool) Option`, `WithDelimiter(r rune) Option`, `WithCRLF(useCRLF bool) Option`, `WithFlushInterval(rows int) Option`
 - **Summary**: Constant-memory RFC 4180 CSV streaming directly to `io.Writer`, in-memory byte slice, or `http.ResponseWriter` (with RFC 9110 `Accept-Encoding` Brotli `br` and Gzip `gzip` streaming compression via `sync.Pool`), Excel UTF-8 BOM (`\xEF\xBB\xBF`), sanitized `Content-Disposition` headers (stripping `;`, quotes, path separators, C1 controls, and Unicode BiDi/format marks), and hardened CWE-1236 spreadsheet formula-injection defense (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`, `|`, `%` across ASCII/Unicode controls, Unicode spaces, all `unicode.Cf` format/zero-width/BiDi/BOM chars, and non-decimal literals).
 
-### 6. `storage` — Zero-Leak Object Storage & HMAC-SHA256 Presigned URL Engine
-- **Import Path**: `github.com/abeta-dev/go-app-kit/storage`
+### 6. `storage` & `storage/storagetest` — Zero-Leak Object Storage, Presigned URLs & Reusable Contract Suite
+- **Import Paths**: `github.com/abeta-dev/go-app-kit/storage`, `github.com/abeta-dev/go-app-kit/storage/storagetest`
 - **Skill**: [`skills/go-app-kit-storage/SKILL.md`](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit-storage/SKILL.md)
 - **Key Types & Functions**:
-  - `Store`, `Copier` (`Copy(ctx context.Context, srcKey, dstKey string) error`), `LocalStore`, `NewLocalStore(rootDir string, opts ...LocalOption) (*LocalStore, error)`, `LocalOption`, `WithFilePerm`, `WithDirPerm`, `WithLocalMaxObjectBytes`, `WithLocalBaseURL`, `WithLocalSigningSecret`, `WithLocalClock`
-  - `MemoryStore`, `NewMemoryStore(opts ...Option) (*MemoryStore, error)`
-  - `Scope` (`ScopePublic`, `ScopePrivate`), `ScopedStore`, `NewScopedStore(publicStore, privateStore Store, opts ...ScopedOption) (*ScopedStore, error)`, `WithPublicPrefix`, `WithPrivatePrefix`, `WithPublicBaseURL`, `(*ScopedStore).ScopeForKey`, `(*ScopedStore).PublicURL`, `(*ScopedStore).Promote` (uses zero-RAM `Copier.Copy` when src/dst share a backing store), `ObjectInfo`, `ErrScopeViolation`, `ErrChecksumMismatch`, `ErrInvalidSignature`
+  - `Store`, `Copier` (`Copy(ctx context.Context, srcKey, dstKey string) error`), `LocalStore`, `NewLocalStore(rootDir string, opts ...LocalOption) (*LocalStore, error)`, `(*LocalStore).MaxObjectBytes`, `LocalOption`, `WithFilePerm`, `WithDirPerm`, `WithLocalMaxObjectBytes`, `WithLocalBaseURL`, `WithLocalSigningSecret`, `WithLocalClock`
+  - `MemoryStore`, `NewMemoryStore(opts ...Option) (*MemoryStore, error)`, `(*MemoryStore).MaxObjectBytes`
+  - `Scope` (`ScopePublic`, `ScopePrivate`), `ScopedStore`, `NewScopedStore(publicStore, privateStore Store, opts ...ScopedOption) (*ScopedStore, error)`, `WithPublicPrefix`, `WithPrivatePrefix`, `WithPublicBaseURL`, `(*ScopedStore).ScopeForKey`, `(*ScopedStore).PublicURL`, `(*ScopedStore).Promote` (uses zero-RAM `Copier.Copy` when src/dst share a backing store and honors any store implementing `MaxObjectBytes() int64`), `ObjectInfo`, `ErrScopeViolation`, `ErrChecksumMismatch`, `ErrInvalidSignature`
   - `ObjectMeta`, `PutInput`, `PresignedURL`, `PresignOptions`, `PresignGetWithOptions`, `VerifyPresignedURL`, `Option`
   - `WithMaxObjectBytes(limit int64) Option`, `WithBaseURL(baseURL string) Option`, `WithSigningSecret(secret []byte) Option`, `WithClock(nowFunc func() time.Time) Option`
   - `ValidateKey(key string) error`, `(*LocalStore).VerifyPresignedURL`, `(*MemoryStore).VerifyPresignedURL`
-- **Summary**: Stores compiled PDF tax invoices and streaming CSV export artifacts in memory, on an atomic local filesystem (`0600` temp write + `fsync` + atomic rename), or behind a dual-scope `public/` vs. `private/` isolation router (`ScopedStore`) with strict path-traversal key validation, checksum-verified staged `Promote` with optional zero-RAM `Copier` server-side copy, bounded stream size limits, SHA-256 content digests (`SHA256Hex`), defensive metadata cloning, and constant-time attachment-safe HMAC-SHA256 presigned `GET` and `PUT` URLs (`ErrInvalidSignature`).
+  - Zero-dep reusable contract suite (`storage/storagetest`): `storagetest.RunStoreSuite(t *testing.T, newStore func(t *testing.T) storage.Store)`
+- **Summary**: Stores compiled PDF tax invoices and streaming CSV export artifacts in memory, on an atomic local filesystem (`0600` temp write + `fsync` + atomic rename), or behind a dual-scope `public/` vs. `private/` isolation router (`ScopedStore`) with strict path-traversal key validation, checksum-verified staged `Promote` with optional zero-RAM `Copier` server-side copy and `MaxObjectBytes()` capability discovery, bounded stream size limits, SHA-256 content digests (`SHA256Hex`), defensive metadata cloning, constant-time attachment-safe HMAC-SHA256 presigned `GET` and `PUT` URLs (`ErrInvalidSignature`), and a zero-dependency `storage/storagetest` contract suite.
 
 ### 7. `scheduler` — Distributed & Local OS `flock` Lease-Fenced Periodic Job Scheduler
 - **Import Path**: `github.com/abeta-dev/go-app-kit/scheduler`
@@ -202,14 +203,24 @@ npx skills add abeta-dev/go-app-kit
   - `FeatureFlagStore`, `NewFeatureFlagStore`, `EnsureFeatureFlagIndexes`; `IdempotencyStore`, `NewIdempotencyStore`, `WithIdempotencyLockTTL`, `WithIdempotencyResponseTTL`, `EnsureIdempotencyIndexes`, `DefaultLockTTL`, `DefaultResponseTTL`, `ErrEmptyKey`, `ErrInvalidTTL`, `ErrIdempotencyLockLost`, `ErrIdempotencyContended`; `ErrNilCollection`
 - **Summary**: Multi-replica-safe MongoDB implementations of the scheduler lease, outbox relay, audit, idempotency and feature-flag ports. Verified by `scripts/check_submodules.sh` (`>= 90.0%` offline unit coverage, `100.0%` coverage with live MongoDB integration tests, plus `golangci-lint`, `govulncheck`, SBOM, CodeQL, and nested-tag release verification).
 
+### Optional Submodule: `storage/s3` — S3/R2/MinIO Adapters (separate Go module)
+- **Import Path**: `github.com/abeta-dev/go-app-kit/storage/s3` (own `go.mod`, `github.com/minio/minio-go/v7`; the root module never requires the SDK; nested-module tag `storage/s3/vX.Y.Z`)
+- **Skill**: [`skills/go-app-kit-storage-s3/SKILL.md`](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit-storage-s3/SKILL.md)
+- **Key Types & Functions**:
+  - `NewClient(cfg ClientConfig) (*minio.Client, error)` (fail-closed HTTPS via `InsecureHTTP: false`, strict `host[:port]` endpoint validation, explicit `Region` guidance), `Store`, `NewStore(client *minio.Client, bucket string, opts ...Option) (*Store, error)`, `(*Store).MaxObjectBytes`, `WithMaxObjectBytes`, `WithKeyPrefix`, `WithClock` (`storage.Store` + `storage.Copier` via `CopyObject`, zero-buffer `io.ReadSeeker` fast path & `0600` temp-file spill `Put`, strict metadata sanitization blocking `x-amz-*`/`x-minio-*`/standard headers/reserved `sha256`, non-masking `NoSuchBucket` errors)
+  - `(*Store).PresignPutWithLength`, `PresignedRequest` (AWS S3, Cloudflare R2, MinIO), `(*Store).PresignPost`, `PresignedPost` (checked policy setters; AWS S3/MinIO — Cloudflare R2 does not support Presigned POST), `(*Store).PresignGetWithOptions`
+  - `NewScopedStore(client *minio.Client, cfg ScopedConfig) (*storage.ScopedStore, error)` (appends escaped `TenantPrefix` to `PublicBaseURL`)
+  - Sentinels: `ErrNilClient`, `ErrEmptyBucket`, `ErrInvalidEndpoint`, `ErrEmptyCredentials`, `ErrInvalidKeyPrefix`, `ErrInvalidContentLength`, `ErrInvalidMetadata`
+- **Summary**: S3-compatible object storage adapter for AWS S3, Cloudflare R2, and MinIO with fail-closed HTTPS defaults, ACL/SHA-256 metadata injection defense, streaming/temp-file-spill uploads, `Content-Length`-bound SigV4 PUT/POST presigning, BiDi-safe response overrides, tenant-prefixed `ScopedStore` routing, and `100.0%` offline coverage enforced by `scripts/check_submodules.sh`.
+
 ## Governance & CI Truth Gates
 
 - `./scripts/test_bash_compat.sh`: Enforces Bash 3.2 compatibility across all `scripts/*.sh`.
 - `./scripts/check_secrets.sh`: TruffleHog verified-secret scanning and deterministic credential pattern checks.
 - `./scripts/check_leaf_imports.sh`: Verifies zero cross-package sibling coupling across all 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and verifies via `go list -deps` and isolated `go.mod` sandboxes that lightweight packages never pull `pgx`, `gin`, or `go-fintech-india`, and `audit`, `audit/pgstore`, `outbox`, and `outbox/pgstore` never pull `gin` or `go-fintech-india`.
 - `./scripts/check_deprecation.sh`: Enforces the strict `N + 2` Minor-Release Deprecation Window Policy (`// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.`, documented in `docs/VERSIONING.md`).
-- `./scripts/check_version.sh`: Verifies version parity (`v0.16.0`), `CHANGELOG.md` symbol accuracy, package inventory, and documentation truth.
-- `./scripts/check_submodules.sh`: Verifies optional adapter submodules (`mongo`): root dependency isolation, `go mod verify`, gofmt, `go vet`, `-race`, and `100.0%` statement coverage with live-backend integration tests (`REQUIRE_INTEGRATION=1`).
+- `./scripts/check_version.sh`: Verifies version parity (`v0.17.0`), `CHANGELOG.md` symbol accuracy, package inventory, and documentation truth.
+- `./scripts/check_submodules.sh`: Verifies optional adapter submodules (`mongo`, `storage/s3`): root dependency isolation, `go mod verify`, gofmt, `go vet`, `-race`, and `100.0%` statement coverage (`REQUIRE_INTEGRATION=1` for live MongoDB integration tests).
 - `./scripts/check_coverage.sh`: Enforces `100.0%` statement coverage across all 12 core packages, PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service`.
 - `./scripts/module_agent_review.sh`: Runs the 14 Module Code-Owner Agents and Multi-Skill quality review.
 - `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, & `.github/agents/*.agent.md`: GitHub Copilot repository instructions, path-scoped Go/docs/workflow rules, and 4 official Custom Agents (`pr-reviewer`, `security-auditor`, `docs-sync`, `go-module-engineer`).
@@ -222,7 +233,7 @@ npx skills add abeta-dev/go-app-kit
   - Docs: https://abeta-dev.github.io/go-libs/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-libs
 - **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.11.0`): Zero-dependency Indian FinTech & statutory compliance engine (26 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff D5, IFSC, VPA/UPI, overflow-safe exact `Money` paise math, stateless & inclusive GST/CGST Rule 35/Section 170 rounding & GST 2.0 `GSTSlab40`, TDS incl. `CalculateBaseTDS`/Section 194R/Rule 119A(c) & FY-aware thresholds, ITA 1961 <-> ITA 2025 `taxref`, EPF/ESIC, Form 24Q, Tally Prime XML, bulk PII scanner/redactor, Razorpay/Cashfree/PhonePe webhooks, Indian FY & AP/AR aging).
   - Docs: https://abeta-dev.github.io/go-fintech-india/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-fintech-india
-- **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.16.0`): Enterprise application infrastructure (12 core packages + `audit/pgstore` and `outbox/pgstore` PostgreSQL adapters: `outbox`, `pdf`, `notifications`, `audit`, `export`, `storage`, `scheduler`, `expirywatch`, `consent`, `dataport`, `avscan`, `linkpreview`).
+- **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.17.0`): Enterprise application infrastructure (12 core packages + `audit/pgstore` and `outbox/pgstore` PostgreSQL adapters: `outbox`, `pdf`, `notifications`, `audit`, `export`, `storage`, `scheduler`, `expirywatch`, `consent`, `dataport`, `avscan`, `linkpreview`).
   - Docs: https://abeta-dev.github.io/go-app-kit/ | Reference: https://pkg.go.dev/github.com/abeta-dev/go-app-kit
 - **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.7.0`): Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices.
   - Docs: https://abeta-dev.github.io/cloud-native-observability/ | Repo: https://github.com/abeta-dev/cloud-native-observability

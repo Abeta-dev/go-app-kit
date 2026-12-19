@@ -207,6 +207,7 @@ if not golangci_bin:
 has_golangci = golangci_bin is not None
 root_golangci_cfg = os.path.abspath(".golangci.yml")
 offline_submod_floor = float(os.environ.get("SUBMODULE_OFFLINE_COVERAGE_FLOOR", "90.0"))
+submod_offline_floors = {"storage/s3": 100.0}
 require_integration = os.environ.get("REQUIRE_INTEGRATION", "0") == "1"
 
 results = []
@@ -293,7 +294,10 @@ for agent in activated_agents:
         )
         mod_label = ", ".join(f"`{m}`" for m in touched_modules)
         if rc_mod == 0:
-            test_summary = f"✅ PASS (submodule gate: {mod_label})"
+            if touched_pkgs and test_passed:
+                test_summary += f" + submodule gate: {mod_label}"
+            elif not touched_pkgs:
+                test_summary = f"✅ PASS (submodule gate: {mod_label})"
         else:
             test_passed = False
             overall_passed = False
@@ -391,10 +395,15 @@ for agent in activated_agents:
                         "details": "Uncovered functions:\n" + "\n".join(uncovered_funcs),
                     }
                 )
-    elif touched_modules:
+    if touched_modules:
         mod_covs = []
-        submod_floor = required_cov if require_integration else offline_submod_floor
+        mod_cov_passed = True
         for mod in touched_modules:
+            submod_floor = (
+                required_cov
+                if require_integration
+                else submod_offline_floors.get(mod, offline_submod_floor)
+            )
             with tempfile.NamedTemporaryFile(suffix=".cov", delete=False) as tf:
                 cov_file = tf.name
             try:
@@ -405,6 +414,7 @@ for agent in activated_agents:
                 rc, out = run_cmd(cmd, cwd=mod)
                 if rc != 0 or not os.path.exists(cov_file) or os.path.getsize(cov_file) == 0:
                     cov_passed = False
+                    mod_cov_passed = False
                     overall_passed = False
                     mod_covs.append(f"`{mod}`: FAIL")
                     failure_diagnostics.append(
@@ -425,6 +435,7 @@ for agent in activated_agents:
                 mod_covs.append(f"`{mod}`: {total_pct:.1f}%")
                 if total_pct < submod_floor:
                     cov_passed = False
+                    mod_cov_passed = False
                     overall_passed = False
                     failure_diagnostics.append(
                         {
@@ -436,11 +447,15 @@ for agent in activated_agents:
             finally:
                 if os.path.exists(cov_file):
                     os.remove(cov_file)
-        if cov_passed:
-            mode = "integration" if require_integration else f"unit >= {submod_floor:.0f}%"
-            cov_summary = f"✅ PASS ({mode}: " + ", ".join(mod_covs) + ")"
+        if mod_cov_passed:
+            mode = "integration" if require_integration else "submodule"
+            sub_summary = f"✅ PASS ({mode}: " + ", ".join(mod_covs) + ")"
+            if touched_pkgs:
+                cov_summary += " + " + ", ".join(mod_covs)
+            else:
+                cov_summary = sub_summary
         else:
-            cov_summary = f"❌ < {submod_floor:.1f}% (" + ", ".join(mod_covs) + ")"
+            cov_summary = "❌ FAIL (" + ", ".join(mod_covs) + ")"
 
     # ------------------------------------------------------------------
     # 3. Lint & SOLID / Clean Code Rules

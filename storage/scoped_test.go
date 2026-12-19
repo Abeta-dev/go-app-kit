@@ -578,3 +578,90 @@ func TestScopedStore_ConcurrentAccess(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+type customLimitedStore struct {
+	storage.Store
+	limit int64
+}
+
+func (c *customLimitedStore) MaxObjectBytes() int64 {
+	return c.limit
+}
+
+type customLimitedCopierStore struct {
+	*storage.MemoryStore
+	limit int64
+}
+
+func (c *customLimitedCopierStore) MaxObjectBytes() int64 {
+	return c.limit
+}
+
+func TestScopedStore_Promote_CustomMaxObjectBytesProvider(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Verify MemoryStore and LocalStore expose MaxObjectBytes().
+	mem, err := storage.NewMemoryStore(storage.WithMaxObjectBytes(256))
+	if err != nil {
+		t.Fatalf("NewMemoryStore: %v", err)
+	}
+	if mem.MaxObjectBytes() != 256 {
+		t.Fatalf("expected MemoryStore.MaxObjectBytes()=256, got %d", mem.MaxObjectBytes())
+	}
+	loc, err := storage.NewLocalStore(t.TempDir(), storage.WithLocalMaxObjectBytes(512))
+	if err != nil {
+		t.Fatalf("NewLocalStore: %v", err)
+	}
+	if loc.MaxObjectBytes() != 512 {
+		t.Fatalf("expected LocalStore.MaxObjectBytes()=512, got %d", loc.MaxObjectBytes())
+	}
+
+	// 1. Custom non-MemoryStore/non-LocalStore destination implementing MaxObjectBytes()
+	// enforces its limit on streaming Promote (instead of falling back to 64 MiB).
+	srcMem, _ := storage.NewMemoryStore(storage.WithMaxObjectBytes(1024))
+	dstMem, _ := storage.NewMemoryStore(storage.WithMaxObjectBytes(1024))
+	limitedDst := &customLimitedStore{Store: dstMem, limit: 8}
+	scopedStream, err := storage.NewScopedStore(limitedDst, srcMem)
+	if err != nil {
+		t.Fatalf("NewScopedStore(stream): %v", err)
+	}
+	if _, err := srcMem.Put(ctx, storage.PutInput{
+		Key:         "private/big.txt",
+		ContentType: "text/plain",
+		Body:        strings.NewReader("0123456789"),
+	}); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if _, err := scopedStream.Promote(ctx, "private/big.txt", "public/big.txt", ""); !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge on streaming Promote via MaxObjectBytes(), got %v", err)
+	}
+
+	// 2. Custom Copier store implementing MaxObjectBytes() enforces its limit on Copier fast path.
+	backing, _ := storage.NewMemoryStore(storage.WithMaxObjectBytes(1024))
+	limitedCopier := &customLimitedCopierStore{MemoryStore: backing, limit: 8}
+	scopedCopier, err := storage.NewScopedStore(limitedCopier, limitedCopier)
+	if err != nil {
+		t.Fatalf("NewScopedStore(copier): %v", err)
+	}
+	if _, err := backing.Put(ctx, storage.PutInput{
+		Key:         "private/big-copy.txt",
+		ContentType: "text/plain",
+		Body:        strings.NewReader("0123456789"),
+	}); err != nil {
+		t.Fatalf("Put(copier): %v", err)
+	}
+	if _, err := scopedCopier.Promote(ctx, "private/big-copy.txt", "public/big-copy.txt", ""); !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge on Copier Promote via MaxObjectBytes(), got %v", err)
+	}
+
+	// 3. Custom store returning <= 0 falls back safely to defaultMaxObjectBytes.
+	zeroLimitDst := &customLimitedStore{Store: dstMem, limit: 0}
+	scopedFallback, err := storage.NewScopedStore(zeroLimitDst, srcMem)
+	if err != nil {
+		t.Fatalf("NewScopedStore(fallback): %v", err)
+	}
+	if _, err := scopedFallback.Promote(ctx, "private/big.txt", "public/fallback.txt", ""); err != nil {
+		t.Fatalf("expected fallback limit to allow small object, got %v", err)
+	}
+}

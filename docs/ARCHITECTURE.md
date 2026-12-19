@@ -1,8 +1,8 @@
-# System Architecture & Design Blueprint — `go-app-kit` (`v0.16.0`)
+# System Architecture & Design Blueprint — `go-app-kit` (`v0.17.0`)
 
 > **Step 2 of the Mandatory Grounding Order** (`AGENTS.md` -> **`docs/ARCHITECTURE.md`** -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> `docs/CODEGRAPH.md` -> targeted source reads only for verification).
 
-This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.16.0`, Go `1.26.0`, `100.0%` statement coverage).
+This document defines the package boundaries, dependency isolation matrix, Ports & Adapters contracts, and lifecycle invariants of `github.com/abeta-dev/go-app-kit` (`v0.17.0`, Go `1.26.0`, `100.0%` statement coverage).
 
 ---
 
@@ -70,7 +70,7 @@ flowchart TB
 
 ### Optional Adapter Submodules
 
-Heavy drivers are isolated in nested Go modules instead of the root module: `mongo/` (`github.com/abeta-dev/go-app-kit/mongo`, `mongo-driver/v2`) implements `scheduler.LeaseStore`/`LeaseRenewer`, `outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `audit.Store`, and the `go-libs` `featureflag.Store`/`idempotency.Store`. Submodules depend on a **published** root release (never a `replace`), the root never depends on them, and `./scripts/check_submodules.sh` fails if the root `go.mod`/`go.sum` mention the driver. Inside `mongo/`, `AuditStore` depends strictly on a narrow unexported `appendReader` seam (insert/find only, compile-time append-only), while mutable stores depend on the `collection` seam embedding `appendReader`, keeping business logic unit-testable with fakes and the driver surface isolated in a single file.
+Heavy drivers are isolated in nested Go modules instead of the root module: `mongo/` (`github.com/abeta-dev/go-app-kit/mongo`, `mongo-driver/v2`) implements `scheduler.LeaseStore`/`LeaseRenewer`, `outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `audit.Store`, and the `go-libs` `featureflag.Store`/`idempotency.Store`, while `storage/s3/` (`github.com/abeta-dev/go-app-kit/storage/s3`, `minio-go/v7`) implements `storage.Store` and `storage.Copier` (`CopyObject`) for AWS S3, Cloudflare R2, and MinIO alongside SigV4 `Content-Length`-bound presigning and dual-bucket `NewScopedStore`. Submodules depend on a **published** root release (never a `replace`), the root never depends on them, and `./scripts/check_submodules.sh` fails if the root `go.mod`/`go.sum` mention the driver. Inside `mongo/`, `AuditStore` depends strictly on a narrow unexported `appendReader` seam (insert/find only, compile-time append-only), while mutable stores depend on the `collection` seam embedding `appendReader`; inside `storage/s3/`, `Store` depends on the narrow `objectAPI` seam, keeping business logic unit-testable with fakes or `httptest` mocks and the driver surface isolated in a single file.
 
 ## 3. Core Interface Contracts
 
