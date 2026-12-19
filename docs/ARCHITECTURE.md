@@ -70,7 +70,7 @@ flowchart TB
 
 ### Optional Adapter Submodules
 
-Heavy drivers are isolated in nested Go modules instead of the root module: `mongo/` (`github.com/abeta-dev/go-app-kit/mongo`, `mongo-driver/v2`) implements `scheduler.LeaseStore`/`LeaseRenewer`, `outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `audit.Store`, and the `go-libs` `featureflag.Store`/`idempotency.Store`. Submodules depend on a **published** root release (never a `replace`), the root never depends on them, and `./scripts/check_submodules.sh` fails if the root `go.mod`/`go.sum` mention the driver. Inside a submodule every store talks to a narrow unexported `collection` seam (adapter pattern), keeping business logic unit-testable with fakes and the driver surface in a single file.
+Heavy drivers are isolated in nested Go modules instead of the root module: `mongo/` (`github.com/abeta-dev/go-app-kit/mongo`, `mongo-driver/v2`) implements `scheduler.LeaseStore`/`LeaseRenewer`, `outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `audit.Store`, and the `go-libs` `featureflag.Store`/`idempotency.Store`. Submodules depend on a **published** root release (never a `replace`), the root never depends on them, and `./scripts/check_submodules.sh` fails if the root `go.mod`/`go.sum` mention the driver. Inside `mongo/`, `AuditStore` depends strictly on a narrow unexported `appendReader` seam (insert/find only, compile-time append-only), while mutable stores depend on the `collection` seam embedding `appendReader`, keeping business logic unit-testable with fakes and the driver surface isolated in a single file.
 
 ## 3. Core Interface Contracts
 

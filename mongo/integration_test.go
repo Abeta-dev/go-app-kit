@@ -22,11 +22,16 @@ import (
 )
 
 // testDB connects to MONGO_TEST_URL (for example mongodb://127.0.0.1:27017) and returns an
-// isolated database that is dropped on cleanup. The test is skipped when the variable is unset.
+// isolated database that is dropped on cleanup. When REQUIRE_INTEGRATION=1 is set, missing
+// MONGO_TEST_URL or an unreachable MongoDB fails the test loudly instead of skipping.
 func testDB(t *testing.T) *mdb.Database {
 	t.Helper()
+	requireIntegration := os.Getenv("REQUIRE_INTEGRATION") == "1"
 	uri := os.Getenv("MONGO_TEST_URL")
 	if uri == "" {
+		if requireIntegration {
+			t.Fatal("REQUIRE_INTEGRATION=1 but MONGO_TEST_URL is not set")
+		}
 		t.Skip("MONGO_TEST_URL not set; skipping MongoDB integration test")
 	}
 	client, err := mdb.Connect(options.Client().ApplyURI(uri).SetServerSelectionTimeout(5 * time.Second))
@@ -39,6 +44,9 @@ func testDB(t *testing.T) *mdb.Database {
 		_ = client.Disconnect(context.Background())
 	})
 	if err := client.Ping(context.Background(), nil); err != nil {
+		if requireIntegration {
+			t.Fatalf("REQUIRE_INTEGRATION=1 but MongoDB is unreachable: %v", err)
+		}
 		t.Skipf("MongoDB unreachable: %v", err)
 	}
 	return db
@@ -124,6 +132,13 @@ func TestIntegrationLeaseMultiReplica(t *testing.T) {
 	if ok, err := other.TryAcquire(ctx, "vault-purge", otherNode, time.Now(), time.Minute); err != nil || !ok {
 		t.Fatalf("expired lease must be taken over: %v %v", ok, err)
 	}
+	// Server-time zero-now TryAcquire path works end-to-end against real MongoDB $$NOW.
+	if ok, err := holder.TryAcquire(ctx, "server-clock-job", holderNode, time.Time{}, time.Minute); err != nil || !ok {
+		t.Fatalf("server-time fresh acquire: %v %v", ok, err)
+	}
+	if ok, err := other.TryAcquire(ctx, "server-clock-job", otherNode, time.Time{}, time.Minute); err != nil || ok {
+		t.Fatalf("server-time held lease must block second node: %v %v", ok, err)
+	}
 }
 
 func TestIntegrationOutboxLifecycle(t *testing.T) {
@@ -187,6 +202,13 @@ func TestIntegrationOutboxLifecycle(t *testing.T) {
 	var dead outboxDoc
 	if err := coll.FindOne(ctx, bson.D{{Key: "_id", Value: retry[0].ID.String()}}).Decode(&dead); err != nil || dead.Status != string(outbox.StatusDeadLetter) {
 		t.Fatalf("dead letter: %+v %v", dead, err)
+	}
+	// Terminal events (PUBLISHED / DEAD_LETTER) cannot be resurrected by unfenced transitions.
+	if err := s.MarkFailed(ctx, batch[0].ID, "stale", time.Now(), false); !errors.Is(err, outbox.ErrLeaseExpired) {
+		t.Fatalf("unfenced MarkFailed must not resurrect PUBLISHED event: %v", err)
+	}
+	if err := s.Reschedule(ctx, retry[0].ID, time.Now(), "stale"); !errors.Is(err, outbox.ErrLeaseExpired) {
+		t.Fatalf("unfenced Reschedule must not resurrect DEAD_LETTER event: %v", err)
 	}
 
 	// An expired lease makes the event claimable again.
@@ -267,11 +289,13 @@ func TestIntegrationAuditChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rec.Close()
+	sameInstant := time.Now().UTC().Truncate(time.Microsecond)
+	const largeInt64 int64 = 9007199254740993
 	for i := range 5 {
 		ev := audit.Event{
 			TenantID: "tenant", Actor: audit.Actor{ID: "u"}, Action: "UPDATE", EntityType: "doc", EntityID: "d",
-			AfterState: map[string]any{"i": i, "nested": map[string]any{"ok": true}},
-			CreatedAt:  time.Now().UTC().Add(time.Duration(i) * time.Millisecond),
+			AfterState: map[string]any{"i": i, "big_id": largeInt64, "nested": map[string]any{"ok": true}},
+			CreatedAt:  sameInstant,
 		}
 		if err := rec.Record(ctx, ev); err != nil {
 			t.Fatal(err)
@@ -286,7 +310,24 @@ func TestIntegrationAuditChain(t *testing.T) {
 		t.Fatalf("list: %d %v", len(events), err)
 	}
 	if v := audit.VerifyChainV2(events, ""); !v.Valid {
-		t.Fatalf("chain read back from MongoDB must verify: %+v", v)
+		t.Fatalf("same-microsecond chain read back from MongoDB must verify: %+v", v)
+	}
+	// Cursor pagination traverses the chain deterministically.
+	p1, cur, err := store.ListByTenantAfter(ctx, "tenant", "", 2)
+	if err != nil || len(p1) != 2 || cur == "" {
+		t.Fatalf("page 1: %d cur=%q err=%v", len(p1), cur, err)
+	}
+	p2, _, err := store.ListByTenantAfter(ctx, "tenant", cur, 10)
+	if err != nil || len(p2) != 3 {
+		t.Fatalf("page 2: %d err=%v", len(p2), err)
+	}
+	// Multi-replica fork attempt reusing an existing (tenant_id, prev_hash) must fail fast on unique index.
+	forkEv := audit.Event{
+		TenantID: "tenant", Actor: audit.Actor{ID: "u2"}, Action: "FORK", EntityType: "doc", EntityID: "d",
+		PrevHash: events[0].PrevHash, Hash: "forged-fork-hash",
+	}
+	if err := store.Append(ctx, forkEv); err == nil {
+		t.Fatal("partial unique (tenant_id, prev_hash) index must reject concurrent chain fork")
 	}
 	if limited, err := store.ListByTenant(ctx, "tenant", 2); err != nil || len(limited) != 2 {
 		t.Fatalf("limit: %d %v", len(limited), err)
@@ -387,12 +428,22 @@ func TestIntegrationIdempotency(t *testing.T) {
 	if exists, rec, _ := s.Lock(ctx, "req-1"); !exists || rec.Status != idempotency.StatusInProgress {
 		t.Fatalf("in-progress replay: %v %+v", exists, rec)
 	}
-	resp := idempotency.Response{StatusCode: 201, Headers: map[string][]string{"X-A": {"1", "2"}}, Body: []byte("created")}
+	resp := idempotency.Response{
+		StatusCode: 201,
+		Headers:    map[string][]string{"X-A": {"1", "2"}, "$X-Trace": {"safe-dollar-header"}},
+		Body:       []byte("created"),
+	}
 	if err := s.Save(ctx, "req-1", resp); err != nil {
 		t.Fatal(err)
 	}
+	// Fenced Save must refuse to overwrite an already-COMPLETED record.
+	if err := s.Save(ctx, "req-1", idempotency.Response{StatusCode: 500}); !errors.Is(err, ErrIdempotencyLockLost) {
+		t.Fatalf("Save must not overwrite COMPLETED record: %v", err)
+	}
 	exists, rec, err := s.Lock(ctx, "req-1")
-	if err != nil || !exists || rec.Status != idempotency.StatusCompleted || rec.Response.StatusCode != 201 || string(rec.Response.Body) != "created" || len(rec.Response.Headers["X-A"]) != 2 {
+	if err != nil || !exists || rec.Status != idempotency.StatusCompleted || rec.Response.StatusCode != 201 ||
+		string(rec.Response.Body) != "created" || len(rec.Response.Headers["X-A"]) != 2 ||
+		len(rec.Response.Headers["$X-Trace"]) != 1 {
 		t.Fatalf("completed replay: %v %+v %v", exists, rec, err)
 	}
 	if err := s.Unlock(ctx, "req-1"); err != nil {
@@ -403,6 +454,10 @@ func TestIntegrationIdempotency(t *testing.T) {
 	}
 	if err := s.Delete(ctx, "req-1"); err != nil {
 		t.Fatal(err)
+	}
+	// Fenced Save must refuse to resurrect a deleted record.
+	if err := s.Save(ctx, "req-1", resp); !errors.Is(err, ErrIdempotencyLockLost) {
+		t.Fatalf("Save must not resurrect deleted record: %v", err)
 	}
 
 	// Failure path: Unlock frees an in-progress key for retry.
@@ -430,19 +485,22 @@ func TestIntegrationIdempotency(t *testing.T) {
 	if exists, _, err := s.Lock(ctx, "stale-resp"); err != nil || exists {
 		t.Fatalf("expired response takeover: %v %v", exists, err)
 	}
-	// Without TTLs the expiry field is cleared on takeover and omitted on save.
-	forever, _ := NewIdempotencyStore(coll)
+	// Safe default TTLs always populate expires_at so crashed workers cannot deadlock keys.
+	defaultStore, err := NewIdempotencyStore(coll)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := coll.InsertOne(ctx, idempotencyDoc{Key: "stale-2", Status: "IN_PROGRESS", UpdatedAt: past, ExpiresAt: &past}); err != nil {
 		t.Fatal(err)
 	}
-	if exists, _, err := forever.Lock(ctx, "stale-2"); err != nil || exists {
-		t.Fatalf("takeover without TTL: %v %v", exists, err)
+	if exists, _, err := defaultStore.Lock(ctx, "stale-2"); err != nil || exists {
+		t.Fatalf("takeover with default TTL: %v %v", exists, err)
 	}
-	if err := forever.Save(ctx, "stale-2", resp); err != nil {
+	if err := defaultStore.Save(ctx, "stale-2", resp); err != nil {
 		t.Fatal(err)
 	}
-	if n, _ := coll.CountDocuments(ctx, bson.D{{Key: "_id", Value: "stale-2"}, {Key: "expires_at", Value: bson.D{{Key: "$exists", Value: true}}}}); n != 0 {
-		t.Fatal("expires_at must be unset when no TTL applies")
+	if n, _ := coll.CountDocuments(ctx, bson.D{{Key: "_id", Value: "stale-2"}, {Key: "expires_at", Value: bson.D{{Key: "$type", Value: "date"}}}}); n != 1 {
+		t.Fatal("default TTL must populate expires_at as a BSON Date")
 	}
 }
 

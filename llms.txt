@@ -196,11 +196,11 @@ npx skills add abeta-dev/go-app-kit
 - **Import Path**: `github.com/abeta-dev/go-app-kit/mongo` (own `go.mod`, `go.mongodb.org/mongo-driver/v2`; the root module never requires the driver; nested-module tag `mongo/vX.Y.Z`)
 - **Skill**: [`skills/go-app-kit-mongo/SKILL.md`](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit-mongo/SKILL.md)
 - **Key Types & Functions**:
-  - `LeaseStore`, `NewLeaseStore(coll *mongo.Collection, opts ...LeaseOption) (*LeaseStore, error)`, `WithLeaseClock`, `EnsureLeaseIndexes`, `DefaultLeaseCollection` (`scheduler.LeaseStore` + `scheduler.LeaseRenewer`)
-  - `OutboxStore`, `NewOutboxStore`, `WithOutboxLeaseDuration`, `WithOutboxClock`, `EnsureOutboxIndexes`, `DefaultOutboxCollection` (`outbox.RelayStore` + `outbox.Enqueuer` + `outbox.Rescheduler`; lease-token fencing, `DedupeKey` coalescing)
-  - `AuditStore`, `NewAuditStore`, `(*AuditStore).ListByTenant`, `EnsureAuditIndexes`, `DefaultAuditCollection` (`audit.Store`, append-only)
-  - `FeatureFlagStore`, `NewFeatureFlagStore`, `EnsureFeatureFlagIndexes`; `IdempotencyStore`, `NewIdempotencyStore`, `WithIdempotencyLockTTL`, `WithIdempotencyResponseTTL`, `EnsureIdempotencyIndexes`; `ErrNilCollection`
-- **Summary**: Multi-replica-safe MongoDB implementations of the scheduler lease, outbox relay, audit, idempotency and feature-flag ports. Verified by `scripts/check_submodules.sh` (`100.0%` coverage with live MongoDB integration tests).
+  - `LeaseStore`, `NewLeaseStore(coll *mongo.Collection, opts ...LeaseOption) (*LeaseStore, error)`, `WithLeaseClock`, `EnsureLeaseIndexes`, `DefaultLeaseCollection` (`scheduler.LeaseStore` + `scheduler.LeaseRenewer`; server `$$NOW` + sub-ms rounding)
+  - `OutboxStore`, `NewOutboxStore`, `WithOutboxLeaseDuration`, `WithOutboxClock`, `EnsureOutboxIndexes`, `DefaultOutboxCollection` (`outbox.RelayStore` + `outbox.Enqueuer` + `outbox.Rescheduler`; ESR partial indexes, server `$$NOW`, lease-token + terminal-status fencing, bounded `DedupeKey` coalescing)
+  - `AuditStore`, `NewAuditStore`, `(*AuditStore).ListByTenant`, `(*AuditStore).ListByTenantAfter`, `EnsureAuditIndexes`, `DefaultAuditCollection`, `DefaultAuditListLimit` (`audit.Store`, append-only narrow `appendReader` seam, monotonic UUIDv7 `order_id`, partial unique fork protection, `UseNumber()` JSON decoding)
+  - `FeatureFlagStore`, `NewFeatureFlagStore`, `EnsureFeatureFlagIndexes`; `IdempotencyStore`, `NewIdempotencyStore`, `WithIdempotencyLockTTL`, `WithIdempotencyResponseTTL`, `EnsureIdempotencyIndexes`, `DefaultLockTTL`, `DefaultResponseTTL`, `ErrEmptyKey`, `ErrInvalidTTL`, `ErrIdempotencyLockLost`, `ErrIdempotencyContended`; `ErrNilCollection`
+- **Summary**: Multi-replica-safe MongoDB implementations of the scheduler lease, outbox relay, audit, idempotency and feature-flag ports. Verified by `scripts/check_submodules.sh` (`>= 90.0%` offline unit coverage, `100.0%` coverage with live MongoDB integration tests, plus `golangci-lint`, `govulncheck`, SBOM, CodeQL, and nested-tag release verification).
 
 ## Governance & CI Truth Gates
 

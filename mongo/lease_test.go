@@ -74,6 +74,103 @@ func TestLeaseTryAcquire(t *testing.T) {
 	}
 }
 
+func TestLeaseZeroNowSubMillisecondTTLAndServerTimePoC(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 1, 2, 3, 4, 5, 900_000, time.UTC) // .000900s -> truncates to .000s in BSON
+
+	// 1) Sub-millisecond TTL (100us) must round up to +1ms so BSON millisecond truncation
+	// never stores expires_at <= now.
+	var gotUpdate any
+	f := &fakeColl{update: func(_, u any, _ bool) (int64, error) { gotUpdate = u; return 1, nil }}
+	sClock := newLeaseStore(f, WithLeaseClock(func() time.Time { return now }))
+	ok, err := sClock.TryAcquire(ctx, "job", "node", time.Time{}, 100*time.Microsecond)
+	if err != nil || !ok {
+		t.Fatalf("zero now with custom clock: %v %v", ok, err)
+	}
+	exp := gotUpdate.(bson.D)[0].Value.(bson.D)[1].Value.(time.Time)
+	if !exp.After(now.Truncate(time.Millisecond)) {
+		t.Fatalf("sub-ms TTL must round up past BSON ms boundary: now=%v exp=%v", now, exp)
+	}
+
+	// 2) Zero now without custom clock uses MongoDB server $$NOW + $dateAdd (2-step safe path).
+	calls := 0
+	var stepFilters []bson.D
+	var stepUpserts []bool
+	fServer := &fakeColl{update: func(fl, u any, up bool) (int64, error) {
+		calls++
+		stepFilters = append(stepFilters, fl.(bson.D))
+		stepUpserts = append(stepUpserts, up)
+		gotUpdate = u
+		if calls == 1 {
+			return 0, nil // no expired doc; fall through to step 2 insert
+		}
+		return 1, nil
+	}}
+	sServer := newLeaseStore(fServer)
+	if ok, err := sServer.TryAcquire(ctx, "job", "node", time.Time{}, time.Minute); err != nil || !ok || calls != 2 {
+		t.Fatalf("server-time fresh acquire: ok=%v err=%v calls=%d", ok, err, calls)
+	}
+	if stepUpserts[0] || !stepUpserts[1] {
+		t.Fatalf("step 1 must be upsert=false ($expr safe) and step 2 upsert=true: %v", stepUpserts)
+	}
+	if _, isPipeline := gotUpdate.(bson.A); !isPipeline {
+		t.Fatalf("server-time acquire must use aggregation pipeline: %T", gotUpdate)
+	}
+
+	// Step 1 reclaim hit returns (true, nil) in 1 call.
+	calls = 0
+	fServer.update = func(_, _ any, _ bool) (int64, error) { calls++; return 1, nil }
+	if ok, err := sServer.TryAcquire(ctx, "job", "node", time.Time{}, time.Minute); err != nil || !ok || calls != 1 {
+		t.Fatalf("server-time reclaim hit: ok=%v err=%v calls=%d", ok, err, calls)
+	}
+	// Step 1 driver error propagates.
+	fServer.update = func(_, _ any, _ bool) (int64, error) { return 0, errBoom }
+	if ok, err := sServer.TryAcquire(ctx, "job", "node", time.Time{}, time.Minute); ok || !errors.Is(err, errBoom) {
+		t.Fatalf("server-time step 1 err: ok=%v err=%v", ok, err)
+	}
+	// Step 2 E11000 yields (false, nil).
+	calls = 0
+	fServer.update = func(_, _ any, _ bool) (int64, error) {
+		calls++
+		if calls == 1 {
+			return 0, nil
+		}
+		return 0, dupKeyErr()
+	}
+	if ok, err := sServer.TryAcquire(ctx, "job", "other", time.Time{}, time.Minute); ok || err != nil {
+		t.Fatalf("server-time held lease must yield (false,nil): ok=%v err=%v", ok, err)
+	}
+	// Step 2 non-dup error propagates.
+	calls = 0
+	fServer.update = func(_, _ any, _ bool) (int64, error) {
+		calls++
+		if calls == 1 {
+			return 0, nil
+		}
+		return 0, errBoom
+	}
+	if ok, err := sServer.TryAcquire(ctx, "job", "other", time.Time{}, time.Minute); ok || !errors.Is(err, errBoom) {
+		t.Fatalf("server-time step 2 err: ok=%v err=%v", ok, err)
+	}
+
+	// Server-time Renew uses $expr/$$NOW and $dateAdd pipeline.
+	var renewFilter bson.D
+	var renewUpdate any
+	fServer.update = func(fl, u any, _ bool) (int64, error) {
+		renewFilter, renewUpdate = fl.(bson.D), u
+		return 1, nil
+	}
+	if ok, err := sServer.Renew(ctx, "job", "node", time.Minute); err != nil || !ok {
+		t.Fatalf("server-time renew: ok=%v err=%v", ok, err)
+	}
+	if len(renewFilter) != 4 || renewFilter[3].Key != "$expr" {
+		t.Fatalf("server-time renew must compare against $$NOW: %v", renewFilter)
+	}
+	if _, isPipeline := renewUpdate.(bson.A); !isPipeline {
+		t.Fatalf("server-time renew must use $dateAdd pipeline: %T", renewUpdate)
+	}
+}
+
 func TestLeaseRenewAndRelease(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	var matched int64 = 1

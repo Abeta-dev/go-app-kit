@@ -15,9 +15,11 @@ import (
 const DefaultOutboxCollection = "outbox_events"
 
 const (
-	defaultOutboxLease = 60 * time.Second
-	minOutboxLease     = 5 * time.Second
-	defaultFetchLimit  = 50
+	defaultOutboxLease  = 60 * time.Second
+	minOutboxLease      = 5 * time.Second
+	defaultFetchLimit   = 50
+	maxFetchLimit       = 1000
+	maxCoalesceAttempts = 5
 )
 
 // OutboxStore is a MongoDB-backed outbox.RelayStore, outbox.Enqueuer and
@@ -69,7 +71,7 @@ func NewOutboxStore(coll *mdb.Collection, opts ...OutboxOption) (*OutboxStore, e
 }
 
 func newOutboxStore(c collection, opts ...OutboxOption) *OutboxStore {
-	s := &OutboxStore{c: c, lease: defaultOutboxLease, now: time.Now}
+	s := &OutboxStore{c: c, lease: defaultOutboxLease}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -78,11 +80,23 @@ func newOutboxStore(c collection, opts ...OutboxOption) *OutboxStore {
 	return s
 }
 
-// EnsureOutboxIndexes creates the polling index and the partial unique index that
-// coalesces PENDING events sharing a DedupeKey.
-func EnsureOutboxIndexes(ctx context.Context, coll *mdb.Collection) error {
-	return ensureIndexes(ctx, coll, []indexSpec{
-		{Keys: bson.D{{Key: "status", Value: 1}, {Key: "next_retry_at", Value: 1}, {Key: "created_at", Value: 1}}},
+func (s *OutboxStore) currentTime() time.Time {
+	if s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func outboxIndexSpecs() []indexSpec {
+	return []indexSpec{
+		{
+			Keys:          bson.D{{Key: "status", Value: 1}, {Key: "created_at", Value: 1}, {Key: "next_retry_at", Value: 1}},
+			PartialFilter: bson.D{{Key: "status", Value: string(outbox.StatusPending)}},
+		},
+		{
+			Keys:          bson.D{{Key: "status", Value: 1}, {Key: "locked_until", Value: 1}, {Key: "created_at", Value: 1}},
+			PartialFilter: bson.D{{Key: "status", Value: string(outbox.StatusProcessing)}},
+		},
 		{
 			Keys:   bson.D{{Key: "dedupe_key", Value: 1}},
 			Unique: true,
@@ -91,7 +105,14 @@ func EnsureOutboxIndexes(ctx context.Context, coll *mdb.Collection) error {
 				{Key: "dedupe_key", Value: bson.D{{Key: "$type", Value: "string"}}},
 			},
 		},
-	})
+	}
+}
+
+// EnsureOutboxIndexes creates ESR-compliant partial polling indexes for PENDING
+// and expired PROCESSING events, plus the partial unique index that coalesces
+// PENDING events sharing a DedupeKey.
+func EnsureOutboxIndexes(ctx context.Context, coll *mdb.Collection) error {
+	return ensureIndexes(ctx, coll, outboxIndexSpecs())
 }
 
 type outboxDoc struct {
@@ -152,7 +173,7 @@ func (s *OutboxStore) Enqueue(ctx context.Context, event outbox.Event) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	now := s.now().UTC()
+	now := s.currentTime()
 	if event.ID == uuid.Nil {
 		event.ID = uuid.New()
 	}
@@ -215,11 +236,12 @@ func (s *OutboxStore) coalesce(ctx context.Context, event outbox.Event) error {
 			{Key: "created_at", Value: event.CreatedAt.UTC()},
 		}},
 	}
-	_, err := s.c.updateOne(ctx, filter, update, true)
-	if isDuplicateKey(err) {
-		// A concurrent enqueue created the PENDING row between our match and upsert; the
-		// retry now matches it and coalesces.
+	var err error
+	for range maxCoalesceAttempts {
 		_, err = s.c.updateOne(ctx, filter, update, true)
+		if !isDuplicateKey(err) {
+			break
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("mongo: failed to coalesce outbox event: %w", err)
@@ -227,8 +249,11 @@ func (s *OutboxStore) coalesce(ctx context.Context, event outbox.Event) error {
 	return nil
 }
 
-// FetchPendingBatch leases up to limit due events (oldest first), including events
-// whose previous lease expired. Each event is claimed atomically with a fresh lease token.
+// FetchPendingBatch leases up to limit due events (capped at maxFetchLimit),
+// reclaiming expired PROCESSING leases first and then claiming oldest PENDING events.
+// When no custom clock is configured, comparisons and lease expiry use MongoDB server
+// time ($$NOW / $dateAdd). If a mid-batch error occurs after one or more events were
+// already leased, those claimed events are returned so they are not stranded in PROCESSING.
 func (s *OutboxStore) FetchPendingBatch(ctx context.Context, limit int) ([]outbox.Event, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -236,50 +261,133 @@ func (s *OutboxStore) FetchPendingBatch(ctx context.Context, limit int) ([]outbo
 	if limit <= 0 {
 		limit = defaultFetchLimit
 	}
-	sort := bson.D{{Key: "created_at", Value: 1}}
+	if limit > maxFetchLimit {
+		limit = maxFetchLimit
+	}
 	batch := make([]outbox.Event, 0, limit)
+	reclaimExhausted := false
 	for len(batch) < limit {
-		now := s.now().UTC()
-		filter := bson.D{
-			{Key: "next_retry_at", Value: bson.D{{Key: "$lte", Value: now}}},
-			{Key: "$or", Value: bson.A{
-				bson.D{{Key: "status", Value: string(outbox.StatusPending)}},
-				bson.D{
-					{Key: "status", Value: string(outbox.StatusProcessing)},
-					{Key: "locked_until", Value: bson.D{{Key: "$lte", Value: now}}},
-				},
-			}},
+		if !reclaimExhausted {
+			ev, found, err := s.claimOne(ctx, true)
+			if err != nil {
+				if len(batch) > 0 {
+					return batch, nil
+				}
+				return nil, err
+			}
+			if found {
+				batch = append(batch, ev)
+				continue
+			}
+			reclaimExhausted = true
 		}
-		update := bson.D{{Key: "$set", Value: bson.D{
-			{Key: "status", Value: string(outbox.StatusProcessing)},
-			{Key: "locked_until", Value: now.Add(s.lease)},
-			{Key: "lease_token", Value: uuid.NewString()},
-		}}}
-		var doc outboxDoc
-		found, err := s.c.findOneAndUpdate(ctx, filter, update, sort, &doc)
+		ev, found, err := s.claimOne(ctx, false)
 		if err != nil {
-			return nil, fmt.Errorf("mongo: failed to fetch pending outbox events: %w", err)
+			if len(batch) > 0 {
+				return batch, nil
+			}
+			return nil, err
 		}
 		if !found {
 			break
 		}
-		e, err := doc.event()
-		if err != nil {
-			return nil, err
-		}
-		batch = append(batch, e)
+		batch = append(batch, ev)
 	}
 	return batch, nil
 }
 
+func (s *OutboxStore) claimOne(ctx context.Context, expiredProcessing bool) (outbox.Event, bool, error) {
+	filter, update, sort := s.buildClaimQuery(expiredProcessing)
+	var doc outboxDoc
+	found, err := s.c.findOneAndUpdate(ctx, filter, update, sort, &doc)
+	if err != nil {
+		return outbox.Event{}, false, fmt.Errorf("mongo: failed to fetch pending outbox events: %w", err)
+	}
+	if !found {
+		return outbox.Event{}, false, nil
+	}
+	e, err := doc.event()
+	if err != nil {
+		return outbox.Event{}, false, err
+	}
+	return e, true, nil
+}
+
+func (s *OutboxStore) buildClaimQuery(expiredProcessing bool) (filter, update any, sort bson.D) {
+	token := uuid.NewString()
+	if expiredProcessing {
+		sort = bson.D{{Key: "locked_until", Value: 1}, {Key: "created_at", Value: 1}}
+	} else {
+		sort = bson.D{{Key: "created_at", Value: 1}}
+	}
+	if s.now != nil {
+		now := s.now().UTC()
+		if expiredProcessing {
+			filter = bson.D{
+				{Key: "status", Value: string(outbox.StatusProcessing)},
+				{Key: "locked_until", Value: bson.D{{Key: "$lte", Value: now}}},
+				{Key: "next_retry_at", Value: bson.D{{Key: "$lte", Value: now}}},
+			}
+		} else {
+			filter = bson.D{
+				{Key: "status", Value: string(outbox.StatusPending)},
+				{Key: "next_retry_at", Value: bson.D{{Key: "$lte", Value: now}}},
+			}
+		}
+		update = bson.D{{Key: "$set", Value: bson.D{
+			{Key: "status", Value: string(outbox.StatusProcessing)},
+			{Key: "locked_until", Value: addTTL(now, s.lease)},
+			{Key: "lease_token", Value: token},
+		}}}
+		return filter, update, sort
+	}
+
+	if expiredProcessing {
+		filter = bson.D{
+			{Key: "status", Value: string(outbox.StatusProcessing)},
+			{Key: "locked_until", Value: bson.D{{Key: "$type", Value: "date"}}},
+			{Key: "next_retry_at", Value: bson.D{{Key: "$type", Value: "date"}}},
+			{Key: "$expr", Value: bson.D{{Key: "$and", Value: bson.A{
+				bson.D{{Key: "$lte", Value: bson.A{"$locked_until", "$$NOW"}}},
+				bson.D{{Key: "$lte", Value: bson.A{"$next_retry_at", "$$NOW"}}},
+			}}}},
+		}
+	} else {
+		filter = bson.D{
+			{Key: "status", Value: string(outbox.StatusPending)},
+			{Key: "next_retry_at", Value: bson.D{{Key: "$type", Value: "date"}}},
+			serverExprCmp("$lte", "next_retry_at"),
+		}
+	}
+	update = bson.A{bson.D{{Key: "$set", Value: bson.D{
+		{Key: "status", Value: string(outbox.StatusProcessing)},
+		{Key: "locked_until", Value: serverDateAddExpr(s.lease)},
+		{Key: "lease_token", Value: token},
+	}}}}
+	return filter, update, sort
+}
+
 // MarkPublished marks the event PUBLISHED, enforcing lease fencing when a token is given.
 func (s *OutboxStore) MarkPublished(ctx context.Context, id uuid.UUID, leaseToken ...uuid.UUID) error {
-	set := bson.D{
-		{Key: "status", Value: string(outbox.StatusPublished)},
-		{Key: "published_at", Value: s.now().UTC()},
+	var set bson.D
+	serverPipeline := s.now == nil
+	if serverPipeline {
+		set = bson.D{
+			{Key: "status", Value: string(outbox.StatusPublished)},
+			{Key: "published_at", Value: "$$NOW"},
+		}
+	} else {
+		set = bson.D{
+			{Key: "status", Value: string(outbox.StatusPublished)},
+			{Key: "published_at", Value: s.now().UTC()},
+		}
 	}
 	return s.transition(ctx, "mark outbox event as published", id, leaseToken,
-		transitionUpdate{set: set, unset: []string{"locked_until", "lease_token", "last_error"}})
+		transitionUpdate{
+			set:            set,
+			unset:          []string{"locked_until", "lease_token", "last_error"},
+			serverPipeline: serverPipeline,
+		})
 }
 
 // MarkFailed increments RetryCount and reschedules the event, or dead-letters it when finalFail.
@@ -313,13 +421,24 @@ func (s *OutboxStore) Reschedule(ctx context.Context, id uuid.UUID, nextAttemptA
 // transitionUpdate describes a lifecycle write. toPending marks writes that return a
 // PROCESSING event to PENDING and can therefore collide with the PENDING dedupe index.
 type transitionUpdate struct {
-	set       bson.D
-	incRetry  bool
-	unset     []string
-	toPending bool
+	set            bson.D
+	incRetry       bool
+	unset          []string
+	toPending      bool
+	serverPipeline bool
 }
 
-func (t transitionUpdate) build(extraUnset ...string) bson.D {
+func (t transitionUpdate) build(extraUnset ...string) any {
+	if t.serverPipeline {
+		unsetFields := make(bson.A, 0, len(t.unset)+len(extraUnset))
+		for _, f := range t.unset {
+			unsetFields = append(unsetFields, f)
+		}
+		return bson.A{
+			bson.D{{Key: "$set", Value: t.set}},
+			bson.D{{Key: "$unset", Value: unsetFields}},
+		}
+	}
 	update := bson.D{{Key: "$set", Value: t.set}}
 	if t.incRetry {
 		update = append(update, bson.E{Key: "$inc", Value: bson.D{{Key: "retry_count", Value: 1}}})
@@ -334,7 +453,9 @@ func (t transitionUpdate) build(extraUnset ...string) bson.D {
 	return append(update, bson.E{Key: "$unset", Value: unset})
 }
 
-// transition applies the update to the event, fenced by the lease token when supplied.
+// transition applies the update to a non-terminal event, fenced by the lease token when
+// supplied. Terminal events (PUBLISHED, DEAD_LETTER) are excluded so unfenced retries
+// or reschedules can never resurrect completed records.
 // When a write returning the event to PENDING is rejected by the PENDING dedupe index
 // because a newer PENDING event owns the key, the dedupe key is cleared and the write
 // retried, mirroring the PostgreSQL adapter's livelock protection.
@@ -342,7 +463,10 @@ func (s *OutboxStore) transition(ctx context.Context, op string, id uuid.UUID, l
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	filter := bson.D{{Key: "_id", Value: id.String()}}
+	filter := bson.D{
+		{Key: "_id", Value: id.String()},
+		{Key: "status", Value: bson.D{{Key: "$nin", Value: bson.A{string(outbox.StatusPublished), string(outbox.StatusDeadLetter)}}}},
+	}
 	if len(leaseToken) > 0 && leaseToken[0] != uuid.Nil {
 		filter = append(filter, bson.E{Key: "lease_token", Value: leaseToken[0].String()})
 	}

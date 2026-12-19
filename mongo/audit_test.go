@@ -1,9 +1,11 @@
 package mongo
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -11,6 +13,69 @@ import (
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
+
+// appendOnlyFake satisfies ONLY appendReader (no updateOne/findOneAndUpdate/deleteOne),
+// proving at compile time that AuditStore obeys ISP and cannot mutate or delete documents.
+type appendOnlyFake struct {
+	docs []auditDoc
+}
+
+func (a *appendOnlyFake) insertOne(_ context.Context, doc any) error {
+	a.docs = append(a.docs, doc.(auditDoc))
+	return nil
+}
+
+func (a *appendOnlyFake) findOne(_ context.Context, filter any, sort bson.D, out any) (bool, error) {
+	f := filter.(bson.D)
+	tenant := f[0].Value.(string)
+	requireHash := len(f) > 1 && f[1].Key == "hash"
+	var matches []auditDoc
+	for _, d := range a.docs {
+		if d.TenantID != tenant {
+			continue
+		}
+		if requireHash && d.Hash == "" {
+			continue
+		}
+		matches = append(matches, d)
+	}
+	if len(matches) == 0 {
+		return false, nil
+	}
+	slices.SortFunc(matches, func(x, y auditDoc) int {
+		if len(sort) > 0 && sort[0].Value == -1 {
+			return cmp.Compare(y.OrderID, x.OrderID)
+		}
+		return cmp.Compare(x.OrderID, y.OrderID)
+	})
+	*(out.(*auditDoc)) = matches[0]
+	return true, nil
+}
+
+func (a *appendOnlyFake) find(_ context.Context, filter any, _ bson.D, limit int64, out any) error {
+	f := filter.(bson.D)
+	tenant := f[0].Value.(string)
+	after := ""
+	for _, elem := range f {
+		if elem.Key == "order_id" {
+			after = elem.Value.(bson.D)[0].Value.(string)
+		}
+	}
+	var matches []auditDoc
+	for _, d := range a.docs {
+		if d.TenantID == tenant && (after == "" || d.OrderID > after) {
+			matches = append(matches, d)
+		}
+	}
+	slices.SortFunc(matches, func(x, y auditDoc) int {
+		return cmp.Compare(x.OrderID, y.OrderID)
+	})
+	if limit > 0 && int64(len(matches)) > limit {
+		matches = matches[:limit]
+	}
+	*(out.(*[]auditDoc)) = matches
+	return nil
+}
 
 func sampleAuditEvent(t *testing.T) audit.Event {
 	t.Helper()
@@ -27,6 +92,23 @@ func sampleAuditEvent(t *testing.T) audit.Event {
 	}
 }
 
+func TestAuditIndexSpecsForkProtection(t *testing.T) {
+	specs := auditIndexSpecs()
+	if len(specs) != 3 {
+		t.Fatalf("expected 3 audit indexes, got %d", len(specs))
+	}
+	if specs[0].Keys[0].Key != "tenant_id" || specs[0].Keys[1].Key != "order_id" {
+		t.Fatalf("monotonic order index missing: %v", specs[0].Keys)
+	}
+	fork := specs[2]
+	if !fork.Unique || len(fork.Keys) != 2 || fork.Keys[0].Key != "tenant_id" || fork.Keys[1].Key != "prev_hash" {
+		t.Fatalf("partial unique fork-protection index invalid: %+v", fork)
+	}
+	if len(fork.PartialFilter) != 1 || fork.PartialFilter[0].Key != "hash" {
+		t.Fatalf("fork-protection index must filter non-empty hash: %v", fork.PartialFilter)
+	}
+}
+
 func TestAuditAppend(t *testing.T) {
 	var got auditDoc
 	f := &fakeColl{insert: func(doc any) error { got = doc.(auditDoc); return nil }}
@@ -35,13 +117,24 @@ func TestAuditAppend(t *testing.T) {
 	if err := s.Append(context.Background(), ev); err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != ev.ID.String() || got.TenantID != "t1" || got.Hash != "h" || got.PrevHash != "p" ||
+	if got.ID != ev.ID.String() || got.OrderID == "" || got.TenantID != "t1" || got.Hash != "h" || got.PrevHash != "p" ||
 		got.ActorID != "u1" || got.CreatedAtUs != ev.CreatedAt.UnixMicro() {
 		t.Fatalf("doc: %+v", got)
 	}
 	var round audit.Event
 	if err := json.Unmarshal([]byte(got.Event), &round); err != nil || !round.CreatedAt.Equal(ev.CreatedAt) {
 		t.Fatalf("envelope must round-trip with microsecond precision: %v %v", round.CreatedAt, err)
+	}
+
+	// Direct Append with uuid.Nil and zero CreatedAt populates UUIDv7 and UTC time, and trims TenantID.
+	if err := s.Append(context.Background(), audit.Event{TenantID: " t2 ", Action: "PING"}); err != nil {
+		t.Fatal(err)
+	}
+	if parsed, err := uuid.Parse(got.ID); err != nil || parsed.Version() != 7 {
+		t.Fatalf("nil ID must be populated with UUIDv7: %q %v", got.ID, err)
+	}
+	if got.CreatedAtUs == 0 || got.TenantID != "t2" {
+		t.Fatalf("zero CreatedAt and untrimmed TenantID must be normalized: %+v", got)
 	}
 
 	f.insert = func(any) error { return errBoom }
@@ -58,6 +151,71 @@ func TestAuditAppend(t *testing.T) {
 	}
 }
 
+func TestAuditSameMicrosecondOrderingAndInt64PrecisionPoC(t *testing.T) {
+	// Uses pure appendOnlyFake to verify ISP seam + monotonic UUIDv7 order_id + UseNumber() round-trip.
+	mem := &appendOnlyFake{}
+	store := newAuditStore(mem)
+	rec, err := audit.NewRecorder(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Close()
+
+	sameInstant := time.Date(2026, 6, 1, 12, 0, 0, 123456000, time.UTC)
+	const largeInt64 int64 = 9007199254740993 // 2^53 + 1: loses precision if decoded as float64
+
+	ctx := context.Background()
+	for i := range 20 {
+		ev := audit.Event{
+			ID:         uuid.New(), // Random UUIDv4 — previously reversed ~50% of same-us pairs!
+			TenantID:   "acme",
+			Actor:      audit.Actor{ID: "u1"},
+			Action:     "UPDATE",
+			EntityType: "ledger",
+			EntityID:   "entry",
+			CreatedAt:  sameInstant,
+			AfterState: map[string]any{"seq": i, "snowflake_id": largeInt64},
+		}
+		if err := rec.Record(ctx, ev); err != nil {
+			t.Fatalf("record %d: %v", i, err)
+		}
+	}
+
+	// Appending an unhashed event must not poison LastHash.
+	tailBefore, err := store.LastHash(ctx, "acme")
+	if err != nil || tailBefore == "" {
+		t.Fatalf("tailBefore: %q %v", tailBefore, err)
+	}
+	if err := store.Append(ctx, audit.Event{TenantID: "acme", Action: "UNHASHED"}); err != nil {
+		t.Fatal(err)
+	}
+	tailAfter, err := store.LastHash(ctx, "acme")
+	if err != nil || tailAfter != tailBefore {
+		t.Fatalf("LastHash must ignore empty-hash rows: before=%q after=%q err=%v", tailBefore, tailAfter, err)
+	}
+
+	// Verify cursor pagination across the 20 hashed events + VerifyChainV2 exactness including int64 > 2^53.
+	var collected []audit.Event
+	cursor := ""
+	for {
+		page, next, err := store.ListByTenantAfter(ctx, " acme ", cursor, 7)
+		if err != nil {
+			t.Fatalf("page: %v", err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		collected = append(collected, page...)
+		cursor = next
+	}
+	if len(collected) != 21 {
+		t.Fatalf("expected 21 events across pages, got %d", len(collected))
+	}
+	if v := audit.VerifyChainV2(collected[:20], ""); !v.Valid {
+		t.Fatalf("same-microsecond UUIDv4 + int64>2^53 chain must verify: %+v", v)
+	}
+}
+
 func TestAuditLastHash(t *testing.T) {
 	f := &fakeColl{}
 	s := newAuditStore(f)
@@ -66,13 +224,14 @@ func TestAuditLastHash(t *testing.T) {
 		t.Fatalf("empty chain: %q %v", h, err)
 	}
 	f.onFindOne = func(filter any, sort bson.D, out any) (bool, error) {
-		if filter.(bson.D)[0].Value != "t" || sort[0].Value != -1 {
-			t.Fatalf("tail query: %v %v", filter, sort)
+		fl := filter.(bson.D)
+		if len(fl) != 2 || fl[0].Value != "t" || fl[1].Key != "hash" || sort[0].Key != "order_id" || sort[0].Value != -1 {
+			t.Fatalf("tail query must trim tenant, filter hash>$gt:'', and sort by order_id:-1: %v %v", filter, sort)
 		}
 		out.(*auditDoc).Hash = "tail"
 		return true, nil
 	}
-	if h, err := s.LastHash(ctx, "t"); h != "tail" || err != nil {
+	if h, err := s.LastHash(ctx, " t "); h != "tail" || err != nil {
 		t.Fatalf("tail: %q %v", h, err)
 	}
 	f.onFindOne = func(any, bson.D, any) (bool, error) { return false, errBoom }
@@ -87,17 +246,26 @@ func TestAuditLastHash(t *testing.T) {
 func TestAuditListByTenant(t *testing.T) {
 	ev := sampleAuditEvent(t)
 	raw, _ := json.Marshal(ev)
+	var seenLimit int64
 	f := &fakeColl{onFind: func(_ any, sort bson.D, limit int64, out any) error {
-		if sort[0].Value != 1 || limit != 7 {
-			t.Fatalf("list query: %v %d", sort, limit)
+		seenLimit = limit
+		if sort[0].Key != "order_id" || sort[0].Value != 1 {
+			t.Fatalf("list query must sort by order_id:1: %v", sort)
 		}
-		*(out.(*[]auditDoc)) = []auditDoc{{ID: ev.ID.String(), Event: string(raw)}}
+		*(out.(*[]auditDoc)) = []auditDoc{{ID: ev.ID.String(), OrderID: "ord-1", Event: string(raw)}}
 		return nil
 	}}
 	s := newAuditStore(f)
 	got, err := s.ListByTenant(context.Background(), "t1", 7)
-	if err != nil || len(got) != 1 || got[0].ID != ev.ID {
-		t.Fatalf("list: %v %v", got, err)
+	if err != nil || len(got) != 1 || got[0].ID != ev.ID || seenLimit != 7 {
+		t.Fatalf("list: %v %v limit=%d", got, err, seenLimit)
+	}
+	// limit<=0 and limit>DefaultAuditListLimit clamp to DefaultAuditListLimit.
+	if _, err := s.ListByTenant(context.Background(), "t1", 0); err != nil || seenLimit != DefaultAuditListLimit {
+		t.Fatalf("limit<=0 must clamp to DefaultAuditListLimit: err=%v limit=%d", err, seenLimit)
+	}
+	if _, err := s.ListByTenant(context.Background(), "t1", DefaultAuditListLimit+999); err != nil || seenLimit != DefaultAuditListLimit {
+		t.Fatalf("excessive limit must clamp to DefaultAuditListLimit: err=%v limit=%d", err, seenLimit)
 	}
 
 	f.onFind = func(_ any, _ bson.D, _ int64, out any) error {
