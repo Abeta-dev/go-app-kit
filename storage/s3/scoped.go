@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package s3
 
 import (
@@ -21,10 +23,17 @@ type ScopedConfig struct {
 	Clock          func() time.Time
 }
 
-// NewScopedStore constructs a storage.ScopedStore backed by publicBucket and privateBucket.
+// NewScopedStore constructs a storage.ScopedStore backed by PublicBucket and PrivateBucket.
 // When PublicBucket equals PrivateBucket, both scopes share a single *Store instance so
 // ScopedStore.Promote executes a zero-RAM server-side S3 CopyObject.
-// When TenantPrefix is non-empty, every key in both buckets is namespaced under TenantPrefix.
+//
+// When TenantPrefix is non-empty, every key in both buckets is namespaced under TenantPrefix,
+// and PublicBaseURL (when set) has the normalized, path-escaped TenantPrefix appended so
+// ScopedStore.PublicURL matches the real stored S3 object key.
+//
+// Because *Store implements MaxObjectBytes() int64, storage.ScopedStore.Promote enforces
+// ScopedConfig.MaxObjectBytes when linked with github.com/abeta-dev/go-app-kit >= v0.17.0
+// (falling back to storage's 64 MiB default if paired with v0.15.1).
 func NewScopedStore(client *minio.Client, cfg ScopedConfig) (*storage.ScopedStore, error) {
 	if client == nil {
 		return nil, ErrNilClient
@@ -66,8 +75,12 @@ func newScopedStoreWithAPI(api objectAPI, cfg ScopedConfig) (*storage.ScopedStor
 	if strings.TrimSpace(cfg.PrivatePrefix) != "" {
 		scopedOpts = append(scopedOpts, storage.WithPrivatePrefix(cfg.PrivatePrefix))
 	}
-	if strings.TrimSpace(cfg.PublicBaseURL) != "" {
-		scopedOpts = append(scopedOpts, storage.WithPublicBaseURL(cfg.PublicBaseURL))
+	if base := strings.TrimSpace(cfg.PublicBaseURL); base != "" {
+		if pubStore.keyPrefix != "" {
+			prefix := strings.TrimSuffix(pubStore.keyPrefix, "/")
+			base = strings.TrimRight(base, "/") + "/" + escapePathSegments(prefix)
+		}
+		scopedOpts = append(scopedOpts, storage.WithPublicBaseURL(base))
 	}
 
 	return storage.NewScopedStore(pubStore, privStore, scopedOpts...)

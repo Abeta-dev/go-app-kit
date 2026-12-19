@@ -1,4 +1,6 @@
-package contracttest
+// SPDX-License-Identifier: MIT
+
+package storagetest
 
 import (
 	"context"
@@ -21,7 +23,7 @@ func (f *fakeReporter) Helper() {}
 func (f *fakeReporter) Fatalf(format string, args ...any) {
 	f.fatals = append(f.fatals, fmt.Sprintf(format, args...))
 }
-func (f *fakeReporter) Skip(args ...any) { f.skipped = true }
+func (f *fakeReporter) Skip(...any) { f.skipped = true }
 
 type stubStore struct {
 	putFn        func(context.Context, storage.PutInput) (storage.ObjectMeta, error)
@@ -60,43 +62,74 @@ func (s stubCopierStore) Copy(ctx context.Context, src, dst string) error {
 	return s.copyFn(ctx, src, dst)
 }
 
-func TestRunStoreSuite_MemoryStore(t *testing.T) {
+type stubLimitedStore struct {
+	stubStore
+	limit int64
+}
+
+func (s stubLimitedStore) MaxObjectBytes() int64 { return s.limit }
+
+type errReadCloser struct {
+	err error
+}
+
+func (e errReadCloser) Read([]byte) (int, error) { return 0, e.err }
+func (e errReadCloser) Close() error             { return nil }
+
+func TestRunStoreSuite_MemoryAndLocalStores(t *testing.T) {
 	t.Parallel()
-	RunStoreSuite(t, func(t *testing.T) storage.Store {
-		t.Helper()
-		s, err := storage.NewMemoryStore(storage.WithSigningSecret([]byte("contract-secret-key")))
-		if err != nil {
-			t.Fatalf("NewMemoryStore: %v", err)
-		}
-		return s
+
+	t.Run("MemoryStore", func(t *testing.T) {
+		t.Parallel()
+		RunStoreSuite(t, func(t *testing.T) storage.Store {
+			t.Helper()
+			s, err := storage.NewMemoryStore(
+				storage.WithSigningSecret([]byte("contract-secret-key")),
+				storage.WithMaxObjectBytes(1024),
+			)
+			if err != nil {
+				t.Fatalf("NewMemoryStore: %v", err)
+			}
+			return s
+		})
+	})
+
+	t.Run("LocalStore", func(t *testing.T) {
+		t.Parallel()
+		RunStoreSuite(t, func(t *testing.T) storage.Store {
+			t.Helper()
+			s, err := storage.NewLocalStore(
+				t.TempDir(),
+				storage.WithLocalSigningSecret([]byte("contract-secret-key")),
+				storage.WithLocalMaxObjectBytes(1024),
+			)
+			if err != nil {
+				t.Fatalf("NewLocalStore: %v", err)
+			}
+			return s
+		})
 	})
 }
 
-func TestContractChecks_ReportFailures(t *testing.T) {
+func TestContractChecks_SkipAndFailureBranches(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("boom")
 
-	// Non-copier skips cleanly
+	// Skip branches: non-copier, non-MaxObjectBytesProvider, large MaxObjectBytes.
 	rep := &fakeReporter{}
 	checkCopierIfSupported(rep, stubStore{})
 	if !rep.skipped {
 		t.Fatalf("expected skip when store lacks Copier")
 	}
-
-	// PutGetHeadDelete failure branches
-	for _, tc := range []stubStore{
-		{putFn: func(context.Context, storage.PutInput) (storage.ObjectMeta, error) { return storage.ObjectMeta{}, boom }},
-		{putFn: func(context.Context, storage.PutInput) (storage.ObjectMeta, error) {
-			return storage.ObjectMeta{Key: "bad"}, nil
-		}},
-		{
-			putFn: func(context.Context, storage.PutInput) (storage.ObjectMeta, error) {
-				return storage.ObjectMeta{Key: "contracts/2026/sample.txt", SizeBytes: 20, SHA256Hex: "5a71a7cd"}, nil
-			},
-			headFn: func(context.Context, string) (storage.ObjectMeta, error) { return storage.ObjectMeta{}, boom },
-		},
-	} {
-		_ = tc
+	rep = &fakeReporter{}
+	checkMaxObjectBytes(rep, stubStore{})
+	if !rep.skipped {
+		t.Fatalf("expected skip when store lacks MaxObjectBytes")
+	}
+	rep = &fakeReporter{}
+	checkMaxObjectBytes(rep, stubLimitedStore{limit: 2 << 20})
+	if !rep.skipped {
+		t.Fatalf("expected skip when MaxObjectBytes exceeds probe cap")
 	}
 
 	mem := func() *storage.MemoryStore {
@@ -113,6 +146,7 @@ func TestContractChecks_ReportFailures(t *testing.T) {
 		}
 	}
 
+	// PutGetHeadDelete failure branches
 	assertFails("put err", func(r *fakeReporter) {
 		checkPutGetHeadDelete(r, stubStore{putFn: func(context.Context, storage.PutInput) (storage.ObjectMeta, error) { return storage.ObjectMeta{}, boom }})
 	})
@@ -190,6 +224,39 @@ func TestContractChecks_ReportFailures(t *testing.T) {
 		})
 	})
 
+	// SpecialCharacterKey failure branches
+	assertFails("special key put err", func(r *fakeReporter) {
+		checkSpecialCharacterKey(r, stubStore{
+			putFn: func(context.Context, storage.PutInput) (storage.ObjectMeta, error) { return storage.ObjectMeta{}, boom },
+		})
+	})
+	assertFails("special key get err", func(r *fakeReporter) {
+		m := mem()
+		checkSpecialCharacterKey(r, stubStore{
+			putFn: m.Put,
+			getFn: func(context.Context, string) (io.ReadCloser, storage.ObjectMeta, error) {
+				return nil, storage.ObjectMeta{}, boom
+			},
+		})
+	})
+	assertFails("special key get read err", func(r *fakeReporter) {
+		m := mem()
+		checkSpecialCharacterKey(r, stubStore{
+			putFn: m.Put,
+			getFn: func(context.Context, string) (io.ReadCloser, storage.ObjectMeta, error) {
+				return errReadCloser{err: boom}, storage.ObjectMeta{}, nil
+			},
+		})
+	})
+	assertFails("special key delete err", func(r *fakeReporter) {
+		m := mem()
+		checkSpecialCharacterKey(r, stubStore{
+			putFn:    m.Put,
+			getFn:    m.Get,
+			deleteFn: func(context.Context, string) error { return boom },
+		})
+	})
+
 	// ValidationAndMissing failure branches
 	assertFails("validation failures", func(r *fakeReporter) {
 		checkValidationAndMissing(r, stubStore{
@@ -198,6 +265,16 @@ func TestContractChecks_ReportFailures(t *testing.T) {
 				return nil, storage.ObjectMeta{}, nil
 			},
 			headFn: func(context.Context, string) (storage.ObjectMeta, error) { return storage.ObjectMeta{}, nil },
+		})
+	})
+
+	// MaxObjectBytes failure branch
+	assertFails("max object bytes not enforced", func(r *fakeReporter) {
+		checkMaxObjectBytes(r, stubLimitedStore{
+			stubStore: stubStore{
+				putFn: func(context.Context, storage.PutInput) (storage.ObjectMeta, error) { return storage.ObjectMeta{}, nil },
+			},
+			limit: 32,
 		})
 	})
 
@@ -235,7 +312,7 @@ func TestContractChecks_ReportFailures(t *testing.T) {
 		})
 	})
 
-	// Copier failure branches
+	// Copier failure branches (including readErr from io.ReadAll!)
 	assertFails("copier put err", func(r *fakeReporter) {
 		checkCopierIfSupported(r, stubCopierStore{
 			stubStore: stubStore{putFn: func(context.Context, storage.PutInput) (storage.ObjectMeta, error) { return storage.ObjectMeta{}, boom }},
@@ -260,13 +337,13 @@ func TestContractChecks_ReportFailures(t *testing.T) {
 			copyFn: m.Copy,
 		})
 	})
-	assertFails("copier get bad", func(r *fakeReporter) {
+	assertFails("copier get read err", func(r *fakeReporter) {
 		m := mem()
 		checkCopierIfSupported(r, stubCopierStore{
 			stubStore: stubStore{
 				putFn: m.Put,
 				getFn: func(context.Context, string) (io.ReadCloser, storage.ObjectMeta, error) {
-					return io.NopCloser(strings.NewReader("wrong")), storage.ObjectMeta{}, nil
+					return errReadCloser{err: boom}, storage.ObjectMeta{}, nil
 				},
 			},
 			copyFn: m.Copy,

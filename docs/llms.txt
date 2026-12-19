@@ -111,17 +111,18 @@ npx skills add abeta-dev/go-app-kit
   - `WithBOM(enable bool) Option`, `WithDelimiter(r rune) Option`, `WithCRLF(useCRLF bool) Option`, `WithFlushInterval(rows int) Option`
 - **Summary**: Constant-memory RFC 4180 CSV streaming directly to `io.Writer`, in-memory byte slice, or `http.ResponseWriter` (with RFC 9110 `Accept-Encoding` Brotli `br` and Gzip `gzip` streaming compression via `sync.Pool`), Excel UTF-8 BOM (`\xEF\xBB\xBF`), sanitized `Content-Disposition` headers (stripping `;`, quotes, path separators, C1 controls, and Unicode BiDi/format marks), and hardened CWE-1236 spreadsheet formula-injection defense (`=`, `+`, `-`, `@`, `\t`, `\r`, `\n`, `|`, `%` across ASCII/Unicode controls, Unicode spaces, all `unicode.Cf` format/zero-width/BiDi/BOM chars, and non-decimal literals).
 
-### 6. `storage` — Zero-Leak Object Storage & HMAC-SHA256 Presigned URL Engine
-- **Import Path**: `github.com/abeta-dev/go-app-kit/storage`
+### 6. `storage` & `storage/storagetest` — Zero-Leak Object Storage, Presigned URLs & Reusable Contract Suite
+- **Import Paths**: `github.com/abeta-dev/go-app-kit/storage`, `github.com/abeta-dev/go-app-kit/storage/storagetest`
 - **Skill**: [`skills/go-app-kit-storage/SKILL.md`](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit-storage/SKILL.md)
 - **Key Types & Functions**:
-  - `Store`, `Copier` (`Copy(ctx context.Context, srcKey, dstKey string) error`), `LocalStore`, `NewLocalStore(rootDir string, opts ...LocalOption) (*LocalStore, error)`, `LocalOption`, `WithFilePerm`, `WithDirPerm`, `WithLocalMaxObjectBytes`, `WithLocalBaseURL`, `WithLocalSigningSecret`, `WithLocalClock`
-  - `MemoryStore`, `NewMemoryStore(opts ...Option) (*MemoryStore, error)`
-  - `Scope` (`ScopePublic`, `ScopePrivate`), `ScopedStore`, `NewScopedStore(publicStore, privateStore Store, opts ...ScopedOption) (*ScopedStore, error)`, `WithPublicPrefix`, `WithPrivatePrefix`, `WithPublicBaseURL`, `(*ScopedStore).ScopeForKey`, `(*ScopedStore).PublicURL`, `(*ScopedStore).Promote` (uses zero-RAM `Copier.Copy` when src/dst share a backing store), `ObjectInfo`, `ErrScopeViolation`, `ErrChecksumMismatch`, `ErrInvalidSignature`
+  - `Store`, `Copier` (`Copy(ctx context.Context, srcKey, dstKey string) error`), `LocalStore`, `NewLocalStore(rootDir string, opts ...LocalOption) (*LocalStore, error)`, `(*LocalStore).MaxObjectBytes`, `LocalOption`, `WithFilePerm`, `WithDirPerm`, `WithLocalMaxObjectBytes`, `WithLocalBaseURL`, `WithLocalSigningSecret`, `WithLocalClock`
+  - `MemoryStore`, `NewMemoryStore(opts ...Option) (*MemoryStore, error)`, `(*MemoryStore).MaxObjectBytes`
+  - `Scope` (`ScopePublic`, `ScopePrivate`), `ScopedStore`, `NewScopedStore(publicStore, privateStore Store, opts ...ScopedOption) (*ScopedStore, error)`, `WithPublicPrefix`, `WithPrivatePrefix`, `WithPublicBaseURL`, `(*ScopedStore).ScopeForKey`, `(*ScopedStore).PublicURL`, `(*ScopedStore).Promote` (uses zero-RAM `Copier.Copy` when src/dst share a backing store and honors any store implementing `MaxObjectBytes() int64`), `ObjectInfo`, `ErrScopeViolation`, `ErrChecksumMismatch`, `ErrInvalidSignature`
   - `ObjectMeta`, `PutInput`, `PresignedURL`, `PresignOptions`, `PresignGetWithOptions`, `VerifyPresignedURL`, `Option`
   - `WithMaxObjectBytes(limit int64) Option`, `WithBaseURL(baseURL string) Option`, `WithSigningSecret(secret []byte) Option`, `WithClock(nowFunc func() time.Time) Option`
   - `ValidateKey(key string) error`, `(*LocalStore).VerifyPresignedURL`, `(*MemoryStore).VerifyPresignedURL`
-- **Summary**: Stores compiled PDF tax invoices and streaming CSV export artifacts in memory, on an atomic local filesystem (`0600` temp write + `fsync` + atomic rename), or behind a dual-scope `public/` vs. `private/` isolation router (`ScopedStore`) with strict path-traversal key validation, checksum-verified staged `Promote` with optional zero-RAM `Copier` server-side copy, bounded stream size limits, SHA-256 content digests (`SHA256Hex`), defensive metadata cloning, and constant-time attachment-safe HMAC-SHA256 presigned `GET` and `PUT` URLs (`ErrInvalidSignature`).
+  - Zero-dep reusable contract suite (`storage/storagetest`): `storagetest.RunStoreSuite(t *testing.T, newStore func(t *testing.T) storage.Store)`
+- **Summary**: Stores compiled PDF tax invoices and streaming CSV export artifacts in memory, on an atomic local filesystem (`0600` temp write + `fsync` + atomic rename), or behind a dual-scope `public/` vs. `private/` isolation router (`ScopedStore`) with strict path-traversal key validation, checksum-verified staged `Promote` with optional zero-RAM `Copier` server-side copy and `MaxObjectBytes()` capability discovery, bounded stream size limits, SHA-256 content digests (`SHA256Hex`), defensive metadata cloning, constant-time attachment-safe HMAC-SHA256 presigned `GET` and `PUT` URLs (`ErrInvalidSignature`), and a zero-dependency `storage/storagetest` contract suite.
 
 ### 7. `scheduler` — Distributed & Local OS `flock` Lease-Fenced Periodic Job Scheduler
 - **Import Path**: `github.com/abeta-dev/go-app-kit/scheduler`
@@ -204,13 +205,13 @@ npx skills add abeta-dev/go-app-kit
 
 ### Optional Submodule: `storage/s3` — S3/R2/MinIO Adapters (separate Go module)
 - **Import Path**: `github.com/abeta-dev/go-app-kit/storage/s3` (own `go.mod`, `github.com/minio/minio-go/v7`; the root module never requires the SDK; nested-module tag `storage/s3/vX.Y.Z`)
-- **Skill**: [`skills/go-app-kit-storage/SKILL.md`](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit-storage/SKILL.md)
+- **Skill**: [`skills/go-app-kit-storage-s3/SKILL.md`](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit-storage-s3/SKILL.md)
 - **Key Types & Functions**:
-  - `NewClient(cfg ClientConfig) (*minio.Client, error)`, `Store`, `NewStore(client *minio.Client, bucket string, opts ...Option) (*Store, error)`, `WithMaxObjectBytes`, `WithKeyPrefix`, `WithClock` (`storage.Store` + `storage.Copier` via `CopyObject`)
-  - `(*Store).PresignPutWithLength`, `PresignedRequest`, `(*Store).PresignPost`, `PresignedPost`, `(*Store).PresignGetWithOptions`
-  - `NewScopedStore(client *minio.Client, cfg ScopedConfig) (*storage.ScopedStore, error)`, `contracttest.RunStoreSuite`
-  - Sentinels: `ErrNilClient`, `ErrEmptyBucket`, `ErrInvalidEndpoint`, `ErrEmptyCredentials`, `ErrInvalidKeyPrefix`, `ErrInvalidContentLength`
-- **Summary**: S3-compatible object storage adapter for AWS S3, Cloudflare R2, and MinIO with `Content-Length`-bound SigV4 PUT/POST presigning, sanitized response overrides, dual-bucket/tenant-prefixed `ScopedStore` routing, and reusable offline `contracttest` verification (`100.0%` coverage).
+  - `NewClient(cfg ClientConfig) (*minio.Client, error)` (fail-closed HTTPS via `InsecureHTTP: false`, strict `host[:port]` endpoint validation, explicit `Region` guidance), `Store`, `NewStore(client *minio.Client, bucket string, opts ...Option) (*Store, error)`, `(*Store).MaxObjectBytes`, `WithMaxObjectBytes`, `WithKeyPrefix`, `WithClock` (`storage.Store` + `storage.Copier` via `CopyObject`, zero-buffer `io.ReadSeeker` fast path & `0600` temp-file spill `Put`, strict metadata sanitization blocking `x-amz-*`/`x-minio-*`/standard headers/reserved `sha256`, non-masking `NoSuchBucket` errors)
+  - `(*Store).PresignPutWithLength`, `PresignedRequest` (AWS S3, Cloudflare R2, MinIO), `(*Store).PresignPost`, `PresignedPost` (checked policy setters; AWS S3/MinIO — Cloudflare R2 does not support Presigned POST), `(*Store).PresignGetWithOptions`
+  - `NewScopedStore(client *minio.Client, cfg ScopedConfig) (*storage.ScopedStore, error)` (appends escaped `TenantPrefix` to `PublicBaseURL`)
+  - Sentinels: `ErrNilClient`, `ErrEmptyBucket`, `ErrInvalidEndpoint`, `ErrEmptyCredentials`, `ErrInvalidKeyPrefix`, `ErrInvalidContentLength`, `ErrInvalidMetadata`
+- **Summary**: S3-compatible object storage adapter for AWS S3, Cloudflare R2, and MinIO with fail-closed HTTPS defaults, ACL/SHA-256 metadata injection defense, streaming/temp-file-spill uploads, `Content-Length`-bound SigV4 PUT/POST presigning, BiDi-safe response overrides, tenant-prefixed `ScopedStore` routing, and `100.0%` offline coverage enforced by `scripts/check_submodules.sh`.
 
 ## Governance & CI Truth Gates
 

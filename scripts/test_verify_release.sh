@@ -134,7 +134,7 @@ git clone "${SUBMOD_REMOTE}" "${SUBMOD_WORK}" >/dev/null 2>&1
   cd "${SUBMOD_WORK}"
   git config user.email "test@abeta.dev"
   git config user.name "Abeta Release Test"
-  mkdir -p scripts mongo
+  mkdir -p scripts mongo storage/s3
   cp "${ROOT_DIR}/scripts/verify_release.sh" scripts/verify_release.sh
   chmod +x scripts/verify_release.sh
   cat > scripts/check_version.sh <<'EOF'
@@ -144,11 +144,13 @@ EOF
   chmod +x scripts/check_version.sh
   printf 'module github.com/abeta-dev/go-app-kit\n\ngo 1.26.0\n' > go.mod
   printf 'module github.com/abeta-dev/go-app-kit/mongo\n\ngo 1.26.0\n' > mongo/go.mod
+  printf 'module github.com/abeta-dev/go-app-kit/storage/s3\n\ngo 1.26.0\n' > storage/s3/go.mod
   git add .
   git commit -m "chore: synthetic multi-module release fixture" >/dev/null
   git tag -a v0.99.0 -m "Release v0.99.0"
   git tag -a mongo/v0.99.0 -m "Release mongo/v0.99.0"
-  git push origin HEAD v0.99.0 mongo/v0.99.0 >/dev/null 2>&1
+  git tag -a storage/s3/v0.99.0 -m "Release storage/s3/v0.99.0"
+  git push origin HEAD v0.99.0 mongo/v0.99.0 storage/s3/v0.99.0 >/dev/null 2>&1
 )
 
 FAKE_SUBMOD_GO="${TMP_DIR}/submod-go"
@@ -199,7 +201,21 @@ grep -F '"version": "mongo/v0.99.0"' "${TMP_DIR}/submod-manifest.json"
 grep -F 'mod download -json github.com/abeta-dev/go-app-kit/mongo@v0.99.0' "${SUBMOD_LOG}"
 grep -F 'get github.com/abeta-dev/go-app-kit/mongo@v0.99.0' "${SUBMOD_LOG}"
 
-# 2) Root tag verification also verifies nested submodule tag + proxy + consumer
+# 1b) Direct two-segment nested submodule tag verification: storage/s3/v0.99.0
+: > "${SUBMOD_LOG}"
+(
+  cd "${SUBMOD_WORK}"
+  GO_CMD="${FAKE_SUBMOD_GO}" FAKE_SUBMOD_LOG="${SUBMOD_LOG}" \
+    RELEASE_MANIFEST_PATH="${TMP_DIR}/s3-submod-manifest.json" GIT_REMOTE=origin \
+    ./scripts/verify_release.sh storage/s3/v0.99.0 >/dev/null
+)
+grep -F '"verification_status": "verified"' "${TMP_DIR}/s3-submod-manifest.json"
+grep -F '"module": "github.com/abeta-dev/go-app-kit/storage/s3"' "${TMP_DIR}/s3-submod-manifest.json"
+grep -F '"version": "storage/s3/v0.99.0"' "${TMP_DIR}/s3-submod-manifest.json"
+grep -F 'mod download -json github.com/abeta-dev/go-app-kit/storage/s3@v0.99.0' "${SUBMOD_LOG}"
+grep -F 'get github.com/abeta-dev/go-app-kit/storage/s3@v0.99.0' "${SUBMOD_LOG}"
+
+# 2) Root tag verification also verifies nested submodule tags + proxy + consumers
 : > "${SUBMOD_LOG}"
 (
   cd "${SUBMOD_WORK}"
@@ -211,5 +227,7 @@ grep -F '"verification_status": "verified"' "${TMP_DIR}/root-with-submod-manifes
 grep -F 'mod download -json github.com/abeta-dev/go-app-kit@v0.99.0' "${SUBMOD_LOG}"
 grep -F 'mod download -json github.com/abeta-dev/go-app-kit/mongo@v0.99.0' "${SUBMOD_LOG}"
 grep -F 'get github.com/abeta-dev/go-app-kit/mongo@v0.99.0' "${SUBMOD_LOG}"
+grep -F 'mod download -json github.com/abeta-dev/go-app-kit/storage/s3@v0.99.0' "${SUBMOD_LOG}"
+grep -F 'get github.com/abeta-dev/go-app-kit/storage/s3@v0.99.0' "${SUBMOD_LOG}"
 
 printf '%s\n' 'verify_release.sh module-root, nested-submodule, consumer retry, diagnostics, manifest, and prerelease tests passed'

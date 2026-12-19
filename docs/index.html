@@ -1864,9 +1864,9 @@
             Optional S3-compatible adapter submodule (own <code>go.mod</code>, <code>minio-go/v7</code>) for AWS S3, Cloudflare R2, and MinIO while keeping the root module SDK-free.
           </p>
           <ul class="feat-highlights">
-            <li><strong>Store &amp; Copier:</strong> Implements <code>storage.Store</code> and server-side <code>CopyObject</code> with SHA-256 metadata and bounded uploads.</li>
-            <li><strong>SigV4 Presigning:</strong> Length-bound <code>PresignPutWithLength</code>, policy-constrained <code>PresignPost</code>, and attachment-safe <code>PresignGetWithOptions</code>.</li>
-            <li><strong>Dual-Bucket &amp; Contract Suite:</strong> Tenant-prefixed <code>NewScopedStore</code> plus reusable <code>contracttest.RunStoreSuite</code>.</li>
+            <li><strong>Hardened Store &amp; Copier:</strong> Fail-closed HTTPS (<code>InsecureHTTP</code>), ACL/SHA-256 metadata sanitization (<code>ErrInvalidMetadata</code>), zero-buffer <code>io.ReadSeeker</code> / <code>0600</code> temp-file spill <code>Put</code>, and server-side <code>CopyObject</code>.</li>
+            <li><strong>SigV4 Presigning:</strong> Length-bound <code>PresignPutWithLength</code> (S3/R2/MinIO), checked <code>PresignPost</code> (S3/MinIO), and BiDi-safe <code>PresignGetWithOptions</code>.</li>
+            <li><strong>Scoped Routing &amp; Contract Suite:</strong> Tenant-prefixed <code>NewScopedStore</code> (<code>PublicURL</code> + <code>MaxObjectBytes()</code>) plus root zero-dep <code>storage/storagetest.RunStoreSuite</code>.</li>
           </ul>
         </div>
         <div class="feat-action">

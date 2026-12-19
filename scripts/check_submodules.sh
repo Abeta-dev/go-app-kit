@@ -27,14 +27,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}"
 
-# "<dir>|<heavy dependency pattern>"
-SUBMODULES=(
-  "mongo|go\\.mongodb\\.org/mongo-driver"
-  "storage/s3|github\\.com/minio/minio-go"
-)
-
-# Minimum unit-test statement coverage floor when running offline without a live backend.
+# "<dir>|<heavy dependency pattern>|<offline coverage floor>"
+# Default offline unit floor applies to backend-coupled submodules (e.g. mongo);
+# offline-mocked submodules (storage/s3) enforce 100.0% offline statement coverage.
 OFFLINE_COVERAGE_FLOOR="${SUBMODULE_OFFLINE_COVERAGE_FLOOR:-90.0}"
+SUBMODULES=(
+  "mongo|go\\.mongodb\\.org/mongo-driver|${OFFLINE_COVERAGE_FLOOR}"
+  "storage/s3|github\\.com/minio/minio-go|100.0"
+)
 
 # Auto-discover any additional nested Go modules (excluding examples/) so new submodules
 # cannot silently bypass isolation, lint, vet, race, and coverage gates.
@@ -50,7 +50,7 @@ while IFS= read -r gomod; do
     fi
   done
   if [ "${registered}" -eq 0 ]; then
-    SUBMODULES[${#SUBMODULES[@]}]="${discovered}|"
+    SUBMODULES[${#SUBMODULES[@]}]="${discovered}||${OFFLINE_COVERAGE_FLOOR}"
   fi
 done < <(find . -mindepth 2 -name go.mod -not -path './.git/*' -not -path './examples/*' -not -path './vendor/*' | sort)
 
@@ -73,8 +73,8 @@ echo "🧩 Verifying Optional Adapter Submodules (${#SUBMODULES[@]} discovered)"
 echo "========================================================"
 
 for entry in "${SUBMODULES[@]}"; do
-  dir="${entry%%|*}"
-  heavy="${entry#*|}"
+  IFS='|' read -r dir heavy submod_floor <<< "${entry}"
+  submod_floor="${submod_floor:-${OFFLINE_COVERAGE_FLOOR}}"
   echo "🔍 Submodule '${dir}'"
 
   if [ ! -f "${dir}/go.mod" ]; then
@@ -130,8 +130,8 @@ for entry in "${SUBMODULES[@]}"; do
       fi
     else
       COV_NUM="${TOTAL%\%}"
-      if ! awk -v cov="${COV_NUM}" -v floor="${OFFLINE_COVERAGE_FLOOR}" 'BEGIN { exit !(cov + 0 >= floor + 0) }'; then
-        echo "❌ ${dir} offline unit coverage ${TOTAL} is below required floor ${OFFLINE_COVERAGE_FLOOR}%" >&2
+      if ! awk -v cov="${COV_NUM}" -v floor="${submod_floor}" 'BEGIN { exit !(cov + 0 >= floor + 0) }'; then
+        echo "❌ ${dir} offline unit coverage ${TOTAL} is below required floor ${submod_floor}%" >&2
         exit 1
       fi
     fi
