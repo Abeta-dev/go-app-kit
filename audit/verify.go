@@ -147,9 +147,8 @@ func ResolveEventHashes(event Event) (prevHash, hash string) {
 	return prevHash, hash
 }
 
-func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string, Event) (string, error)) ChainVerification {
+func verifyChainWith(events []Event, initialPrevHash string, resolveFn func(Event) (func(string, Event) (string, error), error)) ChainVerification {
 	expectedPrev := initialPrevHash
-	checked := 0
 
 	for i := range events {
 		ev := &events[i]
@@ -157,17 +156,29 @@ func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string,
 		if hash == "" {
 			return ChainVerification{
 				Valid:         false,
-				Checked:       checked,
+				Checked:       i,
 				FailedIndex:   i,
 				FailedEventID: ev.ID,
 				Err:           ErrEmptyHash,
 			}
 		}
 
+		hashFn, err := resolveFn(*ev)
+		if err != nil {
+			return ChainVerification{
+				Valid:         false,
+				Checked:       i,
+				FailedIndex:   i,
+				FailedEventID: ev.ID,
+				ActualHash:    hash,
+				Err:           err,
+			}
+		}
+
 		if subtle.ConstantTimeCompare([]byte(prevHash), []byte(expectedPrev)) != 1 {
 			return ChainVerification{
 				Valid:         false,
-				Checked:       checked,
+				Checked:       i,
 				FailedIndex:   i,
 				FailedEventID: ev.ID,
 				ExpectedHash:  expectedPrev,
@@ -180,7 +191,7 @@ func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string,
 		if err != nil {
 			return ChainVerification{
 				Valid:         false,
-				Checked:       checked,
+				Checked:       i,
 				FailedIndex:   i,
 				FailedEventID: ev.ID,
 				ActualHash:    hash,
@@ -190,7 +201,7 @@ func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string,
 		if subtle.ConstantTimeCompare([]byte(hash), []byte(computed)) != 1 {
 			return ChainVerification{
 				Valid:         false,
-				Checked:       checked,
+				Checked:       i,
 				FailedIndex:   i,
 				FailedEventID: ev.ID,
 				ExpectedHash:  computed,
@@ -200,12 +211,11 @@ func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string,
 		}
 
 		expectedPrev = hash
-		checked++
 	}
 
 	return ChainVerification{
 		Valid:       true,
-		Checked:     checked,
+		Checked:     len(events),
 		FailedIndex: -1,
 	}
 }
@@ -218,15 +228,20 @@ func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string,
 // comparisons against ComputeHash. An empty slice is treated as valid and
 // returns ChainVerification{Valid: true, Checked: 0, FailedIndex: -1}.
 func VerifyChain(events []Event, initialPrevHash string) ChainVerification {
-	return verifyChainWith(events, initialPrevHash, func(prev string, ev Event) (string, error) {
+	v1Hash := func(prev string, ev Event) (string, error) {
 		return ComputeHash(prev, ev), nil
+	}
+	return verifyChainWith(events, initialPrevHash, func(Event) (func(string, Event) (string, error), error) {
+		return v1Hash, nil
 	})
 }
 
 // VerifyChainV2 validates a chronological sequence of v2 hash-chained audit events
 // starting from initialPrevHash using ComputeHashV2 and constant-time comparisons.
 func VerifyChainV2(events []Event, initialPrevHash string) ChainVerification {
-	return verifyChainWith(events, initialPrevHash, ComputeHashV2)
+	return verifyChainWith(events, initialPrevHash, func(Event) (func(string, Event) (string, error), error) {
+		return ComputeHashV2, nil
+	})
 }
 
 // ResolveHashVersion determines the hash format recorded on event from
@@ -262,88 +277,18 @@ func ComputeHashForVersion(version HashVersion, prevHash string, event Event) (s
 // HashVersionV1 digest via prev_hash. Any attempt to downgrade back from
 // HashVersionV2 to HashVersionV1 fails with ErrHashVersionDowngrade.
 func VerifyChainAcrossEpochs(events []Event, initialPrevHash string) ChainVerification {
-	expectedPrev := initialPrevHash
-	checked := 0
 	currentVersion := HashVersion(0)
-
-	for i := range events {
-		ev := &events[i]
-		prevHash, hash := ResolveEventHashes(*ev)
-		if hash == "" {
-			return ChainVerification{
-				Valid:         false,
-				Checked:       checked,
-				FailedIndex:   i,
-				FailedEventID: ev.ID,
-				Err:           ErrEmptyHash,
-			}
-		}
-
-		evVersion, err := ResolveHashVersion(*ev)
+	return verifyChainWith(events, initialPrevHash, func(ev Event) (func(string, Event) (string, error), error) {
+		evVersion, err := ResolveHashVersion(ev)
 		if err != nil {
-			return ChainVerification{
-				Valid:         false,
-				Checked:       checked,
-				FailedIndex:   i,
-				FailedEventID: ev.ID,
-				ActualHash:    hash,
-				Err:           err,
-			}
+			return nil, err
 		}
 		if currentVersion == HashVersionV2 && evVersion == HashVersionV1 {
-			return ChainVerification{
-				Valid:         false,
-				Checked:       checked,
-				FailedIndex:   i,
-				FailedEventID: ev.ID,
-				ActualHash:    hash,
-				Err:           ErrHashVersionDowngrade,
-			}
+			return nil, ErrHashVersionDowngrade
 		}
-
-		if subtle.ConstantTimeCompare([]byte(prevHash), []byte(expectedPrev)) != 1 {
-			return ChainVerification{
-				Valid:         false,
-				Checked:       checked,
-				FailedIndex:   i,
-				FailedEventID: ev.ID,
-				ExpectedHash:  expectedPrev,
-				ActualHash:    prevHash,
-				Err:           ErrPrevHashMismatch,
-			}
-		}
-
-		computed, err := ComputeHashForVersion(evVersion, expectedPrev, *ev)
-		if err != nil {
-			return ChainVerification{
-				Valid:         false,
-				Checked:       checked,
-				FailedIndex:   i,
-				FailedEventID: ev.ID,
-				ActualHash:    hash,
-				Err:           err,
-			}
-		}
-		if subtle.ConstantTimeCompare([]byte(hash), []byte(computed)) != 1 {
-			return ChainVerification{
-				Valid:         false,
-				Checked:       checked,
-				FailedIndex:   i,
-				FailedEventID: ev.ID,
-				ExpectedHash:  computed,
-				ActualHash:    hash,
-				Err:           ErrHashMismatch,
-			}
-		}
-
-		expectedPrev = hash
 		currentVersion = evVersion
-		checked++
-	}
-
-	return ChainVerification{
-		Valid:       true,
-		Checked:     checked,
-		FailedIndex: -1,
-	}
+		return func(prev string, e Event) (string, error) {
+			return ComputeHashForVersion(evVersion, prev, e)
+		}, nil
+	})
 }

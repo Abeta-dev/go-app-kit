@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - audit: Added v1-to-v2 hash-chain migration and epoch verification helpers (`MetadataHashVersionKey`, `MetadataHashEpochKey`, `HashEpochV1ToV2`, `ResolveHashVersion`, `ComputeHashForVersion`, `VerifyChainAcrossEpochs`, `ErrUnsupportedHashVersion`, `ErrHashVersionDowngrade`) so persisted v1 chains verify continuously across `v1-to-v2` transitions while forbidding `v2 -> v1` downgrades, covered by `audit/testdata/v1_chain.json`.
+- outbox: Added `NormalizeEvent` helper so store adapters (`MemoryStore`, `outbox/pgstore.Store`, and future optional submodules) share a single event-defaulting implementation.
 - linkpreview: Added adapter-friendly URL/SSRF taxonomy sentinel errors (`ErrEmptyURL`, `ErrURLTooLong`, `ErrInvalidURL`, `ErrSchemeNotAllowed`, `ErrUserInfoNotAllowed`, `ErrHostNotAllowed`, `ErrBlockedIP`, `ErrResolutionFailed`, `ErrTooManyRedirects`) wrapped via `Unwrap() []error` alongside `ErrUnsafeURL` and the underlying `urlguard.Err*` cause so callers match via `errors.Is` without string matching.
 
 ### Changed

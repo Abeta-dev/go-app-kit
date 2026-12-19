@@ -259,22 +259,7 @@ func (s *Store) Insert(ctx context.Context, op DBOperator, event outbox.Event) e
 	if op == nil {
 		op = s.db
 	}
-	now := time.Now().UTC()
-	if event.ID == uuid.Nil {
-		event.ID = uuid.New()
-	}
-	if event.Status == "" {
-		event.Status = outbox.StatusPending
-	}
-	if event.CreatedAt.IsZero() {
-		event.CreatedAt = now
-	}
-	if event.ScheduledAt.IsZero() {
-		event.ScheduledAt = now
-	}
-	if event.NextRetryAt.IsZero() {
-		event.NextRetryAt = event.ScheduledAt
-	}
+	event = outbox.NormalizeEvent(event, time.Now())
 
 	if s.dedupeKeySupport && event.DedupeKey != "" {
 		if _, err := op.Exec(ctx, s.insertDedupeQuery,
