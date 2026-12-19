@@ -85,7 +85,7 @@ func TestFeatureFlagWrites(t *testing.T) {
 	if err := s.UpsertFlag(ctx, featureflag.Flag{Key: "k", UpdatedAt: explicit}); err != nil || !set[5].Value.(time.Time).Equal(explicit) {
 		t.Fatalf("explicit UpdatedAt: %v %v", err, set)
 	}
-	for _, bad := range []featureflag.Flag{{Key: " "}, {Key: "a b"}, {Key: "a\x7f"}} {
+	for _, bad := range []featureflag.Flag{{Key: " "}, {Key: "a b"}, {Key: "a\x7f"}, {Key: "a\u00a0b"}, {Key: "a\u2003b"}, {Key: "a\u0085b"}, {Key: "a\x00b"}} {
 		if err := s.UpsertFlag(ctx, bad); !errors.Is(err, featureflag.ErrInvalidFlagKey) {
 			t.Fatalf("key %q: %v", bad.Key, err)
 		}
@@ -117,11 +117,25 @@ func TestFeatureFlagWrites(t *testing.T) {
 	if err := s.SetOverride(ctx, featureflag.Override{TenantID: "t", FlagKey: "k", UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
+	// SERVER-14322 concurrent upsert E11000 race retries once and succeeds.
+	retryCalls := 0
+	overrides.update = func(_, _ any, _ bool) (int64, error) {
+		retryCalls++
+		if retryCalls == 1 {
+			return 0, dupKeyErr()
+		}
+		return 1, nil
+	}
+	if err := s.SetOverride(ctx, featureflag.Override{TenantID: "t", FlagKey: "k", Enabled: true}); err != nil || retryCalls != 2 {
+		t.Fatalf("SERVER-14322 retry: err=%v calls=%d", err, retryCalls)
+	}
 	if err := s.SetOverride(ctx, featureflag.Override{FlagKey: "k"}); !errors.Is(err, featureflag.ErrEmptyTenantID) {
 		t.Fatalf("tenant: %v", err)
 	}
-	if err := s.SetOverride(ctx, featureflag.Override{TenantID: "t"}); !errors.Is(err, featureflag.ErrInvalidFlagKey) {
-		t.Fatalf("key: %v", err)
+	for _, badKey := range []string{"", " ", "a b", "a\u00a0b", "a\u0085b", "a\x00b"} {
+		if err := s.SetOverride(ctx, featureflag.Override{TenantID: "t", FlagKey: badKey}); !errors.Is(err, featureflag.ErrInvalidFlagKey) {
+			t.Fatalf("SetOverride key %q: %v", badKey, err)
+		}
 	}
 	overrides.update = func(any, any, bool) (int64, error) { return 0, errBoom }
 	if err := s.SetOverride(ctx, featureflag.Override{TenantID: "t", FlagKey: "k"}); !errors.Is(err, errBoom) {
@@ -137,8 +151,10 @@ func TestFeatureFlagWrites(t *testing.T) {
 	if err := s.DeleteOverride(ctx, " ", "k"); !errors.Is(err, featureflag.ErrEmptyTenantID) {
 		t.Fatalf("tenant: %v", err)
 	}
-	if err := s.DeleteOverride(ctx, "t", " "); !errors.Is(err, featureflag.ErrInvalidFlagKey) {
-		t.Fatalf("key: %v", err)
+	for _, badKey := range []string{" ", "a b", "a\u00a0b", "a\u0085b", "a\x00b"} {
+		if err := s.DeleteOverride(ctx, "t", badKey); !errors.Is(err, featureflag.ErrInvalidFlagKey) {
+			t.Fatalf("DeleteOverride key %q: %v", badKey, err)
+		}
 	}
 	overrides.del = func(any) (int64, error) { return 0, errBoom }
 	if err := s.DeleteOverride(ctx, "t", "k"); !errors.Is(err, errBoom) {

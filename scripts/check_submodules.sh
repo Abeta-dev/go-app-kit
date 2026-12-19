@@ -33,6 +33,35 @@ SUBMODULES=(
   "storage/s3|github\\.com/minio/minio-go"
 )
 
+# Minimum unit-test statement coverage floor when running offline without a live backend.
+OFFLINE_COVERAGE_FLOOR="${SUBMODULE_OFFLINE_COVERAGE_FLOOR:-90.0}"
+
+# Auto-discover any additional nested Go modules (excluding examples/) so new submodules
+# cannot silently bypass isolation, lint, vet, race, and coverage gates.
+while IFS= read -r gomod; do
+  [ -z "${gomod}" ] && continue
+  discovered="${gomod#./}"
+  discovered="${discovered%/go.mod}"
+  registered=0
+  for entry in "${SUBMODULES[@]}"; do
+    if [ "${entry%%|*}" = "${discovered}" ]; then
+      registered=1
+      break
+    fi
+  done
+  if [ "${registered}" -eq 0 ]; then
+    SUBMODULES[${#SUBMODULES[@]}]="${discovered}|"
+  fi
+done < <(find . -mindepth 2 -name go.mod -not -path './.git/*' -not -path './examples/*' -not -path './vendor/*' | sort)
+
+GOLANGCI_BIN="$(command -v golangci-lint || true)"
+if [ -z "${GOLANGCI_BIN}" ]; then
+  GOPATH_BIN="$(go env GOPATH 2>/dev/null || true)/bin/golangci-lint"
+  if [ -x "${GOPATH_BIN}" ]; then
+    GOLANGCI_BIN="${GOPATH_BIN}"
+  fi
+fi
+
 FAILED_COUNT=0
 fail() {
   echo "❌ Error: $*" >&2
@@ -40,7 +69,7 @@ fail() {
 }
 
 echo "========================================================"
-echo "🧩 Verifying Optional Adapter Submodules (${#SUBMODULES[@]} registered)"
+echo "🧩 Verifying Optional Adapter Submodules (${#SUBMODULES[@]} discovered)"
 echo "========================================================"
 
 for entry in "${SUBMODULES[@]}"; do
@@ -54,7 +83,7 @@ for entry in "${SUBMODULES[@]}"; do
   fi
 
   # 1. Root isolation
-  if grep -Eq "${heavy}" go.mod go.sum; then
+  if [ -n "${heavy}" ] && grep -Eq "${heavy}" go.mod go.sum; then
     fail "root go.mod/go.sum leaked the heavy dependency of '${dir}' (${heavy})"
     continue
   fi
@@ -80,6 +109,11 @@ for entry in "${SUBMODULES[@]}"; do
     go vet ./...
     go vet -tags=integration ./...
 
+    if [ -n "${GOLANGCI_BIN}" ]; then
+      "${GOLANGCI_BIN}" run --config="${ROOT_DIR}/.golangci.yml" --build-tags=integration ./...
+      echo "   - golangci-lint: clean ✅"
+    fi
+
     COVER_FILE="$(mktemp)"
     trap 'rm -f "${COVER_FILE}"' EXIT
     if [ "${REQUIRE_INTEGRATION:-0}" = "1" ]; then
@@ -89,12 +123,20 @@ for entry in "${SUBMODULES[@]}"; do
     fi
     TOTAL="$(go tool cover -func="${COVER_FILE}" | awk '/^total:/ { print $3 }')"
     echo "   - statement coverage: ${TOTAL}"
-    if [ "${REQUIRE_INTEGRATION:-0}" = "1" ] && [ "${TOTAL}" != "100.0%" ]; then
-      echo "❌ ${dir} coverage ${TOTAL} is not 100.0% with integration tests" >&2
-      exit 1
+    if [ "${REQUIRE_INTEGRATION:-0}" = "1" ]; then
+      if [ "${TOTAL}" != "100.0%" ]; then
+        echo "❌ ${dir} coverage ${TOTAL} is not 100.0% with integration tests" >&2
+        exit 1
+      fi
+    else
+      COV_NUM="${TOTAL%\%}"
+      if ! awk -v cov="${COV_NUM}" -v floor="${OFFLINE_COVERAGE_FLOOR}" 'BEGIN { exit !(cov + 0 >= floor + 0) }'; then
+        echo "❌ ${dir} offline unit coverage ${TOTAL} is below required floor ${OFFLINE_COVERAGE_FLOOR}%" >&2
+        exit 1
+      fi
     fi
   ) || { fail "submodule '${dir}' verification failed"; continue; }
-  echo "   - fmt/vet/race/coverage: ✅"
+  echo "   - fmt/vet/lint/race/coverage: ✅"
 done
 
 echo "========================================================"

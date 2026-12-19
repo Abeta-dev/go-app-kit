@@ -2,15 +2,15 @@
 
 > Optional adapter submodule (own `go.mod`): `github.com/abeta-dev/go-app-kit/mongo`, built on `go.mongodb.org/mongo-driver/v2`. The root `go-app-kit` module never imports or requires the MongoDB driver.
 
-MongoDB implementations of the go-app-kit persistence ports so a multi-replica service can run scheduler workers, outbox relays, audit chains, idempotency and feature flags on MongoDB without any in-memory state.
+MongoDB implementations of the go-app-kit persistence ports so a multi-replica service can back scheduler leases, outbox relays, audit chains, idempotency keys, and feature flags in MongoDB instead of process-local in-memory stores.
 
 | Port | Adapter | Notes |
 | :--- | :--- | :--- |
-| `scheduler.LeaseStore` + `scheduler.LeaseRenewer` | `LeaseStore` | One document per job, acquired by a single conditional upsert; `Renew`/`Release` are fenced by `node_id`. |
-| `outbox.RelayStore` + `outbox.Enqueuer` + `outbox.Rescheduler` | `OutboxStore` | Atomic per-event `findOneAndUpdate` leasing with UUID lease-token fencing, `DedupeKey` coalescing of `PENDING` events (partial unique index) and PostgreSQL-parity livelock protection. |
-| `audit.Store` | `AuditStore` | Append-only; stores the canonical JSON envelope (microsecond-exact) so `audit.VerifyChainV2` over `ListByTenant` matches write-time hashes; `LastHash` resolves the per-tenant tail. |
-| `featureflag.Store` (go-libs) | `FeatureFlagStore` | Flags keyed by flag key, overrides keyed by `(tenant_id, flag_key)`. |
-| `idempotency.Store` (go-libs) | `IdempotencyStore` | Unique-`_id` two-phase lock, expired lock / expired response takeover, TTL index garbage collection. |
+| `scheduler.LeaseStore` + `scheduler.LeaseRenewer` | `LeaseStore` | One document per job, acquired atomically with sub-ms TTL rounding; uses MongoDB server `$$NOW` / `$dateAdd` in `Renew` and zero-`now` `TryAcquire` when no custom test clock is injected. |
+| `outbox.RelayStore` + `outbox.Enqueuer` + `outbox.Rescheduler` | `OutboxStore` | ESR-compliant partial polling indexes (`PENDING` and expired `PROCESSING`), atomic `findOneAndUpdate` leasing with server `$$NOW` and bounded `limit`, partial-batch preservation on mid-loop errors, UUID lease-token + terminal-status fencing, bounded `DedupeKey` coalescing retries, and livelock protection. |
+| `audit.Store` | `AuditStore` | Append-only by construction (depends strictly on narrow `appendReader` seam); assigns monotonic UUIDv7 `order_id` for same-microsecond ordering, partial unique `(tenant_id, prev_hash)` fork protection, `UseNumber()` decoding for exact `int64 > 2^53` round-trips, `LastHash` non-empty filtering, and `ListByTenantAfter` cursor pagination. |
+| `featureflag.Store` (go-libs) | `FeatureFlagStore` | Flags keyed by flag key, overrides keyed by `(tenant_id, flag_key)`, unified Unicode/control key validation across all writes, and `SERVER-14322` concurrent upsert retry. |
+| `idempotency.Store` (go-libs) | `IdempotencyStore` | Blank-key rejection (`ErrEmptyKey`), safe default TTLs (`DefaultLockTTL = 30s`, `DefaultResponseTTL = 24h`, rejecting negative TTLs with `ErrInvalidTTL`), server-time `$$NOW` locking/takeover, fenced `Save` (`ErrIdempotencyLockLost`), BSON-safe `[]headerKV` encoding for `$`-prefixed headers, and TTL index garbage collection. |
 
 ## Install
 
@@ -61,11 +61,11 @@ Every store ships an `Ensure*Indexes` helper (`EnsureLeaseIndexes`, `EnsureOutbo
 
 ## Testing
 
-- Unit tests drive each store through an unexported collection seam with scripted fakes (no server needed).
-- Integration tests (`-tags=integration`) run against a live MongoDB and skip cleanly when `MONGO_TEST_URL` is unset:
+- Unit tests drive each store through narrow unexported persistence seams (`appendReader` / `collection`) with scripted fakes (no server needed, `>= 90.0%` offline coverage enforced by `scripts/check_submodules.sh`).
+- Integration tests (`-tags=integration`) run against a live MongoDB, skip cleanly when `MONGO_TEST_URL` is unset offline, and fail loudly when `REQUIRE_INTEGRATION=1` is set and `MONGO_TEST_URL` is missing or unreachable:
 
 ```bash
-MONGO_TEST_URL=mongodb://localhost:27017 go test -race -tags=integration -cover ./...
+MONGO_TEST_URL=mongodb://localhost:27017 REQUIRE_INTEGRATION=1 go test -race -tags=integration -cover ./...
 ```
 
-CI runs them against `mongo:7` and requires `100.0%` statement coverage (`scripts/check_submodules.sh`).
+CI runs them against `mongo:7` and requires `100.0%` statement coverage (`scripts/check_submodules.sh`), plus `golangci-lint`, `govulncheck`, CycloneDX SBOM, and CodeQL manual builds across root and all nested submodules.

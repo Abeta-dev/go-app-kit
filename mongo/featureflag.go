@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/abeta-dev/go-libs/featureflag"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -131,14 +132,24 @@ func (s *FeatureFlagStore) LoadOverrides(ctx context.Context, tenantID string) (
 	return out, nil
 }
 
+func validateFlagKey(raw string) (string, error) {
+	key := strings.TrimSpace(raw)
+	if key == "" || strings.ContainsFunc(key, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return "", featureflag.ErrInvalidFlagKey
+	}
+	return key, nil
+}
+
 // UpsertFlag creates or replaces a global flag.
 func (s *FeatureFlagStore) UpsertFlag(ctx context.Context, flag featureflag.Flag) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	key := strings.TrimSpace(flag.Key)
-	if key == "" || strings.ContainsFunc(key, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
-		return featureflag.ErrInvalidFlagKey
+	key, err := validateFlagKey(flag.Key)
+	if err != nil {
+		return err
 	}
 	if flag.RolloutPct < 0 || flag.RolloutPct > 100 {
 		return featureflag.ErrInvalidRolloutPct
@@ -161,7 +172,9 @@ func (s *FeatureFlagStore) UpsertFlag(ctx context.Context, flag featureflag.Flag
 	return nil
 }
 
-// SetOverride creates or replaces a tenant override.
+// SetOverride creates or replaces a tenant override. Retries once on MongoDB
+// E11000 duplicate-key races (SERVER-14322) when concurrent upserts contend on
+// the unique (tenant_id, flag_key) index.
 func (s *FeatureFlagStore) SetOverride(ctx context.Context, o featureflag.Override) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -170,9 +183,9 @@ func (s *FeatureFlagStore) SetOverride(ctx context.Context, o featureflag.Overri
 	if tenant == "" {
 		return featureflag.ErrEmptyTenantID
 	}
-	key := strings.TrimSpace(o.FlagKey)
-	if key == "" {
-		return featureflag.ErrInvalidFlagKey
+	key, err := validateFlagKey(o.FlagKey)
+	if err != nil {
+		return err
 	}
 	updated := o.UpdatedAt
 	if updated.IsZero() {
@@ -184,7 +197,11 @@ func (s *FeatureFlagStore) SetOverride(ctx context.Context, o featureflag.Overri
 		{Key: "updated_at", Value: updated.UTC()},
 	}}}
 	filter := bson.D{{Key: "tenant_id", Value: tenant}, {Key: "flag_key", Value: key}}
-	if _, err := s.overrides.updateOne(ctx, filter, update, true); err != nil {
+	_, err = s.overrides.updateOne(ctx, filter, update, true)
+	if isDuplicateKey(err) {
+		_, err = s.overrides.updateOne(ctx, filter, update, true)
+	}
+	if err != nil {
 		return fmt.Errorf("mongo: failed to set feature flag override: %w", err)
 	}
 	return nil
@@ -199,9 +216,9 @@ func (s *FeatureFlagStore) DeleteOverride(ctx context.Context, tenantID, flagKey
 	if tenant == "" {
 		return featureflag.ErrEmptyTenantID
 	}
-	key := strings.TrimSpace(flagKey)
-	if key == "" {
-		return featureflag.ErrInvalidFlagKey
+	key, err := validateFlagKey(flagKey)
+	if err != nil {
+		return err
 	}
 	filter := bson.D{{Key: "tenant_id", Value: tenant}, {Key: "flag_key", Value: key}}
 	if _, err := s.overrides.deleteOne(ctx, filter); err != nil {

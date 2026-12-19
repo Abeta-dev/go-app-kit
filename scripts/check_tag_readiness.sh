@@ -16,14 +16,24 @@ fail() {
 
 tag="${1:-}"
 if [[ -z "${tag}" ]]; then
-  fail "Usage: $0 <vX.Y.Z>"
+  fail "Usage: $0 <[submodule/]vX.Y.Z>"
 fi
 
-if [[ ! "${tag}" =~ ^v${SEMVER_PATTERN}$ ]]; then
-  fail "Tag must be valid SemVer prefixed with 'v' (e.g. v0.3.2): ${tag}"
+submod_prefix=""
+semver_tag="${tag}"
+if [[ "${tag}" == */* ]]; then
+  submod_prefix="${tag%/*}"
+  semver_tag="${tag##*/}"
+  if [[ -z "${submod_prefix}" || "${submod_prefix}" == /* || "${submod_prefix}" == *..* || "${submod_prefix}" == examples || "${submod_prefix}" == examples/* || ! -f "${submod_prefix}/go.mod" ]]; then
+    fail "Invalid or missing submodule prefix in tag '${tag}': expected <submodule>/vX.Y.Z with <submodule>/go.mod"
+  fi
 fi
 
-version="${tag#v}"
+if [[ ! "${semver_tag}" =~ ^v${SEMVER_PATTERN}$ ]]; then
+  fail "Tag must be valid SemVer prefixed with 'v' (e.g. v0.16.0 or mongo/v0.16.0): ${tag}"
+fi
+
+version="${semver_tag#v}"
 
 echo "========================================================"
 echo "Checking release tag readiness for: ${tag}"
@@ -66,6 +76,20 @@ echo "-> Running test_bash_compat.sh..."
 echo "-> Running go test -race ./..."
 go test -race ./...
 
+# 7. Verifies optional adapter submodules (isolation, fmt, vet, lint, race, coverage).
+if [[ -x "${SCRIPT_DIR}/check_submodules.sh" ]]; then
+  echo "-> Running check_submodules.sh..."
+  ./scripts/check_submodules.sh
+fi
+
 echo "========================================================"
 printf '\033[0;32m✅ Release readiness confirmed! Tag %s is ready to be created and pushed.\033[0m\n' "${tag}"
+if [[ -z "${submod_prefix}" ]]; then
+  while IFS= read -r gomod; do
+    [ -z "${gomod}" ] && continue
+    submod="${gomod#./}"
+    submod="${submod%/go.mod}"
+    printf '   - Companion submodule tag required: %s/%s\n' "${submod}" "${semver_tag}"
+  done < <(find . -mindepth 2 -name go.mod -not -path './.git/*' -not -path './examples/*' -not -path './vendor/*' | sort)
+fi
 echo "========================================================"
