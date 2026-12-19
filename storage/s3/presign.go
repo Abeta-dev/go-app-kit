@@ -1,16 +1,14 @@
+// SPDX-License-Identifier: MIT
+
 package s3
 
 import (
 	"context"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/abeta-dev/go-app-kit/storage"
 	"github.com/minio/minio-go/v7"
@@ -68,10 +66,10 @@ func (s *Store) PresignGetWithOptions(ctx context.Context, key string, ttl time.
 	}
 
 	reqParams := make(url.Values)
-	if disp := buildContentDisposition(opts.Filename, opts.Attachment); disp != "" {
+	if disp := formatContentDisposition(opts.Filename, opts.Attachment); disp != "" {
 		reqParams.Set("response-content-disposition", disp)
 	}
-	if ct := sanitizeHeaderValue(opts.ContentType); ct != "" {
+	if ct := cleanHeaderValue(opts.ContentType); ct != "" {
 		reqParams.Set("response-content-type", ct)
 	}
 
@@ -90,7 +88,10 @@ func (s *Store) PresignGetWithOptions(ctx context.Context, key string, ttl time.
 }
 
 // PresignPut generates a SigV4 presigned PUT URL bound to key and Content-Type.
-// Use PresignPutWithLength to also bind an exact Content-Length header in the signature.
+// Because Content-Type is included in X-Amz-SignedHeaders, uploading clients MUST send
+// the exact same Content-Type HTTP header or S3 will reject the request with SignatureDoesNotMatch.
+// Use PresignPutWithLength to also bind an exact Content-Length header and receive the
+// required headers map explicitly.
 func (s *Store) PresignPut(ctx context.Context, key, contentType string, ttl time.Duration) (storage.PresignedURL, error) {
 	req, err := s.presignPut(ctx, key, contentType, -1, ttl)
 	if err != nil {
@@ -106,7 +107,8 @@ func (s *Store) PresignPut(ctx context.Context, key, contentType string, ttl tim
 
 // PresignPutWithLength generates a SigV4 presigned PUT URL whose canonical signature
 // binds both Content-Type and an exact Content-Length (0 <= contentLength <= maxObjectBytes).
-// Uploading clients must transmit the returned Headers verbatim.
+// Uploading clients must transmit the returned Headers verbatim. Works across AWS S3,
+// Cloudflare R2, and MinIO.
 func (s *Store) PresignPutWithLength(ctx context.Context, key, contentType string, contentLength int64, ttl time.Duration) (PresignedRequest, error) {
 	if contentLength < 0 {
 		return PresignedRequest{}, ErrInvalidContentLength
@@ -124,12 +126,9 @@ func (s *Store) presignPut(ctx context.Context, key, contentType string, content
 	if err := storage.ValidateKey(key); err != nil {
 		return PresignedRequest{}, err
 	}
-	if hasControlChar(contentType) {
-		return PresignedRequest{}, storage.ErrEmptyContentType
-	}
-	trimmedCT := strings.TrimSpace(contentType)
-	if trimmedCT == "" {
-		return PresignedRequest{}, storage.ErrEmptyContentType
+	trimmedCT, err := validateContentType(contentType)
+	if err != nil {
+		return PresignedRequest{}, err
 	}
 	if err := validateTTL(ttl); err != nil {
 		return PresignedRequest{}, err
@@ -161,9 +160,32 @@ func (s *Store) presignPut(ctx context.Context, key, contentType string, content
 	}, nil
 }
 
+func buildPostPolicy(bucket, key, contentType string, minBytes, maxBytes int64, expiresAt time.Time) (*minio.PostPolicy, error) {
+	policy := minio.NewPostPolicy()
+	for _, err := range []error{
+		policy.SetBucket(bucket),
+		policy.SetKey(key),
+		policy.SetContentType(contentType),
+		policy.SetContentLengthRange(minBytes, maxBytes),
+		policy.SetExpires(expiresAt),
+	} {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return policy, nil
+}
+
 // PresignPost generates a SigV4 POST policy constrained to the exact key, exact
 // Content-Type, expiration TTL (1s..7d), and byte range [minBytes, maxBytes]
 // (bounded by maxObjectBytes).
+//
+// Cloudflare R2 compatibility: Cloudflare R2 does NOT support S3 Presigned POST
+// (PresignedPostPolicy). For Cloudflare R2 uploads, use PresignPutWithLength instead.
+//
+// Clock parity: minio-go always stamps SigV4 x-amz-date using wall-clock time.Now().UTC().
+// Leave WithClock unset in production so policy expiration and ExpiresAt match the SigV4
+// signing timestamp; WithClock is intended for deterministic unit tests.
 func (s *Store) PresignPost(ctx context.Context, key, contentType string, minBytes, maxBytes int64, ttl time.Duration) (PresignedPost, error) {
 	if err := ctx.Err(); err != nil {
 		return PresignedPost{}, err
@@ -171,12 +193,9 @@ func (s *Store) PresignPost(ctx context.Context, key, contentType string, minByt
 	if err := storage.ValidateKey(key); err != nil {
 		return PresignedPost{}, err
 	}
-	if hasControlChar(contentType) {
-		return PresignedPost{}, storage.ErrEmptyContentType
-	}
-	trimmedCT := strings.TrimSpace(contentType)
-	if trimmedCT == "" {
-		return PresignedPost{}, storage.ErrEmptyContentType
+	trimmedCT, err := validateContentType(contentType)
+	if err != nil {
+		return PresignedPost{}, err
 	}
 	if minBytes < 0 || maxBytes <= 0 || minBytes > maxBytes {
 		return PresignedPost{}, ErrInvalidContentLength
@@ -189,13 +208,10 @@ func (s *Store) PresignPost(ctx context.Context, key, contentType string, minByt
 	}
 
 	expiresAt := s.now().UTC().Add(ttl)
-	policy := minio.NewPostPolicy()
-	// minio.PostPolicy setters only error on empty/malformed values already guarded above.
-	_ = policy.SetBucket(s.bucket)
-	_ = policy.SetKey(s.fullKey(key))
-	_ = policy.SetContentType(trimmedCT)
-	_ = policy.SetContentLengthRange(minBytes, maxBytes)
-	_ = policy.SetExpires(expiresAt)
+	policy, err := buildPostPolicy(s.bucket, s.fullKey(key), trimmedCT, minBytes, maxBytes, expiresAt)
+	if err != nil {
+		return PresignedPost{}, err
+	}
 
 	u, formData, err := s.api.PresignedPostPolicy(ctx, policy)
 	if err != nil {
@@ -207,60 +223,4 @@ func (s *Store) PresignPost(ctx context.Context, key, contentType string, minByt
 		FormData:  maps.Clone(formData),
 		ExpiresAt: expiresAt,
 	}, nil
-}
-
-func buildContentDisposition(filename string, attachment bool) string {
-	cleanName := sanitizeDispositionFilename(filename)
-	if attachment {
-		if cleanName != "" {
-			return fmt.Sprintf("attachment; filename=%q", cleanName)
-		}
-		return "attachment"
-	}
-	if cleanName != "" {
-		return fmt.Sprintf("inline; filename=%q", cleanName)
-	}
-	return ""
-}
-
-func isUnsafeHeaderRune(r rune) bool {
-	return unicode.IsControl(r) ||
-		(r >= 0x202a && r <= 0x202e) ||
-		(r >= 0x2066 && r <= 0x2069)
-}
-
-func sanitizeDispositionFilename(raw string) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range raw {
-		if isUnsafeHeaderRune(r) || r == '"' || r == ';' {
-			continue
-		}
-		if r == '\\' {
-			b.WriteByte('/')
-			continue
-		}
-		b.WriteRune(r)
-	}
-	cleaned := strings.TrimSpace(b.String())
-	if cleaned == "" {
-		return ""
-	}
-	base := strings.TrimSpace(path.Base(cleaned))
-	if base == "" || base == "." || base == ".." || base == "/" {
-		return ""
-	}
-	return base
-}
-
-func sanitizeHeaderValue(raw string) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range raw {
-		if isUnsafeHeaderRune(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.TrimSpace(b.String())
 }

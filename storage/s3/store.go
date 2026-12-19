@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package s3
 
 import (
@@ -10,6 +12,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -18,8 +21,9 @@ import (
 )
 
 const (
-	defaultMaxObjectBytes int64 = 64 * 1024 * 1024 // 64 MiB
-	sha256MetaKey               = "sha256"
+	defaultMaxObjectBytes      int64 = 64 * 1024 * 1024 // 64 MiB
+	defaultSpoolThresholdBytes int64 = 4 * 1024 * 1024  // 4 MiB in-memory threshold before 0600 temp-file spill
+	sha256MetaKey                    = "sha256"
 )
 
 var (
@@ -27,15 +31,27 @@ var (
 	ErrNilClient = errors.New("storage/s3: minio client must not be nil")
 	// ErrEmptyBucket is returned when a bucket name is empty or whitespace.
 	ErrEmptyBucket = errors.New("storage/s3: bucket name must not be empty")
-	// ErrInvalidEndpoint is returned when ClientConfig.Endpoint is empty or whitespace.
-	ErrInvalidEndpoint = errors.New("storage/s3: endpoint must not be empty")
+	// ErrInvalidEndpoint is returned when ClientConfig.Endpoint is not a valid host or host:port.
+	ErrInvalidEndpoint = errors.New("storage/s3: invalid endpoint (expected host or host:port without scheme or path)")
 	// ErrEmptyCredentials is returned when static access or secret credentials are missing.
 	ErrEmptyCredentials = errors.New("storage/s3: access key and secret key must not be empty")
 	// ErrInvalidKeyPrefix is returned when WithKeyPrefix receives an invalid prefix.
 	ErrInvalidKeyPrefix = errors.New("storage/s3: invalid key prefix")
 	// ErrInvalidContentLength is returned when PresignPutWithLength or PresignPost receives invalid bounds.
 	ErrInvalidContentLength = errors.New("storage/s3: invalid content length bounds")
+	// ErrInvalidMetadata is returned when Put receives malformed, duplicate, reserved, or header-injecting metadata.
+	ErrInvalidMetadata = errors.New("storage/s3: invalid or reserved object metadata")
 )
+
+type spoolFile interface {
+	io.ReadWriteSeeker
+	io.Closer
+	Name() string
+}
+
+func defaultCreateTemp(dir, pattern string) (spoolFile, error) {
+	return os.CreateTemp(dir, pattern)
+}
 
 // Option configures a Store instance.
 type Option func(*Store) error
@@ -63,7 +79,10 @@ func WithKeyPrefix(prefix string) Option {
 	}
 }
 
-// WithClock configures a deterministic clock source for presigned expiration timestamps.
+// WithClock configures a deterministic clock source for ObjectMeta.CreatedAt and presign
+// ExpiresAt metadata. Note that minio-go always stamps SigV4 X-Amz-Date using wall-clock
+// time.Now().UTC(); leave WithClock unset in production so ExpiresAt and POST policy
+// expirations stay aligned with SigV4 signing timestamps.
 func WithClock(nowFn func() time.Time) Option {
 	return func(s *Store) error {
 		if nowFn != nil {
@@ -80,7 +99,10 @@ type Store struct {
 	bucket         string
 	keyPrefix      string
 	maxObjectBytes int64
+	spoolThreshold int64
+	partSize       uint64
 	now            func() time.Time
+	createTemp     func(dir, pattern string) (spoolFile, error)
 }
 
 var (
@@ -106,7 +128,9 @@ func newStoreWithAPI(api objectAPI, bucket string, opts ...Option) (*Store, erro
 		api:            api,
 		bucket:         trimmedBucket,
 		maxObjectBytes: defaultMaxObjectBytes,
+		spoolThreshold: defaultSpoolThresholdBytes,
 		now:            time.Now,
+		createTemp:     defaultCreateTemp,
 	}
 	for _, opt := range opts {
 		if opt == nil {
@@ -119,6 +143,13 @@ func newStoreWithAPI(api objectAPI, bucket string, opts ...Option) (*Store, erro
 	return s, nil
 }
 
+// MaxObjectBytes returns the configured maximum object size limit in bytes.
+// It satisfies storage's optional MaxObjectBytes() capability interface so
+// storage.ScopedStore.Promote enforces this store's configured limit.
+func (s *Store) MaxObjectBytes() int64 {
+	return s.maxObjectBytes
+}
+
 func (s *Store) fullKey(key string) string {
 	if s.keyPrefix == "" {
 		return key
@@ -126,25 +157,18 @@ func (s *Store) fullKey(key string) string {
 	return s.keyPrefix + key
 }
 
-func hasControlChar(s string) bool {
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			return true
-		}
-	}
-	return false
-}
-
 func mapS3Error(err error) error {
 	if err == nil {
 		return nil
 	}
 	resp := minio.ToErrorResponse(err)
-	if resp.StatusCode == http.StatusNotFound ||
-		resp.Code == "NoSuchKey" ||
-		resp.Code == "NotFound" ||
-		resp.Code == "NoSuchObject" {
+	switch resp.Code {
+	case "NoSuchKey", "NotFound", "NoSuchObject":
 		return storage.ErrObjectNotFound
+	case "":
+		if resp.StatusCode == http.StatusNotFound {
+			return storage.ErrObjectNotFound
+		}
 	}
 	return err
 }
@@ -181,8 +205,115 @@ func objectInfoToMeta(callerKey string, info minio.ObjectInfo) storage.ObjectMet
 	}
 }
 
-// Put validates the key and content type, enforces maxObjectBytes, computes SHA-256,
-// and uploads the object and metadata to the configured S3 bucket.
+type preparedBody struct {
+	reader  io.Reader
+	size    int64
+	shaHex  string
+	cleanup func()
+}
+
+func (s *Store) prepareUploadBody(body io.Reader) (preparedBody, error) {
+	if body == nil {
+		sum := sha256.Sum256(nil)
+		return preparedBody{
+			reader:  bytes.NewReader(nil),
+			shaHex:  hex.EncodeToString(sum[:]),
+			cleanup: func() {},
+		}, nil
+	}
+	if rs, ok := body.(io.ReadSeeker); ok {
+		return s.prepareSeekableBody(rs)
+	}
+	return s.spoolReader(body)
+}
+
+func (s *Store) prepareSeekableBody(rs io.ReadSeeker) (preparedBody, error) {
+	startPos, err := rs.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return preparedBody{}, err
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(rs, s.maxObjectBytes+1))
+	if err != nil {
+		return preparedBody{}, err
+	}
+	if n > s.maxObjectBytes {
+		return preparedBody{}, storage.ErrObjectTooLarge
+	}
+	if _, err := rs.Seek(startPos, io.SeekStart); err != nil {
+		return preparedBody{}, err
+	}
+	return preparedBody{
+		reader:  rs,
+		size:    n,
+		shaHex:  hex.EncodeToString(h.Sum(nil)),
+		cleanup: func() {},
+	}, nil
+}
+
+func (s *Store) spoolReader(body io.Reader) (preparedBody, error) {
+	h := sha256.New()
+	limit := s.maxObjectBytes
+	threshold := min(s.spoolThreshold, limit)
+
+	var mem bytes.Buffer
+	n, err := io.Copy(io.MultiWriter(&mem, h), io.LimitReader(body, threshold+1))
+	if err != nil {
+		return preparedBody{}, err
+	}
+	if n > limit {
+		return preparedBody{}, storage.ErrObjectTooLarge
+	}
+	if n <= threshold {
+		return preparedBody{
+			reader:  bytes.NewReader(mem.Bytes()),
+			size:    n,
+			shaHex:  hex.EncodeToString(h.Sum(nil)),
+			cleanup: func() {},
+		}, nil
+	}
+
+	f, err := s.createTemp("", "abeta-s3-put-*")
+	if err != nil {
+		return preparedBody{}, err
+	}
+	cleanup := func() {
+		name := f.Name()
+		_ = f.Close()
+		_ = os.Remove(name)
+	}
+	if _, err := f.Write(mem.Bytes()); err != nil {
+		cleanup()
+		return preparedBody{}, err
+	}
+	mem.Reset()
+
+	more, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(body, limit-n+1))
+	if err != nil {
+		cleanup()
+		return preparedBody{}, err
+	}
+	total := n + more
+	if total > limit {
+		cleanup()
+		return preparedBody{}, storage.ErrObjectTooLarge
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return preparedBody{}, err
+	}
+	return preparedBody{
+		reader:  f,
+		size:    total,
+		shaHex:  hex.EncodeToString(h.Sum(nil)),
+		cleanup: cleanup,
+	}, nil
+}
+
+// Put validates the key, content type, and metadata, enforces maxObjectBytes,
+// computes SHA-256 without buffering seekable payloads (and spilling large
+// non-seekable streams to an owner-only 0600 temp file), and uploads the object
+// to the configured S3 bucket.
 func (s *Store) Put(ctx context.Context, in storage.PutInput) (storage.ObjectMeta, error) {
 	if err := ctx.Err(); err != nil {
 		return storage.ObjectMeta{}, err
@@ -190,37 +321,30 @@ func (s *Store) Put(ctx context.Context, in storage.PutInput) (storage.ObjectMet
 	if err := storage.ValidateKey(in.Key); err != nil {
 		return storage.ObjectMeta{}, err
 	}
-	if hasControlChar(in.ContentType) {
-		return storage.ObjectMeta{}, storage.ErrEmptyContentType
+	contentType, err := validateContentType(in.ContentType)
+	if err != nil {
+		return storage.ObjectMeta{}, err
 	}
-	contentType := strings.TrimSpace(in.ContentType)
-	if contentType == "" {
-		return storage.ObjectMeta{}, storage.ErrEmptyContentType
-	}
-
-	var data []byte
-	if in.Body != nil {
-		buf, err := io.ReadAll(io.LimitReader(in.Body, s.maxObjectBytes+1))
-		if err != nil {
-			return storage.ObjectMeta{}, err
-		}
-		if int64(len(buf)) > s.maxObjectBytes {
-			return storage.ObjectMeta{}, storage.ErrObjectTooLarge
-		}
-		data = buf
+	cleanMeta, err := sanitizeUserMetadata(in.Metadata)
+	if err != nil {
+		return storage.ObjectMeta{}, err
 	}
 
-	sum := sha256.Sum256(data)
-	shaHex := hex.EncodeToString(sum[:])
+	prep, err := s.prepareUploadBody(in.Body)
+	if err != nil {
+		return storage.ObjectMeta{}, err
+	}
+	defer prep.cleanup()
 
-	userMeta := make(map[string]string, len(in.Metadata)+1)
-	maps.Copy(userMeta, in.Metadata)
-	userMeta[sha256MetaKey] = shaHex
+	uploadMeta := make(map[string]string, len(cleanMeta)+1)
+	maps.Copy(uploadMeta, cleanMeta)
+	uploadMeta[sha256MetaKey] = prep.shaHex
 
 	objectKey := s.fullKey(in.Key)
-	_, err := s.api.PutObject(ctx, s.bucket, objectKey, bytes.NewReader(data), int64(len(data)), minio.PutObjectOptions{
+	_, err = s.api.PutObject(ctx, s.bucket, objectKey, prep.reader, prep.size, minio.PutObjectOptions{
 		ContentType:  contentType,
-		UserMetadata: userMeta,
+		UserMetadata: uploadMeta,
+		PartSize:     s.partSize,
 	})
 	if err != nil {
 		return storage.ObjectMeta{}, mapS3Error(err)
@@ -229,10 +353,10 @@ func (s *Store) Put(ctx context.Context, in storage.PutInput) (storage.ObjectMet
 	return storage.ObjectMeta{
 		Key:         in.Key,
 		ContentType: contentType,
-		SizeBytes:   int64(len(data)),
-		SHA256Hex:   shaHex,
+		SizeBytes:   prep.size,
+		SHA256Hex:   prep.shaHex,
 		CreatedAt:   s.now().UTC(),
-		Metadata:    maps.Clone(in.Metadata),
+		Metadata:    cleanMeta,
 	}, nil
 }
 
@@ -273,7 +397,9 @@ func (s *Store) Head(ctx context.Context, key string) (storage.ObjectMeta, error
 	return objectInfoToMeta(key, info), nil
 }
 
-// Delete removes an object from S3 after verifying it exists so missing keys return storage.ErrObjectNotFound.
+// Delete removes an object from S3. Because S3's DeleteObject API is idempotent and
+// succeeds on non-existent keys, Delete performs two round-trips (StatObject followed
+// by RemoveObject) so missing objects reliably return storage.ErrObjectNotFound.
 func (s *Store) Delete(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -291,6 +417,7 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 
 // Copy performs a zero-RAM server-side S3 CopyObject within the configured bucket.
 // Existing user metadata (including sha256) is preserved on the destination object.
+// Note that S3's single-request CopyObject API is capped at 5 GiB per object.
 func (s *Store) Copy(ctx context.Context, srcKey, dstKey string) error {
 	if err := ctx.Err(); err != nil {
 		return err

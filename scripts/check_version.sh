@@ -43,9 +43,17 @@ resolve_tag() {
 expected_version="$(first_release_version)"
 [[ -n "${expected_version}" ]] || fail 'could not determine the latest released version from CHANGELOG.md'
 resolved_tag="$(resolve_tag)"
+resolved_tag_semver=""
 if [[ -n "${resolved_tag}" ]]; then
-  [[ "${resolved_tag}" =~ ^v${SEMVER_PATTERN}$ ]] || fail "release tag must be valid SemVer: ${resolved_tag}"
-  expected_version="${resolved_tag#v}"
+  if [[ "${resolved_tag}" == */* ]]; then
+    tag_submod="${resolved_tag%/*}"
+    resolved_tag_semver="${resolved_tag##*/}"
+    [[ -f "${tag_submod}/go.mod" ]] || fail "release tag submodule '${tag_submod}/go.mod' does not exist: ${resolved_tag}"
+  else
+    resolved_tag_semver="${resolved_tag}"
+  fi
+  [[ "${resolved_tag_semver}" =~ ^v${SEMVER_PATTERN}$ ]] || fail "release tag must be valid SemVer: ${resolved_tag}"
+  expected_version="${resolved_tag_semver#v}"
 fi
 
 changelog_version="$(first_release_version)"
@@ -69,7 +77,7 @@ echo '========================================================'
 [[ "${readme_version}" == "${expected_version}" ]] || fail "README published version v${readme_version} does not match v${expected_version}"
 [[ "${install_version}" == "${expected_version}" ]] || fail "README installation version v${install_version} does not match v${expected_version}"
 if [[ -n "${resolved_tag}" ]]; then
-  [[ "${resolved_tag#v}" == "${changelog_version}" ]] || fail "tag ${resolved_tag} does not match CHANGELOG v${changelog_version}"
+  [[ "${resolved_tag_semver#v}" == "${changelog_version}" ]] || fail "tag ${resolved_tag} does not match CHANGELOG v${changelog_version}"
 fi
 
 if grep -qE '^[[:space:]]*replace[[:space:]]+' go.mod; then

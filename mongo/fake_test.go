@@ -86,6 +86,9 @@ func TestNilCollectionRejected(t *testing.T) {
 	if _, err := NewIdempotencyStore(nil); !errors.Is(err, ErrNilCollection) {
 		t.Fatalf("idempotency: %v", err)
 	}
+	if _, err := NewIdempotencyStore(&mdb.Collection{}, WithIdempotencyLockTTL(-1)); !errors.Is(err, ErrInvalidTTL) {
+		t.Fatalf("idempotency negative lock ttl: %v", err)
+	}
 	if _, err := NewFeatureFlagStore(nil, nil); !errors.Is(err, ErrNilCollection) {
 		t.Fatalf("flags: %v", err)
 	}

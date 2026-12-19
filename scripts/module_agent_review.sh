@@ -133,25 +133,56 @@ required_cov = float(config.get("required_coverage_percent", 100.0))
 
 changed_files = resolve_changed_files(base_ref, head_ref)
 
+# Discover nested Go submodules (excluding examples/) so nested module paths
+# never falsely match parent root packages (e.g. storage/s3/* vs storage/).
+nested_modules = []
+for root_dir, dirnames, filenames in os.walk("."):
+    dirnames[:] = sorted(
+        d for d in dirnames if d not in {".git", "vendor", "examples", "node_modules"}
+    )
+    rel_dir = os.path.relpath(root_dir, ".")
+    if rel_dir != "." and "go.mod" in filenames:
+        nested_modules.append(rel_dir.replace(os.sep, "/"))
+nested_modules.sort(key=len, reverse=True)
+
+
+def owning_nested_module(path):
+    for mod in nested_modules:
+        if path == mod or path.startswith(mod + "/"):
+            return mod
+    return None
+
+
 agent_files = {a["id"]: [] for a in agents}
 governance_id = "go-app-kit-platform-governance-agent"
 
 for path in changed_files:
-    matched = False
+    mod = owning_nested_module(path)
+    best_agents = []
+    best_len = -1
     for agent in agents:
+        if mod is not None:
+            agent_mods = [m.strip("/") for m in agent.get("modules", [])]
+            if mod not in agent_mods:
+                continue
         for prefix in agent.get("paths", []):
             norm_prefix = prefix.lstrip("/")
+            hit = False
             if norm_prefix.endswith("/"):
-                if path.startswith(norm_prefix):
-                    agent_files[agent["id"]].append(path)
-                    matched = True
-                    break
+                hit = path.startswith(norm_prefix)
             else:
-                if path == norm_prefix or path.startswith(norm_prefix + "/"):
-                    agent_files[agent["id"]].append(path)
-                    matched = True
-                    break
-    if not matched and governance_id in agent_files:
+                hit = path == norm_prefix or path.startswith(norm_prefix + "/")
+            if hit:
+                if len(norm_prefix) > best_len:
+                    best_len = len(norm_prefix)
+                    best_agents = [agent["id"]]
+                elif len(norm_prefix) == best_len and agent["id"] not in best_agents:
+                    best_agents.append(agent["id"])
+                break
+    if best_agents:
+        for aid in best_agents:
+            agent_files[aid].append(path)
+    elif governance_id in agent_files:
         agent_files[governance_id].append(path)
 
 activated_agents = [a for a in agents if agent_files.get(a["id"])]
@@ -166,7 +197,18 @@ def run_cached_script(key, cmd):
     return script_cache[key]
 
 
-has_golangci = shutil.which("golangci-lint") is not None
+golangci_bin = shutil.which("golangci-lint")
+if not golangci_bin:
+    rc_gp, gopath_out = run_cmd(["go", "env", "GOPATH"])
+    if rc_gp == 0 and gopath_out:
+        cand_gl = os.path.join(gopath_out.strip(), "bin", "golangci-lint")
+        if os.path.isfile(cand_gl) and os.access(cand_gl, os.X_OK):
+            golangci_bin = cand_gl
+has_golangci = golangci_bin is not None
+root_golangci_cfg = os.path.abspath(".golangci.yml")
+offline_submod_floor = float(os.environ.get("SUBMODULE_OFFLINE_COVERAGE_FLOOR", "90.0"))
+submod_offline_floors = {"storage/s3": 100.0}
+require_integration = os.environ.get("REQUIRE_INTEGRATION", "0") == "1"
 
 results = []
 overall_passed = True
@@ -185,10 +227,14 @@ for agent in activated_agents:
             owned_pkgs.append(norm_p)
 
     # Determine which owned Go packages were touched and exist on disk
+    # (exclude files inside nested Go submodules so they never match parent packages).
     touched_pkgs = []
     for pkg in sorted(set(owned_pkgs)):
         pkg_prefix = pkg + "/"
-        if any(f.startswith(pkg_prefix) for f in owned_files) and os.path.isdir(pkg):
+        if any(
+            f.startswith(pkg_prefix) and owning_nested_module(f) is None
+            for f in owned_files
+        ) and os.path.isdir(pkg):
             go_files = [fn for fn in os.listdir(pkg) if fn.endswith(".go")]
             if go_files:
                 touched_pkgs.append(pkg)
@@ -248,7 +294,10 @@ for agent in activated_agents:
         )
         mod_label = ", ".join(f"`{m}`" for m in touched_modules)
         if rc_mod == 0:
-            test_summary = f"✅ PASS (submodule gate: {mod_label})"
+            if touched_pkgs and test_passed:
+                test_summary += f" + submodule gate: {mod_label}"
+            elif not touched_pkgs:
+                test_summary = f"✅ PASS (submodule gate: {mod_label})"
         else:
             test_passed = False
             overall_passed = False
@@ -346,6 +395,67 @@ for agent in activated_agents:
                         "details": "Uncovered functions:\n" + "\n".join(uncovered_funcs),
                     }
                 )
+    if touched_modules:
+        mod_covs = []
+        mod_cov_passed = True
+        for mod in touched_modules:
+            submod_floor = (
+                required_cov
+                if require_integration
+                else submod_offline_floors.get(mod, offline_submod_floor)
+            )
+            with tempfile.NamedTemporaryFile(suffix=".cov", delete=False) as tf:
+                cov_file = tf.name
+            try:
+                cmd = ["go", "test", "-race", "-count=1", f"-coverprofile={cov_file}"]
+                if require_integration:
+                    cmd.append("-tags=integration")
+                cmd.append("./...")
+                rc, out = run_cmd(cmd, cwd=mod)
+                if rc != 0 or not os.path.exists(cov_file) or os.path.getsize(cov_file) == 0:
+                    cov_passed = False
+                    mod_cov_passed = False
+                    overall_passed = False
+                    mod_covs.append(f"`{mod}`: FAIL")
+                    failure_diagnostics.append(
+                        {
+                            "agent": agent["handle"],
+                            "category": f"Submodule Statement Coverage (`{mod}`)",
+                            "details": out or f"Failed to generate coverage profile for {mod}",
+                        }
+                    )
+                    continue
+                rc_func, func_out = run_cmd(["go", "tool", "cover", f"-func={cov_file}"], cwd=mod)
+                total_pct = 0.0
+                for line in func_out.splitlines():
+                    if line.startswith("total:"):
+                        parts = line.split()
+                        if parts:
+                            total_pct = float(parts[-1].rstrip("%"))
+                mod_covs.append(f"`{mod}`: {total_pct:.1f}%")
+                if total_pct < submod_floor:
+                    cov_passed = False
+                    mod_cov_passed = False
+                    overall_passed = False
+                    failure_diagnostics.append(
+                        {
+                            "agent": agent["handle"],
+                            "category": f"Submodule Statement Coverage (`{mod}` < {submod_floor:.1f}%)",
+                            "details": f"{mod} coverage {total_pct:.1f}% is below floor {submod_floor:.1f}%",
+                        }
+                    )
+            finally:
+                if os.path.exists(cov_file):
+                    os.remove(cov_file)
+        if mod_cov_passed:
+            mode = "integration" if require_integration else "submodule"
+            sub_summary = f"✅ PASS ({mode}: " + ", ".join(mod_covs) + ")"
+            if touched_pkgs:
+                cov_summary += " + " + ", ".join(mod_covs)
+            else:
+                cov_summary = sub_summary
+        else:
+            cov_summary = "❌ FAIL (" + ", ".join(mod_covs) + ")"
 
     # ------------------------------------------------------------------
     # 3. Lint & SOLID / Clean Code Rules
@@ -371,14 +481,32 @@ for agent in activated_agents:
             lint_issues.append(f"go vet:\n{out_vet}")
 
         if has_golangci:
-            rc_gl, out_gl = run_cmd(["golangci-lint", "run"] + pkg_args)
+            rc_gl, out_gl = run_cmd([golangci_bin, "run"] + pkg_args)
             if rc_gl != 0:
                 lint_passed = False
                 overall_passed = False
                 lint_issues.append(f"golangci-lint:\n{out_gl}")
 
+    if touched_modules:
+        for mod in touched_modules:
+            for vet_cmd in (["go", "vet", "./..."], ["go", "vet", "-tags=integration", "./..."]):
+                rc_vet, out_vet = run_cmd(vet_cmd, cwd=mod)
+                if rc_vet != 0:
+                    lint_passed = False
+                    overall_passed = False
+                    lint_issues.append(f"go vet ({mod}):\n{out_vet}")
+            if has_golangci:
+                rc_gl, out_gl = run_cmd(
+                    [golangci_bin, "run", f"--config={root_golangci_cfg}", "--build-tags=integration", "./..."],
+                    cwd=mod,
+                )
+                if rc_gl != 0:
+                    lint_passed = False
+                    overall_passed = False
+                    lint_issues.append(f"golangci-lint ({mod}):\n{out_gl}")
+
     if lint_passed:
-        if touched_pkgs:
+        if touched_pkgs or touched_modules:
             tools = "`gofmt` + `go vet`" + (" + `golangci-lint`" if has_golangci else "")
             lint_summary = f"✅ CLEAN ({tools})"
         else:

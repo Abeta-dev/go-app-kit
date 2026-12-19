@@ -60,9 +60,17 @@ check-release-readiness:
 	@if [ -z "$(TAG)" ]; then echo "❌ TAG is required. Usage: make check-release-readiness TAG=vX.Y.Z" >&2; exit 1; fi
 	./scripts/check_tag_readiness.sh $(TAG)
 
-# Check release readiness and create an annotated git tag (usage: make tag-release TAG=v0.3.2)
+# Check release readiness and create annotated git tags for root + nested submodules (usage: make tag-release TAG=v0.16.0 or TAG=mongo/v0.16.0)
 tag-release: check-release-readiness
 	git tag -a $(TAG) -m "Release $(TAG)"
+	@if [ "$$(printf '%s' '$(TAG)' | grep -c '/')" -eq 0 ]; then \
+		find . -mindepth 2 -name go.mod -not -path './.git/*' -not -path './examples/*' -not -path './vendor/*' | sort | while IFS= read -r gomod; do \
+			submod="$${gomod#./}"; submod="$${submod%/go.mod}"; \
+			subtag="$${submod}/$(TAG)"; \
+			git tag -a "$${subtag}" -m "Release $${subtag}"; \
+			echo "✅ Successfully created annotated submodule release tag $${subtag}."; \
+		done; \
+	fi
 	@echo "✅ Successfully created annotated release tag $(TAG)."
 
 # Clean build and test artifacts

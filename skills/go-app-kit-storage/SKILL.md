@@ -108,10 +108,7 @@ if err := storage.VerifyPresignedURL("https://files.example.com", signingSecret,
 
 ---
 
-## 4. Optional S3 / Cloudflare R2 / MinIO Submodule (`storage/s3`)
+## 4. Reusable Contract Suite (`storage/storagetest`) & Optional S3 Submodule (`storage/s3`)
 
-For production AWS S3, Cloudflare R2, or MinIO buckets without pulling `minio-go/v7` into the root module, import the nested submodule `github.com/abeta-dev/go-app-kit/storage/s3`:
-- `s3.NewClient(s3.ClientConfig{...})` / `s3.NewStore(client, bucket, s3.WithKeyPrefix("tenants/acme/"))` implements `storage.Store` and `storage.Copier` (server-side `CopyObject` + `x-amz-meta-sha256`).
-- `PresignPutWithLength` binds `Content-Type` and exact `Content-Length` in SigV4 `X-Amz-SignedHeaders`; `PresignPost` enforces `content-length-range`, exact `key`, and `Content-Type`; `PresignGetWithOptions` sets sanitized `response-content-disposition` and `response-content-type`.
-- `s3.NewScopedStore(client, s3.ScopedConfig{...})` wires dual-bucket (or shared-bucket zero-RAM `CopyObject`) `storage.ScopedStore` routing with optional `TenantPrefix`.
-- `contracttest.RunStoreSuite` verifies any `storage.Store` (and optional `storage.Copier`).
+- **Zero-Dependency Contract Suite (`github.com/abeta-dev/go-app-kit/storage/storagetest`)**: Call `storagetest.RunStoreSuite(t, newStore)` to verify `Put`/`Get`/`Head`/`Delete`, metadata defensive cloning, special-character keys, `MaxObjectBytes()` / `ErrObjectTooLarge`, presigning, and optional `storage.Copier` semantics on any custom `storage.Store` without pulling third-party SDKs.
+- **Optional S3 / Cloudflare R2 / MinIO Submodule (`github.com/abeta-dev/go-app-kit/storage/s3`)**: See [`skills/go-app-kit-storage-s3/SKILL.md`](../go-app-kit-storage-s3/SKILL.md) for the separate `minio-go/v7` module (`NewClient` with fail-closed `InsecureHTTP: false` default, `sanitizeUserMetadata` blocking `x-amz-*`/`sha256`, streaming/temp-file-spill `Put`, `PresignPutWithLength`, `PresignPost` for AWS S3/MinIO — use `PresignPutWithLength` on Cloudflare R2, and `TenantPrefix`-aware `NewScopedStore`).

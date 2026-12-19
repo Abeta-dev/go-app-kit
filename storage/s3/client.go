@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+
 package s3
 
 import (
@@ -5,32 +7,66 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 )
 
 // ClientConfig configures a minio-go/v7 client targeting AWS S3, Cloudflare R2, or MinIO.
+//
+// TLS (HTTPS) is enabled by default (fail-closed). Set InsecureHTTP to true only for
+// local development or loopback mock endpoints.
+//
+// Region should be set explicitly (for example "auto" for Cloudflare R2 or "us-east-1"
+// for AWS S3 and MinIO) to avoid hidden GetBucketLocation RPCs, which fail under
+// least-privilege IAM policies, Cloudflare R2, and offline presigning.
 type ClientConfig struct {
 	Endpoint        string
 	AccessKeyID     string
 	SecretAccessKey string
 	SessionToken    string
 	Region          string
-	UseSSL          bool
+	InsecureHTTP    bool
 	BucketLookup    minio.BucketLookupType
 	Transport       http.RoundTripper
 }
 
+func validateEndpoint(raw string) (string, error) {
+	if hasUnsafeHeaderRune(raw) {
+		return "", ErrInvalidEndpoint
+	}
+	endpoint := strings.TrimSpace(raw)
+	if endpoint == "" ||
+		strings.Contains(endpoint, "://") ||
+		strings.ContainsAny(endpoint, "/?#@\\") ||
+		strings.IndexFunc(endpoint, unicode.IsSpace) >= 0 {
+		return "", ErrInvalidEndpoint
+	}
+	u, err := url.Parse("https://" + endpoint)
+	if err != nil || u.Host != endpoint || u.Hostname() == "" || u.User != nil {
+		return "", ErrInvalidEndpoint
+	}
+	if portStr := u.Port(); portStr != "" {
+		port, convErr := strconv.Atoi(portStr)
+		if convErr != nil || port < 1 || port > 65535 {
+			return "", ErrInvalidEndpoint
+		}
+	}
+	return endpoint, nil
+}
+
 // NewClient constructs a SigV4-authenticated *minio.Client compatible with AWS S3,
-// Cloudflare R2, and MinIO. Callers using IAM roles, IRSA, or ambient credential chains
-// should build *minio.Client directly and pass it to NewStore.
+// Cloudflare R2, and MinIO. TLS is enabled by default unless InsecureHTTP is true.
+// Callers using IAM roles, IRSA, or ambient credential chains should build *minio.Client
+// directly and pass it to NewStore.
 func NewClient(cfg ClientConfig) (*minio.Client, error) {
-	endpoint := strings.TrimSpace(cfg.Endpoint)
-	if endpoint == "" {
-		return nil, ErrInvalidEndpoint
+	endpoint, err := validateEndpoint(cfg.Endpoint)
+	if err != nil {
+		return nil, err
 	}
 	accessKey := strings.TrimSpace(cfg.AccessKeyID)
 	secretKey := strings.TrimSpace(cfg.SecretAccessKey)
@@ -40,7 +76,7 @@ func NewClient(cfg ClientConfig) (*minio.Client, error) {
 
 	return minio.New(endpoint, &minio.Options{
 		Creds:        credentials.NewStaticV4(accessKey, secretKey, strings.TrimSpace(cfg.SessionToken)),
-		Secure:       cfg.UseSSL,
+		Secure:       !cfg.InsecureHTTP,
 		Region:       strings.TrimSpace(cfg.Region),
 		BucketLookup: cfg.BucketLookup,
 		Transport:    cfg.Transport,

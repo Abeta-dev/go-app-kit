@@ -1,11 +1,12 @@
-// Package s3 provides an optional S3-compatible object storage adapter submodule
-// (AWS S3, Cloudflare R2, and MinIO) built on github.com/minio/minio-go/v7.
+// SPDX-License-Identifier: MIT
+
+// Package s3 provides an S3-compatible storage.Store and storage.Copier adapter
+// built on github.com/minio/minio-go/v7 for AWS S3, Cloudflare R2, and MinIO.
 //
 // It lives in its own Go module (github.com/abeta-dev/go-app-kit/storage/s3) so
-// the root go-app-kit module remains free of object-storage SDK dependencies.
-//
-// Store implements storage.Store and storage.Copier (server-side CopyObject),
-// adds SigV4 Content-Length-bound PresignPutWithLength, policy-constrained
-// PresignPost, attachment-safe PresignGetWithOptions, and NewScopedStore for
-// dual-bucket public/private routing with optional tenant key prefixing.
+// consumers of the root go-app-kit module never pull minio-go/v7 unless they opt in.
+// In addition to storage.Store and storage.Copier (server-side CopyObject), it exposes
+// SigV4 Content-Length-bound presigned PUTs, policy-constrained presigned POSTs
+// (AWS S3 / MinIO; use PresignPutWithLength on Cloudflare R2), attachment-safe
+// presigned GETs, and dual-bucket/tenant-prefixed ScopedStore wiring.
 package s3

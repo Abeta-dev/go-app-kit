@@ -34,7 +34,7 @@ cd "${ROOT_DIR}"
 
 readonly MODULE="github.com/abeta-dev/go-app-kit"
 CORE_PACKAGES=("audit" "avscan" "consent" "dataport" "expirywatch" "export" "linkpreview" "notifications" "outbox" "pdf" "scheduler" "storage")
-ADAPTER_PACKAGES=("audit/pgstore" "outbox/pgstore")
+ADAPTER_PACKAGES=("audit/pgstore" "outbox/pgstore" "storage/storagetest")
 ALL_CHECKED_PACKAGES=("${CORE_PACKAGES[@]}" "${ADAPTER_PACKAGES[@]}")
 
 echo "========================================================"
@@ -74,7 +74,7 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 
 for pkg in "${ALL_CHECKED_PACKAGES[@]}"; do
   case "${pkg}" in
-    audit|avscan|consent|dataport|expirywatch|export|linkpreview|outbox|pdf|notifications|storage|scheduler)
+    audit|avscan|consent|dataport|expirywatch|export|linkpreview|outbox|pdf|notifications|storage|storage/storagetest|scheduler)
       FORBIDDEN_PATTERN='github\.com/jackc/pgx|github\.com/gin-gonic/gin|github\.com/abeta-dev/go-fintech-india'
       FORBIDDEN_DESC='pgx, gin, go-fintech-india'
       ;;
