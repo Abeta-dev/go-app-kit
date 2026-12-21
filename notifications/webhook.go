@@ -219,13 +219,9 @@ func (v *WebhookVerifier) Verify(timestamp, signature string, payload []byte) er
 		tolerance = DefaultWebhookTolerance
 	}
 
-	diff := time.Since(ts)
-	if diff < 0 {
-		diff = -diff
-	}
-
-	if diff > tolerance {
-		return fmt.Errorf("%w: delta %v exceeds tolerance %v", ErrTimestampExpired, diff, tolerance)
+	now := time.Now()
+	if ts.Before(now.Add(-tolerance)) || ts.After(now.Add(tolerance)) {
+		return fmt.Errorf("%w: timestamp outside tolerance %v", ErrTimestampExpired, tolerance)
 	}
 
 	expectedV1 := ComputeWebhookSignature(v.Secret, cleanTS, payload)

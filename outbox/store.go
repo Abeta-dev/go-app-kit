@@ -48,3 +48,12 @@ type Enqueuer interface {
 type Rescheduler interface {
 	Reschedule(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string, leaseToken ...uuid.UUID) error
 }
+
+// LeaseDurationProvider is an optional capability interface implemented by outbox
+// stores (such as MemoryStore, outbox/pgstore.Store, and mongo.OutboxStore) that
+// report the lease duration granted by FetchPendingBatch. When implemented, NewRelay
+// validates that the store's configured lease duration is >= 5s and strictly exceeds
+// RelayConfig.PublishTimeout.
+type LeaseDurationProvider interface {
+	LeaseDuration() time.Duration
+}

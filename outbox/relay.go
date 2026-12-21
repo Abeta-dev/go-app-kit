@@ -48,6 +48,26 @@ type Relay struct {
 	cfg RelayConfig
 }
 
+func validateLeaseDuration(cfg *RelayConfig) error {
+	if provider, ok := cfg.RelayStore.(LeaseDurationProvider); ok {
+		if storeLease := provider.LeaseDuration(); storeLease > 0 {
+			if storeLease < 5*time.Second || storeLease <= cfg.PublishTimeout {
+				return fmt.Errorf("%w: store lease_duration=%v, publish_timeout=%v", ErrInvalidLeaseDuration, storeLease, cfg.PublishTimeout)
+			}
+			if cfg.LeaseDuration <= 0 {
+				cfg.LeaseDuration = storeLease
+			}
+		}
+	}
+	if cfg.LeaseDuration <= 0 {
+		cfg.LeaseDuration = 60 * time.Second
+	}
+	if cfg.LeaseDuration < 5*time.Second || cfg.LeaseDuration <= cfg.PublishTimeout {
+		return fmt.Errorf("%w: lease_duration=%v, publish_timeout=%v", ErrInvalidLeaseDuration, cfg.LeaseDuration, cfg.PublishTimeout)
+	}
+	return nil
+}
+
 func validateConfig(cfg *RelayConfig) error {
 	if cfg.RelayStore == nil {
 		return ErrMissingStore
@@ -64,11 +84,8 @@ func validateConfig(cfg *RelayConfig) error {
 	if cfg.PublishTimeout <= 0 {
 		cfg.PublishTimeout = 5 * time.Second
 	}
-	if cfg.LeaseDuration <= 0 {
-		cfg.LeaseDuration = 60 * time.Second
-	}
-	if cfg.LeaseDuration < 5*time.Second || cfg.LeaseDuration <= cfg.PublishTimeout {
-		return fmt.Errorf("%w: lease_duration=%v, publish_timeout=%v", ErrInvalidLeaseDuration, cfg.LeaseDuration, cfg.PublishTimeout)
+	if err := validateLeaseDuration(cfg); err != nil {
+		return err
 	}
 	if cfg.BackoffBase <= 0 {
 		cfg.BackoffBase = 2 * time.Second
@@ -170,6 +187,28 @@ func (r *Relay) handlePublishFailure(ctx context.Context, event Event, pubErr er
 	return r.cfg.RelayStore.MarkFailed(ctx, event.ID, pubErr.Error(), nextRetry, finalFail)
 }
 
+func (r *Relay) markPublished(ctx context.Context, event Event) error {
+	if event.LeaseToken != nil {
+		return r.cfg.RelayStore.MarkPublished(ctx, event.ID, *event.LeaseToken)
+	}
+	return r.cfg.RelayStore.MarkPublished(ctx, event.ID)
+}
+
+func (r *Relay) handleShutdownCancel(ctx context.Context, event Event) error {
+	r.cfg.Logger.Info("outbox event publish canceled by relay shutdown; releasing lease without retry increment",
+		"id", event.ID,
+		"event_type", event.EventType,
+	)
+	if rescheduler, ok := r.cfg.RelayStore.(Rescheduler); ok {
+		now := time.Now().UTC()
+		if event.LeaseToken != nil {
+			return rescheduler.Reschedule(ctx, event.ID, now, "", *event.LeaseToken)
+		}
+		return rescheduler.Reschedule(ctx, event.ID, now, "")
+	}
+	return nil
+}
+
 // ProcessBatch retrieves and dispatches a single batch of events.
 // Returns the count of processed events in this iteration.
 func (r *Relay) ProcessBatch(ctx context.Context) (int, error) {
@@ -200,12 +239,7 @@ func (r *Relay) ProcessBatch(ctx context.Context) (int, error) {
 		pubErr := r.publishWithRecovery(ctx, event)
 		persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), defaultPersistTimeout)
 		if pubErr == nil {
-			var markErr error
-			if event.LeaseToken != nil {
-				markErr = r.cfg.RelayStore.MarkPublished(persistCtx, event.ID, *event.LeaseToken)
-			} else {
-				markErr = r.cfg.RelayStore.MarkPublished(persistCtx, event.ID)
-			}
+			markErr := r.markPublished(persistCtx, event)
 			cancelPersist()
 			if markErr != nil {
 				r.cfg.Logger.Error("failed to mark outbox event published", "id", event.ID, "error", markErr)
@@ -214,6 +248,16 @@ func (r *Relay) ProcessBatch(ctx context.Context) (int, error) {
 			}
 			processedCount++
 			continue
+		}
+
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(pubErr, ctxErr) {
+			relErr := r.handleShutdownCancel(persistCtx, event)
+			cancelPersist()
+			if relErr != nil {
+				r.cfg.Logger.Error("failed to release outbox event on shutdown", "id", event.ID, "error", relErr)
+				batchErr = errors.Join(batchErr, fmt.Errorf("failed to release outbox event %s on shutdown: %w", event.ID, relErr))
+			}
+			return processedCount, errors.Join(batchErr, ctxErr)
 		}
 
 		failErr := r.handlePublishFailure(persistCtx, event, pubErr)

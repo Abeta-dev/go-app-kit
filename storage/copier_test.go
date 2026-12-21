@@ -157,12 +157,18 @@ type nonComparableStore struct {
 
 type spyCopierStore struct {
 	Store
-	copyCalls     int
-	getCalls      int
-	copyErr       error
-	headHook      func(ctx context.Context, key string) (ObjectMeta, error)
-	deleteErr     error
-	overrideBytes int64
+	verifiedSHA256 bool
+	copyCalls      int
+	getCalls       int
+	copyErr        error
+	headHook       func(ctx context.Context, key string) (ObjectMeta, error)
+	deleteErr      error
+	deleteHook     func(ctx context.Context, key string) error
+	overrideBytes  int64
+}
+
+func (s *spyCopierStore) VerifiedSHA256() bool {
+	return s.verifiedSHA256
 }
 
 func (s *spyCopierStore) Get(ctx context.Context, key string) (io.ReadCloser, ObjectMeta, error) {
@@ -190,10 +196,39 @@ func (s *spyCopierStore) Copy(ctx context.Context, srcKey, dstKey string) error 
 }
 
 func (s *spyCopierStore) Delete(ctx context.Context, key string) error {
+	if s.deleteHook != nil {
+		return s.deleteHook(ctx, key)
+	}
 	if s.deleteErr != nil {
 		return s.deleteErr
 	}
 	return s.Store.Delete(ctx, key)
+}
+
+type unverifiedCopierStore struct {
+	*MemoryStore
+	copyCalls int
+	getCalls  int
+	headHook  func(ctx context.Context, key string) (ObjectMeta, error)
+}
+
+func (s *unverifiedCopierStore) VerifiedSHA256() bool { return false }
+
+func (s *unverifiedCopierStore) Get(ctx context.Context, key string) (io.ReadCloser, ObjectMeta, error) {
+	s.getCalls++
+	return s.MemoryStore.Get(ctx, key)
+}
+
+func (s *unverifiedCopierStore) Head(ctx context.Context, key string) (ObjectMeta, error) {
+	if s.headHook != nil {
+		return s.headHook(ctx, key)
+	}
+	return s.MemoryStore.Head(ctx, key)
+}
+
+func (s *unverifiedCopierStore) Copy(ctx context.Context, srcKey, dstKey string) error {
+	s.copyCalls++
+	return s.MemoryStore.Copy(ctx, srcKey, dstKey)
 }
 
 func TestScopedStore_Promote_CopierFastPathAndFallbacks(t *testing.T) {
@@ -211,9 +246,16 @@ func TestScopedStore_Promote_CopierFastPathAndFallbacks(t *testing.T) {
 		t.Fatalf("non-comparable Store value must safely return false")
 	}
 
-	// 1. Shared store implementing Copier uses zero-RAM Copy (Get is NEVER called!)
+	// 1. Shared store implementing Copier + VerifiedSHA256Store uses zero-RAM Copy (Get is NEVER called!)
 	baseMem, _ := NewMemoryStore()
-	spy := &spyCopierStore{Store: baseMem}
+	if !baseMem.VerifiedSHA256() {
+		t.Fatalf("MemoryStore must report VerifiedSHA256() == true")
+	}
+	localCheck, err := NewLocalStore(t.TempDir())
+	if err != nil || !localCheck.VerifiedSHA256() {
+		t.Fatalf("LocalStore must report VerifiedSHA256() == true, err=%v", err)
+	}
+	spy := &spyCopierStore{Store: baseMem, verifiedSHA256: true}
 	scoped, err := NewScopedStore(spy, spy)
 	if err != nil {
 		t.Fatalf("NewScopedStore: %v", err)
@@ -384,6 +426,75 @@ func TestScopedStore_Promote_CopierFastPathAndFallbacks(t *testing.T) {
 	crossScoped, _ := NewScopedStore(otherPub, otherPriv)
 	if _, err := crossScoped.Promote(ctx, "private/missing.pdf", "public/dst.pdf", ""); !errors.Is(err, ErrObjectNotFound) {
 		t.Fatalf("expected ErrObjectNotFound on cross-store missing src, got %v", err)
+	}
+
+	// 4. AK-01 Regression: untrusted Copier store (VerifiedSHA256() == false) with forged Head SHA256Hex
+	// MUST NOT use Copier fast path; it must fall back to streaming Get -> SHA-256 and reject malicious bytes!
+	unverifiedMem, _ := NewMemoryStore()
+	unverified := &unverifiedCopierStore{MemoryStore: unverifiedMem}
+	unverifiedScoped, err := NewScopedStore(unverified, unverified)
+	if err != nil {
+		t.Fatalf("NewScopedStore unverified: %v", err)
+	}
+	if _, err := unverifiedScoped.Put(ctx, PutInput{
+		Key:         "private/staging/evil.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader([]byte("malicious-bytes-not-matching-expected")),
+	}); err != nil {
+		t.Fatalf("Put evil.pdf: %v", err)
+	}
+	// Simulate client-forged Head SHA256Hex matching benign hexSum
+	unverified.headHook = func(ctx context.Context, key string) (ObjectMeta, error) {
+		m, err := unverifiedMem.Head(ctx, key)
+		if err == nil {
+			m.SHA256Hex = hexSum
+		}
+		return m, err
+	}
+	if _, err := unverifiedScoped.Promote(ctx, "private/staging/evil.pdf", "public/live/evil.pdf", hexSum); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch for forged Head digest on unverified Copier, got %v", err)
+	}
+	if unverified.copyCalls != 0 || unverified.getCalls != 1 {
+		t.Fatalf("expected 0 Copy and 1 streaming Get on unverified Copier, got copy=%d get=%d", unverified.copyCalls, unverified.getCalls)
+	}
+	if _, err := unverifiedMem.Head(ctx, "public/live/evil.pdf"); !errors.Is(err, ErrObjectNotFound) {
+		t.Fatalf("unverified malicious object must never be promoted to public/, head err=%v", err)
+	}
+
+	// 5. Cleanup Delete error propagation on post-Copy verification failure (both empty dst hash and mismatched dst hash)
+	cleanupBase, _ := NewMemoryStore()
+	cleanupSpy := &spyCopierStore{Store: cleanupBase, verifiedSHA256: true}
+	cleanupScoped, _ := NewScopedStore(cleanupSpy, cleanupSpy)
+	_, _ = cleanupScoped.Put(ctx, PutInput{
+		Key:         "private/staging/cleanup.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader(payload),
+	})
+	cleanupErr := errors.New("cleanup delete failed")
+	cleanupSpy.headHook = func(ctx context.Context, key string) (ObjectMeta, error) {
+		m, err := cleanupBase.Head(ctx, key)
+		if key == "public/live/cleanup-empty.pdf" && err == nil {
+			m.SHA256Hex = ""
+		}
+		return m, err
+	}
+	cleanupSpy.deleteHook = func(ctx context.Context, key string) error {
+		return cleanupErr
+	}
+	if _, err := cleanupScoped.Promote(ctx, "private/staging/cleanup.pdf", "public/live/cleanup-empty.pdf", hexSum); !errors.Is(err, cleanupErr) {
+		t.Fatalf("expected cleanupErr when Delete fails after empty dst SHA256Hex, got %v", err)
+	}
+
+	cleanupSpy.headHook = func(ctx context.Context, key string) (ObjectMeta, error) {
+		m, err := cleanupBase.Head(ctx, key)
+		if key == "public/live/cleanup-mismatch.pdf" && err == nil {
+			m.SHA256Hex = strings.Repeat("b", 64)
+		}
+		return m, err
+	}
+	_, mismatchCleanupErr := cleanupScoped.Promote(ctx, "private/staging/cleanup.pdf", "public/live/cleanup-mismatch.pdf", hexSum)
+	if !errors.Is(mismatchCleanupErr, ErrChecksumMismatch) || !errors.Is(mismatchCleanupErr, cleanupErr) {
+		t.Fatalf("expected joined ErrChecksumMismatch + cleanupErr, got %v", mismatchCleanupErr)
 	}
 	_ = time.Second
 }

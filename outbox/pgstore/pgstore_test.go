@@ -107,6 +107,18 @@ func TestNewStore_ValidationAndOptions(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.NotNil(t, s)
+	assert.Equal(t, 45*time.Second, s.LeaseDuration())
+
+	// AK-06b: NewRelay validates pgstore.Store.LeaseDuration() > PublishTimeout
+	shortPG, err := pgstore.NewStore(db, pgstore.WithLeaseDuration(5*time.Second))
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Second, shortPG.LeaseDuration())
+	_, err = outbox.NewRelay(outbox.RelayConfig{
+		RelayStore:     shortPG,
+		PublishTimeout: 5 * time.Second,
+		Publisher:      outbox.PublisherFunc(func(context.Context, outbox.Event) error { return nil }),
+	})
+	assert.ErrorIs(t, err, outbox.ErrInvalidLeaseDuration)
 }
 
 func TestStore_InsertEnqueueAndDedupe(t *testing.T) {

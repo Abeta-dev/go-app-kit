@@ -408,3 +408,130 @@ func TestRelay_RunWorker_DrainContextCancelled(t *testing.T) {
 	err = relay.Start(ctx)
 	assert.ErrorIs(t, err, context.Canceled)
 }
+
+type failingRescheduleStore struct {
+	events        []outbox.Event
+	rescheduled   []uuid.UUID
+	rescheduleErr error
+	markFailedHit bool
+}
+
+func (s *failingRescheduleStore) FetchPendingBatch(context.Context, int) ([]outbox.Event, error) {
+	return s.events, nil
+}
+func (s *failingRescheduleStore) MarkPublished(context.Context, uuid.UUID, ...uuid.UUID) error {
+	return nil
+}
+func (s *failingRescheduleStore) MarkFailed(context.Context, uuid.UUID, string, time.Time, bool, ...uuid.UUID) error {
+	s.markFailedHit = true
+	return nil
+}
+func (s *failingRescheduleStore) Reschedule(_ context.Context, id uuid.UUID, _ time.Time, _ string, _ ...uuid.UUID) error {
+	s.rescheduled = append(s.rescheduled, id)
+	return s.rescheduleErr
+}
+
+func TestRelay_AK06_GracefulShutdownDoesNotDeadLetter_AndStoreLeaseValidation(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. AK-06a: Graceful shutdown context.Canceled must reschedule without incrementing RetryCount or dead-lettering (even with MaxRetries=1!)
+	memStore := outbox.NewMemoryStore(outbox.WithMemoryLeaseDuration(30 * time.Second))
+	assert.Equal(t, 30*time.Second, memStore.LeaseDuration())
+
+	evt, err := outbox.NewEvent("Order", "ORD-SHUT-1", "OrderPaid", map[string]string{"id": "1"}, 1)
+	require.NoError(t, err)
+	require.NoError(t, memStore.Enqueue(ctx, *evt))
+
+	shutCtx, shutCancel := context.WithCancel(ctx)
+	relay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore:     memStore,
+		PublishTimeout: 5 * time.Second,
+		Publisher: outbox.PublisherFunc(func(pubCtx context.Context, e outbox.Event) error {
+			shutCancel()
+			<-pubCtx.Done()
+			return pubCtx.Err()
+		}),
+	})
+	require.NoError(t, err)
+
+	processed, err := relay.ProcessBatch(shutCtx)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 0, processed)
+
+	events := memStore.Events()
+	require.Len(t, events, 1)
+	assert.Equal(t, outbox.StatusPending, events[0].Status, "graceful shutdown must return event to PENDING, never DEAD_LETTER")
+	assert.Equal(t, 0, events[0].RetryCount, "graceful shutdown must not increment retry_count")
+	assert.Nil(t, events[0].LeaseToken, "lease must be released cleanly for immediate pickup")
+
+	// 2. Shutdown cancel when store implements Rescheduler with nil LeaseToken and Reschedule error
+	evNilTok, _ := outbox.NewEvent("Order", "ORD-SHUT-2", "OrderPaid", map[string]string{"id": "2"}, 1)
+	evNilTok.LeaseToken = nil
+	reschBoom := errors.New("reschedule db error")
+	frs := &failingRescheduleStore{events: []outbox.Event{*evNilTok}, rescheduleErr: reschBoom}
+	shutCtx2, shutCancel2 := context.WithCancel(ctx)
+	relay2, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore: frs,
+		Publisher: outbox.PublisherFunc(func(pubCtx context.Context, _ outbox.Event) error {
+			shutCancel2()
+			return pubCtx.Err()
+		}),
+	})
+	require.NoError(t, err)
+	_, err = relay2.ProcessBatch(shutCtx2)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.ErrorIs(t, err, reschBoom)
+	assert.False(t, frs.markFailedHit, "shutdown cancel must never invoke MarkFailed")
+
+	// 3. Shutdown cancel when store does NOT implement Rescheduler -> must NOT call MarkFailed (avoids dead-lettering)
+	evPlain, _ := outbox.NewEvent("Order", "ORD-SHUT-3", "OrderPaid", map[string]string{"id": "3"}, 1)
+	ns := &nilLeaseStore{events: []outbox.Event{*evPlain}}
+	shutCtx3, shutCancel3 := context.WithCancel(ctx)
+	relay3, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore: ns,
+		Publisher: outbox.PublisherFunc(func(pubCtx context.Context, _ outbox.Event) error {
+			shutCancel3()
+			return pubCtx.Err()
+		}),
+	})
+	require.NoError(t, err)
+	_, err = relay3.ProcessBatch(shutCtx3)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, ns.failedIDs, "non-Rescheduler store must not call MarkFailed on parent shutdown cancel")
+
+	// 4. Contrast: per-event PublishTimeout (parent ctx still alive) MUST call MarkFailed and increment retry_count!
+	timeoutStore := outbox.NewMemoryStore(outbox.WithMemoryLeaseDuration(30 * time.Second))
+	evTO, _ := outbox.NewEvent("Order", "ORD-TO-1", "OrderPaid", map[string]string{"id": "to"}, 3)
+	require.NoError(t, timeoutStore.Enqueue(ctx, *evTO))
+	toRelay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore:     timeoutStore,
+		PublishTimeout: 25 * time.Millisecond,
+		Publisher: outbox.PublisherFunc(func(pubCtx context.Context, _ outbox.Event) error {
+			<-pubCtx.Done()
+			return pubCtx.Err()
+		}),
+	})
+	require.NoError(t, err)
+	toProcessed, err := toRelay.ProcessBatch(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, toProcessed)
+	toEvents := timeoutStore.Events()
+	assert.Equal(t, 1, toEvents[0].RetryCount, "per-event PublishTimeout must still increment RetryCount")
+
+	// 5. AK-06b: LeaseDurationProvider validation in NewRelay rejects store.LeaseDuration() <= PublishTimeout or < 5s
+	shortLeaseStore := outbox.NewMemoryStore(outbox.WithMemoryLeaseDuration(5 * time.Second))
+	_, err = outbox.NewRelay(outbox.RelayConfig{
+		RelayStore:     shortLeaseStore,
+		PublishTimeout: 5 * time.Second,
+		Publisher:      outbox.PublisherFunc(func(context.Context, outbox.Event) error { return nil }),
+	})
+	assert.ErrorIs(t, err, outbox.ErrInvalidLeaseDuration, "store lease == publish timeout must fail closed")
+
+	subMinStore := outbox.NewMemoryStore(outbox.WithMemoryLeaseDuration(3 * time.Second))
+	_, err = outbox.NewRelay(outbox.RelayConfig{
+		RelayStore:     subMinStore,
+		PublishTimeout: 1 * time.Second,
+		Publisher:      outbox.PublisherFunc(func(context.Context, outbox.Event) error { return nil }),
+	})
+	assert.ErrorIs(t, err, outbox.ErrInvalidLeaseDuration, "store lease < 5s must fail closed")
+}

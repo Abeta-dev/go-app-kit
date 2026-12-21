@@ -19,8 +19,8 @@ func testOutbox(f *fakeColl, opts ...OutboxOption) *OutboxStore {
 
 func TestOutboxOptions(t *testing.T) {
 	s := newOutboxStore(&fakeColl{}, nil, WithOutboxClock(nil))
-	if s.lease != defaultOutboxLease {
-		t.Fatalf("default lease: %v", s.lease)
+	if s.LeaseDuration() != defaultOutboxLease {
+		t.Fatalf("default lease: %v", s.LeaseDuration())
 	}
 	if s.now != nil {
 		t.Fatal("default clock must stay nil so MongoDB server $$NOW is used")
@@ -29,16 +29,16 @@ func TestOutboxOptions(t *testing.T) {
 		t.Fatal("currentTime fallback must return live UTC time")
 	}
 	WithOutboxLeaseDuration(time.Minute)(s)
-	if s.lease != time.Minute {
-		t.Fatalf("lease: %v", s.lease)
+	if s.LeaseDuration() != time.Minute {
+		t.Fatalf("lease: %v", s.LeaseDuration())
 	}
 	WithOutboxLeaseDuration(time.Second)(s)
-	if s.lease != minOutboxLease {
-		t.Fatalf("clamped lease: %v", s.lease)
+	if s.LeaseDuration() != minOutboxLease {
+		t.Fatalf("clamped lease: %v", s.LeaseDuration())
 	}
 	WithOutboxLeaseDuration(0)(s)
-	if s.lease != minOutboxLease {
-		t.Fatalf("non-positive must be ignored: %v", s.lease)
+	if s.LeaseDuration() != minOutboxLease {
+		t.Fatalf("non-positive must be ignored: %v", s.LeaseDuration())
 	}
 }
 
@@ -446,5 +446,21 @@ func TestOutboxDedupeLivelockProtection(t *testing.T) {
 	}
 	if err := s.MarkFailed(context.Background(), id, "x", next, false); err == nil {
 		t.Fatal("persistent duplicate must surface")
+	}
+
+	// Regression: serverPipeline transitionUpdate.build must append extraUnset fields to $unset stage.
+	tu := transitionUpdate{
+		set:            bson.D{{Key: "status", Value: string(outbox.StatusPending)}},
+		unset:          []string{"locked_until", "lease_token"},
+		serverPipeline: true,
+	}
+	pipeline, ok := tu.build("dedupe_key").(bson.A)
+	if !ok || len(pipeline) != 2 {
+		t.Fatalf("expected 2-stage server pipeline, got %#v", pipeline)
+	}
+	unsetStage := pipeline[1].(bson.D)
+	unsetArr := unsetStage[0].Value.(bson.A)
+	if len(unsetArr) != 3 || unsetArr[2] != "dedupe_key" {
+		t.Fatalf("serverPipeline build dropped extraUnset fields: got %#v", unsetArr)
 	}
 }

@@ -171,3 +171,54 @@ func TestQuietHours_DisabledAndTimezoneFallback(t *testing.T) {
 	assert.True(t, literalValidDefault.IsQuiet(at1700UTC, ""))
 	assert.Equal(t, time.Date(2026, 6, 16, 2, 30, 0, 0, time.UTC), literalValidDefault.NextAllowedTime(at1700UTC, ""))
 }
+
+func TestQuietHours_AK07_DSTSpringForwardRegressions(t *testing.T) {
+	t.Parallel()
+
+	// 1. Europe/London DST spring-forward on 2026-03-29 (00:59:59 GMT -> 02:00:00 BST, skipping 01:00..01:59).
+	// Previously candidate.ZoneBounds() jumped 5,062 hours (~7 months) to October!
+	londonOvernight, err := NewQuietHours(22, 1, "Europe/London")
+	require.NoError(t, err)
+	londonBeforeJump := time.Date(2026, 3, 29, 0, 30, 0, 0, time.UTC) // 00:30 GMT
+	assert.True(t, londonOvernight.IsQuiet(londonBeforeJump, "Europe/London"))
+	londonNext := londonOvernight.NextAllowedTime(londonBeforeJump, "Europe/London")
+	assert.Equal(t, time.Date(2026, 3, 29, 1, 0, 0, 0, time.UTC), londonNext) // 02:00 BST (30m later!)
+	assert.False(t, londonOvernight.IsQuiet(londonNext, "Europe/London"))
+
+	// Europe/London when the sole allowed hour (01:00..01:59) is skipped -> next day's 01:00 BST (00:00 UTC)
+	londonSoleAllowed, err := NewQuietHours(2, 1, "Europe/London")
+	require.NoError(t, err)
+	londonNextDay := londonSoleAllowed.NextAllowedTime(londonBeforeJump, "Europe/London")
+	assert.Equal(t, time.Date(2026, 3, 30, 0, 0, 0, 0, time.UTC), londonNextDay) // 2026-03-30 01:00 BST
+	assert.False(t, londonSoleAllowed.IsQuiet(londonNextDay, "Europe/London"))
+
+	// 2. America/New_York DST spring-forward on 2026-03-08 (01:59:59 EST -> 03:00:00 EDT).
+	// Previously [0, 2) or overnight [22, 2) at 23:30 jumped 45.5 hours or months!
+	nyMorning, err := NewQuietHours(0, 2, "America/New_York")
+	require.NoError(t, err)
+	nyAt0030 := time.Date(2026, 3, 8, 5, 30, 0, 0, time.UTC) // 2026-03-08 00:30 EST
+	assert.True(t, nyMorning.IsQuiet(nyAt0030, "America/New_York"))
+	nyMorningNext := nyMorning.NextAllowedTime(nyAt0030, "America/New_York")
+	assert.Equal(t, time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC), nyMorningNext) // 03:00 EDT (1.5h later!)
+	assert.False(t, nyMorning.IsQuiet(nyMorningNext, "America/New_York"))
+
+	nyOvernight, err := NewQuietHours(22, 2, "America/New_York")
+	require.NoError(t, err)
+	nyAt2330 := time.Date(2026, 3, 8, 4, 30, 0, 0, time.UTC) // 2026-03-07 23:30 EST
+	assert.True(t, nyOvernight.IsQuiet(nyAt2330, "America/New_York"))
+	nyOvernightNext := nyOvernight.NextAllowedTime(nyAt2330, "America/New_York")
+	assert.Equal(t, time.Date(2026, 3, 8, 7, 0, 0, 0, time.UTC), nyOvernightNext) // 03:00 EDT (2.5h later!)
+	assert.False(t, nyOvernight.IsQuiet(nyOvernightNext, "America/New_York"))
+
+	// 3. Pacific/Chatham non-:00 DST spring-forward (2026-09-27 02:45 +12:45 -> 03:45 +13:45, which is 2026-09-26 14:00 UTC).
+	chathamLoc, err := time.LoadLocation("Pacific/Chatham")
+	require.NoError(t, err)
+	chathamQH, err := NewQuietHours(2, 3, "Pacific/Chatham")
+	require.NoError(t, err)
+	// 2026-09-27 02:15 +12:45 == 2026-09-26 13:30 UTC; zone transitions at +30m (14:00 UTC -> 03:45 +13:45), before +45m local hour end!
+	chathamBefore := time.Date(2026, 9, 26, 13, 30, 0, 0, time.UTC)
+	assert.True(t, chathamQH.IsQuietIn(chathamBefore, chathamLoc))
+	chathamNext := chathamQH.NextAllowedTimeIn(chathamBefore, chathamLoc)
+	assert.Equal(t, time.Date(2026, 9, 26, 14, 0, 0, 0, time.UTC), chathamNext)
+	assert.False(t, chathamQH.IsQuietIn(chathamNext, chathamLoc))
+}

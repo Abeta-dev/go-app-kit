@@ -5,6 +5,10 @@ package dataport
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -55,7 +59,12 @@ var (
 	ErrNilCommitter = errors.New("dataport: nil commit function")
 	// ErrNilRollbacker is returned when Rollback receives a nil RollbackFunc.
 	ErrNilRollbacker = errors.New("dataport: nil rollback function")
+	// ErrRecordsDigestMismatch is returned by Commit when the supplied records do not match
+	// the validated record count or SHA-256 digest recorded during DryRun.
+	ErrRecordsDigestMismatch = errors.New("dataport: commit records do not match dry-run digest")
 )
+
+const defaultPersistTimeout = 5 * time.Second
 
 // NewLifecycleMachine constructs the finite state machine governing job
 // lifecycle transitions:
@@ -98,6 +107,7 @@ type Job struct {
 	TotalRows      int            `json:"total_rows"`
 	ValidCount     int            `json:"valid_count"`
 	ErrorCount     int            `json:"error_count"`
+	RecordsDigest  string         `json:"records_digest,omitempty"`
 	Exceptions     []RowException `json:"exceptions,omitempty"`
 	CommittedIDs   []string       `json:"committed_ids,omitempty"`
 	RollbackReason string         `json:"rollback_reason,omitempty"`
@@ -150,12 +160,24 @@ type JobStore interface {
 	List(ctx context.Context, dataset string) ([]Job, error)
 }
 
-// MemoryJobStore is a concurrency-safe in-memory JobStore implementation that
-// defensively clones stored and returned Jobs to prevent caller-mutation races.
+// CompareAndSwapJobStore is an optional capability interface implemented by JobStore
+// backends (including MemoryJobStore and database-backed adapters) that support atomic
+// status-fenced compare-and-swap writes to prevent multi-replica double commits or rollbacks.
+type CompareAndSwapJobStore interface {
+	CompareAndSwap(ctx context.Context, expectedStatus Status, job Job) error
+}
+
+// MemoryJobStore is a concurrency-safe in-memory JobStore and CompareAndSwapJobStore
+// implementation that defensively clones stored and returned Jobs to prevent caller-mutation races.
 type MemoryJobStore struct {
 	mu   sync.RWMutex
 	jobs map[string]Job
 }
+
+var (
+	_ JobStore               = (*MemoryJobStore)(nil)
+	_ CompareAndSwapJobStore = (*MemoryJobStore)(nil)
+)
 
 // NewMemoryJobStore constructs an initialized, empty MemoryJobStore.
 func NewMemoryJobStore() *MemoryJobStore {
@@ -185,6 +207,39 @@ func (s *MemoryJobStore) Save(ctx context.Context, job Job) error {
 	s.mu.Lock()
 	s.jobs[id] = stored
 	s.mu.Unlock()
+	return nil
+}
+
+// CompareAndSwap atomically persists job only if the currently stored status equals expectedStatus.
+// Returns ErrJobNotFound when the job does not exist or ErrInvalidTransition when its status differs.
+func (s *MemoryJobStore) CompareAndSwap(ctx context.Context, expectedStatus Status, job Job) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	id := strings.TrimSpace(job.ID)
+	if id == "" {
+		return ErrInvalidJobID
+	}
+	dataset := strings.TrimSpace(job.Dataset)
+	if dataset == "" {
+		return ErrInvalidDataset
+	}
+
+	stored := cloneJob(job)
+	stored.ID = id
+	stored.Dataset = dataset
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cur, ok := s.jobs[id]
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrJobNotFound, id)
+	}
+	if cur.Status != expectedStatus {
+		return fmt.Errorf("%w: expected status %s, got %s", ErrInvalidTransition, expectedStatus, cur.Status)
+	}
+	s.jobs[id] = stored
 	return nil
 }
 
@@ -344,16 +399,22 @@ func (e *Engine[T]) DryRun(ctx context.Context, r io.Reader, opts DryRunOptions)
 		return nil, ErrInvalidJobID
 	}
 
+	recordsDigest, err := computeRecordsDigest(validRecords)
+	if err != nil {
+		return nil, err
+	}
+
 	job := Job{
-		ID:         jobID,
-		Dataset:    dataset,
-		Filename:   strings.TrimSpace(opts.Filename),
-		Status:     StatusDryRun,
-		TotalRows:  len(parsed.Rows),
-		ValidCount: len(validRecords),
-		ErrorCount: errorRows,
-		Exceptions: exceptions,
-		CreatedAt:  e.now().UTC(),
+		ID:            jobID,
+		Dataset:       dataset,
+		Filename:      strings.TrimSpace(opts.Filename),
+		Status:        StatusDryRun,
+		TotalRows:     len(parsed.Rows),
+		ValidCount:    len(validRecords),
+		ErrorCount:    errorRows,
+		RecordsDigest: recordsDigest,
+		Exceptions:    exceptions,
+		CreatedAt:     e.now().UTC(),
 	}
 
 	if err := e.store.Save(ctx, job); err != nil {
@@ -367,9 +428,51 @@ func (e *Engine[T]) DryRun(ctx context.Context, r io.Reader, opts DryRunOptions)
 	}, nil
 }
 
+func computeRecordsDigest[T any](records []T) (string, error) {
+	if len(records) == 0 {
+		return "", nil
+	}
+	raw, err := json.Marshal(records)
+	if err != nil {
+		return "", fmt.Errorf("dataport: marshal records digest: %w", err)
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func verifyCommitRecords[T any](job Job, records []T) error {
+	if job.ValidCount == 0 || len(records) == 0 {
+		return ErrNoValidRows
+	}
+	if len(records) != job.ValidCount {
+		return fmt.Errorf("%w: expected %d record(s), got %d", ErrRecordsDigestMismatch, job.ValidCount, len(records))
+	}
+	if job.RecordsDigest != "" {
+		actualDigest, err := computeRecordsDigest(records)
+		if err != nil {
+			return err
+		}
+		if subtle.ConstantTimeCompare([]byte(actualDigest), []byte(job.RecordsDigest)) != 1 {
+			return ErrRecordsDigestMismatch
+		}
+	}
+	return nil
+}
+
+func (e *Engine[T]) persistTransition(ctx context.Context, expectedStatus Status, job Job) error {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPersistTimeout)
+	defer cancel()
+	if cas, ok := e.store.(CompareAndSwapJobStore); ok {
+		return cas.CompareAndSwap(persistCtx, expectedStatus, job)
+	}
+	return e.store.Save(persistCtx, job)
+}
+
 // Commit validates the FSM transition dry_run -> committed, enforces row
-// exception and non-empty record guards, invokes commitFn, records the returned
-// CommittedIDs and CommittedAt timestamp, and saves the StatusCommitted job.
+// exception, non-empty record, and DryRun SHA-256 RecordsDigest guards, invokes
+// commitFn, records the returned CommittedIDs and CommittedAt timestamp, and
+// persists the StatusCommitted job using a detached context (and atomic
+// CompareAndSwap when supported by JobStore).
 // Concurrent transitions on the same jobID within the same Engine are serialized
 // with context-aware cancellation while waiting for the per-job lock.
 func (e *Engine[T]) Commit(ctx context.Context, jobID string, records []T, commitFn CommitFunc[T], opts CommitOptions) (Job, error) {
@@ -386,8 +489,8 @@ func (e *Engine[T]) Commit(ctx context.Context, jobID string, records []T, commi
 	if !opts.SkipInvalid && job.ErrorCount > 0 {
 		return Job{}, fmt.Errorf("%w: %d invalid row(s)", ErrHasRowExceptions, job.ErrorCount)
 	}
-	if job.ValidCount == 0 || len(records) == 0 {
-		return Job{}, ErrNoValidRows
+	if err := verifyCommitRecords(job, records); err != nil {
+		return Job{}, err
 	}
 
 	committedIDs, err := commitFn(ctx, cloneJob(job), records)
@@ -400,7 +503,7 @@ func (e *Engine[T]) Commit(ctx context.Context, jobID string, records []T, commi
 	job.CommittedIDs = cloneSlice(committedIDs)
 	job.CommittedAt = &committedAt
 
-	if err := e.store.Save(ctx, job); err != nil {
+	if err := e.persistTransition(ctx, StatusDryRun, job); err != nil {
 		return cloneJob(job), fmt.Errorf("dataport: save committed job: %w", err)
 	}
 	return cloneJob(job), nil
@@ -408,7 +511,8 @@ func (e *Engine[T]) Commit(ctx context.Context, jobID string, records []T, commi
 
 // Rollback validates the FSM transition committed -> rolled_back, invokes
 // rollbackFn with the job's recorded CommittedIDs and trimmed reason, records
-// RollbackReason and RolledBackAt, and saves the StatusRolledBack job.
+// RollbackReason and RolledBackAt, and persists the StatusRolledBack job using
+// a detached context (and atomic CompareAndSwap when supported by JobStore).
 // Concurrent transitions on the same jobID within the same Engine are serialized
 // with context-aware cancellation while waiting for the per-job lock.
 func (e *Engine[T]) Rollback(ctx context.Context, jobID, reason string, rollbackFn RollbackFunc) (Job, error) {
@@ -432,7 +536,7 @@ func (e *Engine[T]) Rollback(ctx context.Context, jobID, reason string, rollback
 	job.RollbackReason = trimmedReason
 	job.RolledBackAt = &rolledBackAt
 
-	if err := e.store.Save(ctx, job); err != nil {
+	if err := e.persistTransition(ctx, StatusCommitted, job); err != nil {
 		return cloneJob(job), fmt.Errorf("dataport: save rolled-back job: %w", err)
 	}
 	return cloneJob(job), nil

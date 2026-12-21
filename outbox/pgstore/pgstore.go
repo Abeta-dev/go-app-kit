@@ -91,9 +91,10 @@ type Store struct {
 }
 
 var (
-	_ outbox.RelayStore  = (*Store)(nil)
-	_ outbox.Rescheduler = (*Store)(nil)
-	_ outbox.Enqueuer    = (*Store)(nil)
+	_ outbox.RelayStore            = (*Store)(nil)
+	_ outbox.Rescheduler           = (*Store)(nil)
+	_ outbox.Enqueuer              = (*Store)(nil)
+	_ outbox.LeaseDurationProvider = (*Store)(nil)
 )
 
 // NewStore creates a validated PostgreSQL outbox Store backed by db.
@@ -120,6 +121,11 @@ func NewStore(db DBOperator, opts ...Option) (*Store, error) {
 		s.precomputeDedupeQueries()
 	}
 	return s, nil
+}
+
+// LeaseDuration returns the configured PostgreSQL worker lease duration.
+func (s *Store) LeaseDuration() time.Duration {
+	return s.leaseDuration
 }
 
 func makeFencedSQL(updateClause, idCond, fencedCond string) fencedSQL {

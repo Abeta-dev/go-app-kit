@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- storage: Added `VerifiedSHA256Store` optional capability interface (implemented on `MemoryStore.VerifiedSHA256` and `LocalStore.VerifiedSHA256`) so `ScopedStore.Promote` only uses the zero-RAM `Copier` fast path with `expectedSHA256` when the backing store guarantees store-computed digests.
+- audit: Added `TailState` and optional `TailLoader` capability interface (`MemoryStore.LastTail`) so multi-replica writers clamp skewed clocks against persisted `(CreatedAt, ID)` tail coordinates.
+- audit/pgstore: Implemented `Store.LastTail` returning `(hash, created_at, id)` for cross-replica monotonic clamping.
+- outbox: Added optional `LeaseDurationProvider` capability interface (`MemoryStore.LeaseDuration`) validated in `NewRelay` against `PublishTimeout`.
+- outbox/pgstore: Implemented `Store.LeaseDuration` for `outbox.LeaseDurationProvider` validation.
+- mongo: Implemented `OutboxStore.LeaseDuration` for `outbox.LeaseDurationProvider` validation.
+- dataport: Added `Job.RecordsDigest`, `ErrRecordsDigestMismatch`, and optional `CompareAndSwapJobStore` capability interface (`MemoryJobStore.CompareAndSwap`) closing `DryRun`-to-`Commit` payload TOCTOU tampering and multi-replica double-commit races.
+
+### Fixed
+- storage/s3: Stopped trusting mutable user metadata `x-amz-meta-sha256` in `Head`/`Get` (returning empty `SHA256Hex` unless backed by a server-verified single-part `x-amz-checksum-sha256` digest) and stopped writing untrusted `x-amz-meta-sha256` on `Put`, preventing client-forged presigned PUT checksum bypasses during `ScopedStore.Promote`.
+- storage: Gated `ScopedStore.Promote`'s zero-RAM `Copier` fast path on `VerifiedSHA256Store` whenever `expectedSHA256` is non-empty (falling back to streaming `Get` -> `sha256.Sum256` -> `Put` for unverified stores) and propagated destination cleanup `Delete` failures instead of discarding them.
+- audit: Clamped event `(CreatedAt, ID)` against persisted `TailLoader` coordinates inside `ChainLocker` transactions to eliminate multi-replica clock-skew hash-chain forks, invalidated per-tenant tail cache on `Append`/commit errors to prevent permanent tenant write lockouts on non-`ChainLocker` stores, deferred tail-state advancement until after `LockTenant` commits, and canonicalized `json.Number` values inside `ComputeHashV2` using `math/big.Rat` (with exponent DoS bounds) so PostgreSQL `JSONB` numeric round-trips (`1e-7` vs `0.0000001`, `1.0` vs `1`) verify identically.
+- audit/pgstore: Aligned `tenantTailQuery` (`WHERE COALESCE(metadata->>'tenant_id', '') = $1`) with expression index `idx_audit_tenant_chain_tail`, upgraded 32-bit `pg_advisory_xact_lock(hashtext($1))` to 64-bit table-namespaced `pg_advisory_xact_lock(hashtextextended($1, 0))`, executed error rollbacks with a bounded `context.WithoutCancel` timeout, and guarded `REVOKE ... FROM app_user` in `audit/ddl/001_audit_logs.sql` with a `pg_roles` existence check for Supabase/RDS compatibility.
+- outbox: Prevented graceful-shutdown parent `context.Canceled` from incrementing `retry_count` or dead-lettering healthy events (releasing via `Rescheduler` without retry increment when supported, or letting leases expire cleanly without calling `MarkFailed`), and validated `LeaseDurationProvider.LeaseDuration() > PublishTimeout` in `NewRelay`.
+- notifications: Extracted `defaultBroker.sendInternal` so `Broker.Close()` drains already-queued `SendAsync` messages instead of failing them with `ErrBrokerClosed`, fixed the `math.MinInt64` duration overflow bypass on far-future timestamps (e.g., year `2500`) in `WebhookVerifier.Verify`, and replaced `QuietHours.NextAllowedTimeIn`'s `candidate.ZoneBounds()` jump with monotonic hour/transition stepping to eliminate multi-month `Europe/London` and multi-day `America/New_York` DST spring-forward jumps.
+- dataport: Verified canonical SHA-256 `RecordsDigest` and `ValidCount` before invoking `CommitFunc`, persisted `StatusCommitted` and `StatusRolledBack` via bounded `context.WithoutCancel`, and used atomic `CompareAndSwapJobStore` transitions when supported.
+- avscan: Zeroed pooled `zINSTREAM` chunk buffers via `clear(*bufPtr)` before returning them to `sync.Pool` to prevent cross-request PII retention, and guarded `writeFull` against zero-progress `io.Writer` infinite loops by returning `io.ErrShortWrite`.
+- mongo: Fixed `OutboxStore` `serverPipeline` `transitionUpdate.build` dropping `extraUnset` fields from `$unset`.
+
 ## [0.18.0] - 2026-12-19
 
 ### Added

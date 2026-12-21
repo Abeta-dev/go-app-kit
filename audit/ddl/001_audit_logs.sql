@@ -42,8 +42,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_tenant_chain_tail
 
 -- Multi-replica fork protection:
 -- 1. audit/pgstore automatically serializes concurrent writers per tenant via
---    SELECT pg_advisory_xact_lock(hashtext(tenant_id)) whenever backed by a
---    TxBeginner (*pgxpool.Pool / *pgx.Conn) or WithAdvisoryLock(true).
+--    SELECT pg_advisory_xact_lock(hashtextextended('audit:<table>:' || tenant_id, 0))
+--    whenever backed by a TxBeginner (*pgxpool.Pool / *pgx.Conn) or WithAdvisoryLock(true).
 -- 2. On range-partitioned audit_logs tables, PostgreSQL requires the partition
 --    key (created_at) in any unique index; this partial unique index prevents
 --    same-timestamp forks within a partition while advisory locking serializes
@@ -74,6 +74,13 @@ CREATE TRIGGER trg_prevent_audit_log_default_modification
     EXECUTE FUNCTION prevent_audit_log_modification();
 
 -- Defense-in-depth permission revocation: ensure table is append-only for application roles (database owner/superuser can bypass)
-REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs FROM PUBLIC, app_user;
+REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user') THEN
+        EXECUTE 'REVOKE UPDATE, DELETE, TRUNCATE ON audit_logs FROM app_user';
+    END IF;
+END
+$$;
 
 

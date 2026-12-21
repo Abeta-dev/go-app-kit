@@ -201,7 +201,10 @@ func (s *ClamAVScanner) streamInstream(ctx context.Context, conn net.Conn, r io.
 	}
 
 	bufPtr := s.bufPool.Get().(*[]byte)
-	defer s.bufPool.Put(bufPtr)
+	defer func() {
+		clear(*bufPtr)
+		s.bufPool.Put(bufPtr)
+	}()
 	buf := *bufPtr
 	var total int64
 	for {
@@ -342,6 +345,9 @@ func writeFull(w io.Writer, data []byte) error {
 		n, err := w.Write(data)
 		if err != nil {
 			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
 		}
 		data = data[n:]
 	}

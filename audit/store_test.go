@@ -224,6 +224,9 @@ func TestMemoryStore_And_DriverAgnosticRecorder(t *testing.T) {
 		if err := store.Append(canceledCtx, audit.Event{}); !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled on Append, got %v", err)
 		}
+		if _, err := store.LastTail(canceledCtx, "t1"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled on LastTail, got %v", err)
+		}
 		if _, err := store.LastHash(canceledCtx, "t1"); !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled on LastHash, got %v", err)
 		}
@@ -615,6 +618,178 @@ func TestRecorder_PoCHardening_VersionOrderingTenantIsolation(t *testing.T) {
 		}
 		if unlockedStore.lockCalls != 1 {
 			t.Fatalf("expected 1 LockTenant probe, got %d", unlockedStore.lockCalls)
+		}
+	})
+}
+
+type commitFailLockerStore struct {
+	*audit.MemoryStore
+	failCommit bool
+	tailErr    error
+}
+
+func (s *commitFailLockerStore) LastTail(ctx context.Context, tenantID string) (audit.TailState, error) {
+	if s.tailErr != nil {
+		return audit.TailState{}, s.tailErr
+	}
+	return s.MemoryStore.LastTail(ctx, tenantID)
+}
+
+func (s *commitFailLockerStore) LockTenant(ctx context.Context, tenantID string, fn func(tx audit.Store) error) (bool, error) {
+	// Stage into an isolated copy when simulating commit failure/rollback
+	if s.failCommit {
+		staged := audit.NewMemoryStore()
+		for _, ev := range s.Events() {
+			_ = staged.Append(ctx, ev)
+		}
+		if err := fn(staged); err != nil {
+			return true, err
+		}
+		return true, errors.New("simulated tx commit failure")
+	}
+	return true, fn(s)
+}
+
+type uniquePrevHashStore struct {
+	inner *audit.MemoryStore
+}
+
+func (u *uniquePrevHashStore) Append(ctx context.Context, ev audit.Event) error {
+	// Simulate MongoDB/PG partial unique (tenant_id, prev_hash) index rejecting stale prev_hash.
+	for _, existing := range u.inner.EventsByTenant(ev.TenantID) {
+		prevExisting, _ := audit.ResolveEventHashes(existing)
+		prevNew, _ := audit.ResolveEventHashes(ev)
+		if prevExisting == prevNew {
+			return errors.New("duplicate (tenant_id, prev_hash) conflict")
+		}
+	}
+	return u.inner.Append(ctx, ev)
+}
+
+func (u *uniquePrevHashStore) LastHash(ctx context.Context, tenantID string) (string, error) {
+	return u.inner.LastHash(ctx, tenantID)
+}
+
+func TestRecorder_AK02_AK03_CacheInvalidationAndPreCommitSafety(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("AK-03a: non-ChainLocker store Append conflict invalidates tail cache (no permanent lockout)", func(t *testing.T) {
+		backing := audit.NewMemoryStore()
+		store := &uniquePrevHashStore{inner: backing}
+
+		rec1, err := audit.NewRecorder(store)
+		if err != nil {
+			t.Fatalf("NewRecorder 1: %v", err)
+		}
+		defer rec1.Close()
+		rec2, err := audit.NewRecorder(store)
+		if err != nil {
+			t.Fatalf("NewRecorder 2: %v", err)
+		}
+		defer rec2.Close()
+
+		// Pod 1 writes genesis event -> caches H1
+		if err := rec1.Record(ctx, audit.Event{TenantID: "t-lockout", Action: "E1"}); err != nil {
+			t.Fatalf("rec1 E1: %v", err)
+		}
+		// Pod 2 cold-loads H1 and writes E2 -> DB tail is now H2
+		if err := rec2.Record(ctx, audit.Event{TenantID: "t-lockout", Action: "E2"}); err != nil {
+			t.Fatalf("rec2 E2: %v", err)
+		}
+		// Pod 1 attempts E3 with stale cached H1 -> rejected by unique (tenant_id, prev_hash) index
+		if err := rec1.Record(ctx, audit.Event{TenantID: "t-lockout", Action: "E3_CONFLICT"}); err == nil {
+			t.Fatalf("expected unique prev_hash conflict on stale cached tail")
+		}
+		// Pod 1 MUST have invalidated st.loaded/st.lastHash so the very next write reloads H2 and succeeds!
+		if err := rec1.Record(ctx, audit.Event{TenantID: "t-lockout", Action: "E3_RETRY"}); err != nil {
+			t.Fatalf("Pod 1 permanently locked out after Append conflict: %v", err)
+		}
+
+		events := backing.EventsByTenant("t-lockout")
+		if len(events) != 3 {
+			t.Fatalf("expected 3 persisted events, got %d", len(events))
+		}
+		if res := audit.VerifyChainV2(events, ""); !res.Valid || res.Checked != 3 {
+			t.Fatalf("recovered chain invalid: %+v", res)
+		}
+	})
+
+	t.Run("AK-03b: failed LockTenant commit must not mutate recorder tail state", func(t *testing.T) {
+		store := &commitFailLockerStore{MemoryStore: audit.NewMemoryStore()}
+		rec, err := audit.NewRecorder(store)
+		if err != nil {
+			t.Fatalf("NewRecorder: %v", err)
+		}
+		defer rec.Close()
+
+		if err := rec.Record(ctx, audit.Event{TenantID: "t-commit", Action: "COMMITTED_1"}); err != nil {
+			t.Fatalf("COMMITTED_1: %v", err)
+		}
+
+		// Trigger LastTail error branch inside LockTenant
+		store.tailErr = errors.New("tail lookup timeout")
+		if err := rec.Record(ctx, audit.Event{TenantID: "t-commit", Action: "TAIL_ERR"}); err == nil {
+			t.Fatalf("expected LastTail error")
+		}
+		store.tailErr = nil
+
+		// Trigger post-Append Commit failure (transaction rolls back)
+		store.failCommit = true
+		if err := rec.Record(ctx, audit.Event{TenantID: "t-commit", Action: "ROLLED_BACK_2"}); err == nil {
+			t.Fatalf("expected commit failure")
+		}
+		store.failCommit = false
+
+		// Subsequent record must link to COMMITTED_1 cleanly
+		if err := rec.Record(ctx, audit.Event{TenantID: "t-commit", Action: "COMMITTED_3"}); err != nil {
+			t.Fatalf("COMMITTED_3: %v", err)
+		}
+
+		events := store.EventsByTenant("t-commit")
+		if len(events) != 2 {
+			t.Fatalf("expected 2 committed events, got %d", len(events))
+		}
+		if res := audit.VerifyChainV2(events, ""); !res.Valid || res.Checked != 2 {
+			t.Fatalf("chain broken after rolled-back commit: %+v", res)
+		}
+	})
+
+	t.Run("AK-02: cold-start recorder clamps skewed clock against persisted LastTail coordinates", func(t *testing.T) {
+		backing := audit.NewMemoryStore()
+		rec1, _ := audit.NewRecorder(backing)
+		defer rec1.Close()
+
+		ahead := time.Date(2026, 12, 21, 15, 0, 30, 0, time.UTC)
+		if err := rec1.Record(ctx, audit.Event{
+			ID:        uuid.MustParse("019b4100-0000-7000-8000-000000000050"),
+			TenantID:  "t-skew",
+			Action:    "AHEAD_1",
+			CreatedAt: ahead,
+		}); err != nil {
+			t.Fatalf("AHEAD_1: %v", err)
+		}
+
+		// Cold-start recorder 2 with clock 30s behind persisted tail
+		rec2, _ := audit.NewRecorder(backing)
+		defer rec2.Close()
+		if err := rec2.Record(ctx, audit.Event{
+			ID:        uuid.MustParse("019b4000-0000-7000-8000-000000000001"),
+			TenantID:  "t-skew",
+			Action:    "BEHIND_2",
+			CreatedAt: ahead.Add(-30 * time.Second),
+		}); err != nil {
+			t.Fatalf("BEHIND_2: %v", err)
+		}
+
+		events := backing.EventsByTenant("t-skew")
+		if len(events) != 2 {
+			t.Fatalf("expected 2 events, got %d", len(events))
+		}
+		if !events[1].CreatedAt.After(events[0].CreatedAt) {
+			t.Fatalf("expected skewed event CreatedAt (%v) strictly after persisted tail (%v)", events[1].CreatedAt, events[0].CreatedAt)
+		}
+		if res := audit.VerifyChainV2(events, ""); !res.Valid || res.Checked != 2 {
+			t.Fatalf("skewed chain invalid: %+v", res)
 		}
 	})
 }

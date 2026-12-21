@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -148,6 +150,64 @@ func writeFramedBytes(w io.Writer, label string, data []byte) {
 	_, _ = w.Write(newlineBytes)
 }
 
+const maxCanonicalDecimalExp = 350
+
+var bigFive = big.NewInt(5)
+
+func canonicalizeJSONNumber(n json.Number) json.Number {
+	raw := string(n)
+	if idx := strings.IndexAny(raw, "eE"); idx >= 0 {
+		exp, err := strconv.Atoi(raw[idx+1:])
+		if err != nil || exp < -maxCanonicalDecimalExp || exp > maxCanonicalDecimalExp {
+			return n
+		}
+	}
+	r, ok := new(big.Rat).SetString(raw)
+	if !ok {
+		return n
+	}
+	if r.Sign() == 0 {
+		return json.Number("0")
+	}
+
+	den := new(big.Int).Set(r.Denom())
+	twos := 0
+	for den.Bit(0) == 0 {
+		den.Rsh(den, 1)
+		twos++
+	}
+	fives := 0
+	var q, rem big.Int
+	for {
+		q.QuoRem(den, bigFive, &rem)
+		if rem.Sign() != 0 {
+			break
+		}
+		den.Set(&q)
+		fives++
+	}
+	return json.Number(r.FloatString(max(twos, fives)))
+}
+
+func canonicalizeDecodedValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		for k, elem := range val {
+			val[k] = canonicalizeDecodedValue(elem)
+		}
+		return val
+	case []any:
+		for i, elem := range val {
+			val[i] = canonicalizeDecodedValue(elem)
+		}
+		return val
+	case json.Number:
+		return canonicalizeJSONNumber(val)
+	default:
+		return val
+	}
+}
+
 func canonicalizeJSONValue(raw []byte) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -155,7 +215,7 @@ func canonicalizeJSONValue(raw []byte) ([]byte, error) {
 	if err := dec.Decode(&normalized); err != nil {
 		return nil, err
 	}
-	return json.Marshal(normalized)
+	return json.Marshal(canonicalizeDecodedValue(normalized))
 }
 
 func canonicalJSONMap[V any](m map[string]V, field string) ([]byte, error) {

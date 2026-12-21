@@ -1,11 +1,16 @@
 package pgstore_test
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,8 +24,10 @@ import (
 )
 
 type stubRow struct {
-	val string
-	err error
+	val       string
+	createdAt time.Time
+	id        uuid.UUID
+	err       error
 }
 
 func (r stubRow) Scan(dest ...any) error {
@@ -30,6 +37,16 @@ func (r stubRow) Scan(dest ...any) error {
 	if len(dest) > 0 {
 		if ptr, ok := dest[0].(*string); ok {
 			*ptr = r.val
+		}
+	}
+	if len(dest) > 1 {
+		if ptr, ok := dest[1].(*time.Time); ok {
+			*ptr = r.createdAt
+		}
+	}
+	if len(dest) > 2 {
+		if ptr, ok := dest[2].(*uuid.UUID); ok {
+			*ptr = r.id
 		}
 	}
 	return nil
@@ -43,6 +60,8 @@ type mockDB struct {
 	queriedArgs  [][]any
 	execErr      error
 	tailVal      string
+	tailTime     time.Time
+	tailID       uuid.UUID
 	tailErr      error
 }
 
@@ -62,7 +81,7 @@ func (m *mockDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row 
 	defer m.mu.Unlock()
 	m.queriedSQL = append(m.queriedSQL, sql)
 	m.queriedArgs = append(m.queriedArgs, args)
-	return stubRow{val: m.tailVal, err: m.tailErr}
+	return stubRow{val: m.tailVal, createdAt: m.tailTime, id: m.tailID, err: m.tailErr}
 }
 
 func TestNewStore_ValidationAndOptions(t *testing.T) {
@@ -167,12 +186,18 @@ func TestStore_AppendAndLastHash(t *testing.T) {
 	}
 
 	db.tailVal = "tail-tenant-1"
+	db.tailTime = time.Date(2026, 12, 20, 9, 0, 0, 123456789, time.UTC)
+	db.tailID = uuid.Must(uuid.NewV7())
 	got, err = store.LastHash(ctx, "tenant-1")
 	if err != nil || got != "tail-tenant-1" {
 		t.Fatalf("LastHash tenant = (%q, %v), want (tail-tenant-1, nil)", got, err)
 	}
-	if !strings.Contains(db.queriedSQL[1], "metadata->>'tenant_id' = $1") || len(db.queriedArgs[1]) != 1 || db.queriedArgs[1][0] != "tenant-1" {
-		t.Fatalf("unexpected tenant tail query: sql=%s args=%v", db.queriedSQL[1], db.queriedArgs[1])
+	if !strings.Contains(db.queriedSQL[1], "COALESCE(metadata->>'tenant_id', '') = $1") || len(db.queriedArgs[1]) != 1 || db.queriedArgs[1][0] != "tenant-1" {
+		t.Fatalf("tenant tail query must match idx_audit_tenant_chain_tail expression index: sql=%s args=%v", db.queriedSQL[1], db.queriedArgs[1])
+	}
+	tail, err := store.LastTail(ctx, "tenant-1")
+	if err != nil || tail.Hash != "tail-tenant-1" || !tail.CreatedAt.Equal(db.tailTime.Truncate(time.Microsecond)) || tail.ID != db.tailID {
+		t.Fatalf("LastTail mismatch: got=%+v err=%v", tail, err)
 	}
 
 	db.tailErr = pgx.ErrNoRows
@@ -318,14 +343,19 @@ func TestDecodeJSONMapAndDiff_Int64PrecisionAndErrors(t *testing.T) {
 }
 
 type mockPoolDB struct {
-	mu           sync.Mutex
-	tenantMu     map[string]*sync.Mutex
-	rows         []audit.Event
-	beginErr     error
-	lockErr      error
-	commitErr    error
-	lockAcquired int
-	rollbacks    int
+	mu              sync.Mutex
+	tenantMu        map[string]*sync.Mutex
+	rows            []audit.Event
+	beginErr        error
+	lockErr         error
+	commitErr       error
+	lockAcquired    int
+	lockKeys        []string
+	lockSQLs        []string
+	rollbacks       int
+	rollbackCtxErrs []error
+	rollbackHasDL   []bool
+	onInsertHook    func()
 }
 
 func newMockPoolDB() *mockPoolDB {
@@ -359,18 +389,23 @@ func (t *mockPgxTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.C
 		if t.pool.lockErr != nil {
 			return pgconn.CommandTag{}, t.pool.lockErr
 		}
-		tenant := args[0].(string)
+		lockKey := args[0].(string)
 		t.pool.mu.Lock()
-		tm := t.pool.tenantMu[tenant]
+		tm := t.pool.tenantMu[lockKey]
 		if tm == nil {
 			tm = &sync.Mutex{}
-			t.pool.tenantMu[tenant] = tm
+			t.pool.tenantMu[lockKey] = tm
 		}
 		t.pool.lockAcquired++
+		t.pool.lockSQLs = append(t.pool.lockSQLs, sql)
+		t.pool.lockKeys = append(t.pool.lockKeys, lockKey)
 		t.pool.mu.Unlock()
 		tm.Lock()
 		t.lockedKey = tm
 		return pgconn.NewCommandTag("SELECT 1"), nil
+	}
+	if t.pool.onInsertHook != nil {
+		t.pool.onInsertHook()
 	}
 	var meta map[string]string
 	_ = json.Unmarshal(args[13].([]byte), &meta)
@@ -401,10 +436,21 @@ func (t *mockPgxTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 	}
 	t.pool.mu.Lock()
 	defer t.pool.mu.Unlock()
-	for i := len(t.pool.rows) - 1; i >= 0; i-- {
-		if t.pool.rows[i].TenantID == tenant && t.pool.rows[i].Metadata["hash"] != "" {
-			return stubRow{val: t.pool.rows[i].Metadata["hash"]}
+	// Mirror PostgreSQL ORDER BY created_at DESC, id DESC LIMIT 1 faithfully.
+	var best *audit.Event
+	for i := range t.pool.rows {
+		row := &t.pool.rows[i]
+		if row.TenantID != tenant || row.Metadata["hash"] == "" {
+			continue
 		}
+		if best == nil ||
+			row.CreatedAt.After(best.CreatedAt) ||
+			(row.CreatedAt.Equal(best.CreatedAt) && bytes.Compare(row.ID[:], best.ID[:]) > 0) {
+			best = row
+		}
+	}
+	if best != nil {
+		return stubRow{val: best.Metadata["hash"], createdAt: best.CreatedAt, id: best.ID}
 	}
 	return stubRow{err: pgx.ErrNoRows}
 }
@@ -424,8 +470,11 @@ func (t *mockPgxTx) Commit(ctx context.Context) error {
 }
 
 func (t *mockPgxTx) Rollback(ctx context.Context) error {
+	_, hasDL := ctx.Deadline()
 	t.pool.mu.Lock()
 	t.pool.rollbacks++
+	t.pool.rollbackCtxErrs = append(t.pool.rollbackCtxErrs, ctx.Err())
+	t.pool.rollbackHasDL = append(t.pool.rollbackHasDL, hasDL)
 	t.pool.mu.Unlock()
 	if t.lockedKey != nil {
 		t.lockedKey.Unlock()
@@ -518,8 +567,11 @@ func TestMultiReplicaAdvisoryLock_NoChainForkPoC(t *testing.T) {
 	if err := txRec.Record(ctx, audit.Event{TenantID: "tx-t", Action: "IN_TX"}); err != nil {
 		t.Fatalf("Record in-tx advisory lock: %v", err)
 	}
-	if !strings.Contains(plainDB.executedSQL[0], "pg_advisory_xact_lock") {
-		t.Fatalf("expected pg_advisory_xact_lock on plain DBOperator with WithAdvisoryLock(true), got %v", plainDB.executedSQL)
+	if !strings.Contains(plainDB.executedSQL[0], "pg_advisory_xact_lock(hashtextextended($1, 0))") {
+		t.Fatalf("expected 64-bit hashtextextended advisory lock on plain DBOperator with WithAdvisoryLock(true), got %v", plainDB.executedSQL)
+	}
+	if len(plainDB.executedArgs[0]) != 1 || plainDB.executedArgs[0][0] != "audit:audit_logs:tx-t" {
+		t.Fatalf("expected namespaced advisory lock key 'audit:audit_logs:tx-t', got %v", plainDB.executedArgs[0])
 	}
 	plainDB.execErr = errors.New("lock failed on tx")
 	if err := txRec.Record(ctx, audit.Event{TenantID: "tx-t", Action: "IN_TX_FAIL"}); err == nil || !strings.Contains(err.Error(), "advisory lock") {
@@ -533,5 +585,123 @@ func TestMultiReplicaAdvisoryLock_NoChainForkPoC(t *testing.T) {
 	}
 	if locked, err := noLockStore.LockTenant(ctx, "t", func(audit.Store) error { return nil }); locked || err != nil {
 		t.Fatalf("expected locked=false when WithAdvisoryLock(false), got locked=%v err=%v", locked, err)
+	}
+}
+
+func TestPGStore_ClockSkewMultiReplica_And_CancelledRollback_And_DDL(t *testing.T) {
+	ctx := context.Background()
+	pool := newMockPoolDB()
+
+	recPodA, err := pgstore.NewRecorder(pgstore.Config{DB: pool, TableName: "compliance.audit_logs"})
+	if err != nil {
+		t.Fatalf("NewRecorder pod A: %v", err)
+	}
+	defer recPodA.Close()
+	recPodB, err := pgstore.NewRecorder(pgstore.Config{DB: pool, TableName: "compliance.audit_logs"})
+	if err != nil {
+		t.Fatalf("NewRecorder pod B: %v", err)
+	}
+	defer recPodB.Close()
+
+	// AK-02 Regression: Pod A clock is 30 seconds AHEAD of Pod B.
+	// Without DB-tail clamping via LastTail, Pod B's event would land BEFORE Pod A's timestamp,
+	// causing the next ORDER BY created_at DESC, id DESC tail query to fork the hash chain!
+	aheadTime := time.Date(2026, 12, 21, 12, 0, 30, 0, time.UTC)
+	behindTime := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+
+	evA1 := audit.Event{
+		ID:        uuid.MustParse("019b4100-0000-7000-8000-000000000010"),
+		TenantID:  "skew-tenant",
+		Action:    "POD_A_1",
+		CreatedAt: aheadTime,
+	}
+	if err := recPodA.Record(ctx, evA1); err != nil {
+		t.Fatalf("Pod A record 1: %v", err)
+	}
+
+	evB2 := audit.Event{
+		ID:        uuid.MustParse("019b4000-0000-7000-8000-000000000001"), // earlier UUIDv7 AND earlier clock
+		TenantID:  "skew-tenant",
+		Action:    "POD_B_2",
+		CreatedAt: behindTime,
+	}
+	if err := recPodB.Record(ctx, evB2); err != nil {
+		t.Fatalf("Pod B record 2: %v", err)
+	}
+
+	evA3 := audit.Event{
+		ID:        uuid.MustParse("019b4100-0000-7000-8000-000000000011"),
+		TenantID:  "skew-tenant",
+		Action:    "POD_A_3",
+		CreatedAt: aheadTime,
+	}
+	if err := recPodA.Record(ctx, evA3); err != nil {
+		t.Fatalf("Pod A record 3: %v", err)
+	}
+
+	// Verify 64-bit hashtextextended lock key includes custom table namespace.
+	for _, lockSQL := range pool.lockSQLs {
+		if !strings.Contains(lockSQL, "hashtextextended($1, 0)") {
+			t.Fatalf("expected hashtextextended($1, 0), got %q", lockSQL)
+		}
+	}
+	for _, lockKey := range pool.lockKeys {
+		if lockKey != "audit:compliance.audit_logs:skew-tenant" {
+			t.Fatalf("unexpected namespaced lock key %q", lockKey)
+		}
+	}
+
+	// Sort rows exactly like SQL ORDER BY created_at ASC, id ASC and verify chain continuity!
+	sorted := append([]audit.Event(nil), pool.rows...)
+	slices.SortFunc(sorted, func(a, b audit.Event) int {
+		if c := cmp.Compare(a.CreatedAt.UnixNano(), b.CreatedAt.UnixNano()); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.ID[:], b.ID[:])
+	})
+	if res := audit.VerifyChainV2(sorted, ""); !res.Valid || res.Checked != 3 {
+		t.Fatalf("multi-replica clock-skew chain forked: %+v", res)
+	}
+
+	// AK-04 Regression: cancelled ctx during Commit must still roll back using non-cancelled bounded context!
+	cancelCtx, cancel := context.WithCancel(ctx)
+	pool.onInsertHook = func() { cancel() }
+	pool.commitErr = context.Canceled
+	if err := recPodA.Record(cancelCtx, audit.Event{TenantID: "skew-tenant", Action: "CANCEL_COMMIT"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled commit failure, got %v", err)
+	}
+	pool.onInsertHook = nil
+	pool.commitErr = nil
+
+	if len(pool.rollbackCtxErrs) == 0 || pool.rollbackCtxErrs[len(pool.rollbackCtxErrs)-1] != nil || !pool.rollbackHasDL[len(pool.rollbackHasDL)-1] {
+		t.Fatalf("Rollback must receive a non-canceled context with bounded timeout: errs=%v hasDL=%v", pool.rollbackCtxErrs, pool.rollbackHasDL)
+	}
+
+	// AK-03 Regression: after commit failure, next write must link to evA3 (NOT the rolled-back CANCEL_COMMIT hash!).
+	if err := recPodA.Record(ctx, audit.Event{TenantID: "skew-tenant", Action: "POD_A_4_AFTER_ROLLBACK"}); err != nil {
+		t.Fatalf("Record after rollback: %v", err)
+	}
+	sorted2 := append([]audit.Event(nil), pool.rows...)
+	slices.SortFunc(sorted2, func(a, b audit.Event) int {
+		if c := cmp.Compare(a.CreatedAt.UnixNano(), b.CreatedAt.UnixNano()); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.ID[:], b.ID[:])
+	})
+	if res := audit.VerifyChainV2(sorted2, ""); !res.Valid || res.Checked != 4 {
+		t.Fatalf("chain corrupted after rolled-back commit: %+v", res)
+	}
+
+	// AK-04 Regression: DDL guards REVOKE ... FROM app_user inside pg_roles existence check for Supabase/RDS.
+	ddlBytes, err := os.ReadFile(filepath.Join("..", "ddl", "001_audit_logs.sql"))
+	if err != nil {
+		t.Fatalf("read audit DDL: %v", err)
+	}
+	ddl := string(ddlBytes)
+	if !strings.Contains(ddl, "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user')") {
+		t.Fatalf("DDL must guard app_user REVOKE with pg_roles check for Supabase/RDS compatibility")
+	}
+	if strings.Contains(ddl, "FROM PUBLIC, app_user;") {
+		t.Fatalf("DDL must not unconditionally REVOKE from app_user")
 	}
 }

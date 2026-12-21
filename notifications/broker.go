@@ -94,6 +94,10 @@ func (b *defaultBroker) Send(ctx context.Context, msg Message) error {
 	}
 	b.mu.RUnlock()
 
+	return b.sendInternal(ctx, msg)
+}
+
+func (b *defaultBroker) sendInternal(ctx context.Context, msg Message) error {
 	if len(msg.Recipients) == 0 {
 		return ErrEmptyRecipients
 	}
@@ -223,7 +227,7 @@ func (b *defaultBroker) SendAsync(ctx context.Context, msg Message) error {
 		dispatchCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
-		if err := b.Send(dispatchCtx, msgCopy); err != nil {
+		if err := b.sendInternal(dispatchCtx, msgCopy); err != nil {
 			b.logger.Error("failed to dispatch async notification",
 				"id", msgCopy.ID,
 				"title", msgCopy.Title,

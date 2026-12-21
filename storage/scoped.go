@@ -296,7 +296,31 @@ func sameStore(a, b Store) bool {
 	return a == b
 }
 
+func supportsVerifiedSHA256(store Store) bool {
+	v, ok := store.(VerifiedSHA256Store)
+	return ok && v.VerifiedSHA256()
+}
+
+func verifyCopiedDestination(ctx context.Context, store Store, dstKey, dstSHA256Hex, expected string) (handled bool, err error) {
+	if dstSHA256Hex == "" {
+		if delErr := store.Delete(ctx, dstKey); delErr != nil {
+			return true, fmt.Errorf("storage: cleanup unverified destination after copy: %w", delErr)
+		}
+		return false, nil
+	}
+	if !hmac.Equal([]byte(strings.ToLower(dstSHA256Hex)), []byte(expected)) {
+		if delErr := store.Delete(ctx, dstKey); delErr != nil {
+			return true, errors.Join(ErrChecksumMismatch, fmt.Errorf("storage: cleanup mismatched destination after copy: %w", delErr))
+		}
+		return true, ErrChecksumMismatch
+	}
+	return true, nil
+}
+
 func (s *ScopedStore) tryPromoteViaCopier(ctx context.Context, store Store, copier Copier, srcKey, dstKey, expectedSHA256 string) (info ObjectInfo, handled bool, err error) {
+	if expectedSHA256 != "" && !supportsVerifiedSHA256(store) {
+		return ObjectInfo{}, false, nil
+	}
 	srcMeta, err := store.Head(ctx, srcKey)
 	if err != nil {
 		return ObjectInfo{}, true, err
@@ -328,13 +352,8 @@ func (s *ScopedStore) tryPromoteViaCopier(ctx context.Context, store Store, copi
 		return ObjectInfo{}, true, err
 	}
 	if expectedSHA256 != "" {
-		if dstMeta.SHA256Hex == "" {
-			_ = store.Delete(ctx, dstKey)
-			return ObjectInfo{}, false, nil
-		}
-		if !hmac.Equal([]byte(strings.ToLower(dstMeta.SHA256Hex)), []byte(expected)) {
-			_ = store.Delete(ctx, dstKey)
-			return ObjectInfo{}, true, ErrChecksumMismatch
+		if okHandled, verifyErr := verifyCopiedDestination(ctx, store, dstKey, dstMeta.SHA256Hex, expected); !okHandled || verifyErr != nil {
+			return ObjectInfo{}, okHandled, verifyErr
 		}
 	}
 	if err := store.Delete(ctx, srcKey); err != nil {
