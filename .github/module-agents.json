@@ -234,6 +234,25 @@
       ]
     },
     {
+      "id": "go-app-kit-mongo-agent",
+      "name": "MongoDB Adapter Submodule Agent",
+      "handle": "@go-app-kit-mongo-agent",
+      "skill": "skills/go-app-kit-mongo/SKILL.md",
+      "owner": "@umesh0492",
+      "paths": [
+        "mongo/"
+      ],
+      "packages": [],
+      "modules": [
+        "mongo"
+      ],
+      "rules": [
+        "Separate Go module (mongo/go.mod, mongo-driver/v2): the root module must never require the MongoDB driver (scripts/check_submodules.sh)",
+        "100.0% statement coverage of the mongo module measured with -tags=integration against a live MongoDB (MONGO_TEST_URL); unit tests use the collection seam fakes",
+        "Atomic multi-replica semantics: scheduler lease upsert/renew/release, outbox findOneAndUpdate leasing with UUID fencing + PENDING dedupe coalescing, append-only audit chain tail, idempotency two-phase locks, feature-flag stores"
+      ]
+    },
+    {
       "id": "go-app-kit-platform-governance-agent",
       "name": "Platform Architecture, Truth Gates & Governance Module Agent",
       "handle": "@go-app-kit-platform-governance-agent",

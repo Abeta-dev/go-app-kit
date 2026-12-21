@@ -1,6 +1,6 @@
 # `go-app-kit` — Agent Instructions (`AGENTS.md`)
 
-`github.com/abeta-dev/go-app-kit` (`v0.15.1`, `Go 1.26.0`, **100.0% statement coverage**) is the production enterprise application and domain accelerator kit for Go (`1.26.0`+). It provides 12 core enterprise application infrastructure packages (plus `audit/pgstore` and `outbox/pgstore` PostgreSQL driver adapters) built atop `github.com/abeta-dev/go-libs` (`v0.15.0`, 64 packages) and paired with statutory companion `github.com/abeta-dev/go-fintech-india` (`v0.11.0`, 26 domain files).
+`github.com/abeta-dev/go-app-kit` (`v0.16.0`, `Go 1.26.0`, **100.0% statement coverage**) is the production enterprise application and domain accelerator kit for Go (`1.26.0`+). It provides 12 core enterprise application infrastructure packages (plus `audit/pgstore` and `outbox/pgstore` PostgreSQL driver adapters) built atop `github.com/abeta-dev/go-libs` (`v0.15.0`, 64 packages) and paired with statutory companion `github.com/abeta-dev/go-fintech-india` (`v0.11.0`, 26 domain files).
 
 ---
 
@@ -23,7 +23,7 @@ When working inside or consuming `go-app-kit`, load the subskill matching the ta
 
 | Package | Import Path | Subskill Path | Core Capability |
 | :--- | :--- | :--- | :--- |
-| **Umbrella** | `github.com/abeta-dev/go-app-kit` | `skills/go-app-kit/SKILL.md` | Cross-package composition, `go.work` setup, truth gates (`check_version.sh`, `check_coverage.sh`, `check_secrets.sh`, `check_leaf_imports.sh`, `check_deprecation.sh`, `check_tag_readiness.sh`). |
+| **Umbrella** | `github.com/abeta-dev/go-app-kit` | `skills/go-app-kit/SKILL.md` | Cross-package composition, `go.work` setup, truth gates (`check_version.sh`, `check_coverage.sh`, `check_secrets.sh`, `check_leaf_imports.sh`, `check_deprecation.sh`, `check_tag_readiness.sh`, `check_submodules.sh`). |
 | **`outbox`** | `github.com/abeta-dev/go-app-kit/outbox` (+ `outbox/pgstore`) | `skills/go-app-kit-outbox/SKILL.md` | Driver-agnostic transactional outbox (`RelayStore`, `Enqueuer`, `Rescheduler`, `NewMemoryStore`, `DeferUntil`/`AsDeferUntil`, `DedupeKey`, `Relay`) and PostgreSQL adapter `outbox/pgstore` (`SELECT FOR UPDATE SKIP LOCKED`, `lease_token` fencing, DDL `001`–`003`; legacy `NewPGStore` deprecated since `v0.14.0`, remove in `>= v0.16.0`). |
 | **`pdf`** | `github.com/abeta-dev/go-app-kit/pdf` | `skills/go-app-kit-pdf/SKILL.md` | HTML-to-PDF & plain-text compilation (`Renderer`, `NewChromiumRenderer`, `NewPureGoRenderer`, `WithPureGoPageNumbers`, `RenderLines`, legacy `NewWkhtmlRenderer`, `GenerateFromTemplate`, `GSTInvoiceTemplate`, `ReceiptTemplate`). |
 | **`notifications`** | `github.com/abeta-dev/go-app-kit/notifications` | `skills/go-app-kit-notifications/SKILL.md` | Multi-channel notification broker (`Broker`, `SendWithFallback`, `SendAsync`, 24h cascade router `EvaluateCascade` / `EvaluateCascadeWithPush`, recipient-timezone `QuietHours` + `IsQuietIn`/`NextAllowedTimeIn`, pure-stdlib Web Push RFC 8291/8292 `NewWebPushSender`, FCM HTTP v1 `NewFCMSender`, direct APNs HTTP/2 `.p8` `NewAPNSSender`, `PushDispatcher` + `WithPushAPNS` + `PushDeviceStore`, SMTP Email, Brevo Email `NewBrevoSender`, Resend HTTP Email `NewResendSender` + `ResendTag`/`SendWithResult`/`*ProviderError`, WhatsApp Cloud API text & templates, Indian DLT SMS, Slack, HMAC-SHA256 Webhooks & Standard Webhooks/Svix `NewStandardWebhookVerifier`). |
@@ -36,12 +36,13 @@ When working inside or consuming `go-app-kit`, load the subskill matching the ta
 | **`dataport`** | `github.com/abeta-dev/go-app-kit/dataport` | `skills/go-app-kit-dataport/SKILL.md` | Staged CSV data-migration and ingestion engine atop `go-libs/csvimport` and `go-libs/fsm` (`Engine[T]`, `NewEngine`, `DryRun`, `Commit`, `Rollback`, `NewLifecycleMachine`, `JobStore`, `NewMemoryJobStore`, `RowException`, `Job`, `Status`). |
 | **`avscan`** | `github.com/abeta-dev/go-app-kit/avscan` | `skills/go-app-kit-avscan/SKILL.md` | Zero-dependency pluggable malware/antivirus scanner (`Scanner`, `Result`, `ClamAVScanner`, `NewClamAVScanner` over TCP & Unix sockets `zPING`/`zINSTREAM`, `sync.Pool` frame buffers, early-verdict fail-closed enforcement, bounded `NoopScanner`, `FuncScanner`, `WithMaxBytes`, `WithFailOpen`, `context.AfterFunc` immediate cancellation). |
 | **`linkpreview`** | `github.com/abeta-dev/go-app-kit/linkpreview` | `skills/go-app-kit-linkpreview/SKILL.md` | SSRF-hardened OpenGraph, Twitter Card, and HTML link metadata fetcher atop `go-libs/urlguard` (`Fetcher`, `HTTPFetcher`, `NewFetcher`, `Preview`, DNS-rebinding-resistant dialer including hardened `WithHTTPClient`, redirect credential stripping, state-aware bounded `</head>` scanning, BiDi/control-char text sanitization, and extracted URL re-validation). |
+| **`mongo`** *(optional submodule)* | `github.com/abeta-dev/go-app-kit/mongo` | `skills/go-app-kit-mongo/SKILL.md` | Separate Go module (`mongo-driver/v2`, root stays driver-free): MongoDB `LeaseStore` (`scheduler.LeaseStore` + `LeaseRenewer`), `OutboxStore` (`outbox.RelayStore`/`Enqueuer`/`Rescheduler`, lease fencing, `DedupeKey` coalescing), append-only `AuditStore`, `FeatureFlagStore`, `IdempotencyStore`, `Ensure*Indexes`. Gate: `scripts/check_submodules.sh`. |
 
 ---
 
 ## 2. Module Code-Owner Agents & Automated PR Review
 
-Every file and package in `go-app-kit` is governed by one of **13 Module Code-Owner Agents** defined in [`.github/CODEOWNERS`](.github/CODEOWNERS) and [`.github/module-agents.json`](.github/module-agents.json), paired with its companion skill in `skills/*/SKILL.md` and enforced automatically on every PR via [`.github/workflows/module-agent-review.yml`](.github/workflows/module-agent-review.yml) and [`./scripts/module_agent_review.sh`](scripts/module_agent_review.sh):
+Every file and package in `go-app-kit` is governed by one of **14 Module Code-Owner Agents** defined in [`.github/CODEOWNERS`](.github/CODEOWNERS) and [`.github/module-agents.json`](.github/module-agents.json), paired with its companion skill in `skills/*/SKILL.md` and enforced automatically on every PR via [`.github/workflows/module-agent-review.yml`](.github/workflows/module-agent-review.yml) and [`./scripts/module_agent_review.sh`](scripts/module_agent_review.sh):
 
 | Module Code-Owner Agent | Companion Skill | Owned Modules / Scope |
 | :--- | :--- | :--- |
@@ -57,6 +58,7 @@ Every file and package in `go-app-kit` is governed by one of **13 Module Code-Ow
 | **`@go-app-kit-dataport-agent`** | [`skills/go-app-kit-dataport/SKILL.md`](skills/go-app-kit-dataport/SKILL.md) | `/dataport/` |
 | **`@go-app-kit-avscan-agent`** | [`skills/go-app-kit-avscan/SKILL.md`](skills/go-app-kit-avscan/SKILL.md) | `/avscan/` |
 | **`@go-app-kit-linkpreview-agent`** | [`skills/go-app-kit-linkpreview/SKILL.md`](skills/go-app-kit-linkpreview/SKILL.md) | `/linkpreview/` |
+| **`@go-app-kit-mongo-agent`** | [`skills/go-app-kit-mongo/SKILL.md`](skills/go-app-kit-mongo/SKILL.md) | `/mongo/` |
 | **`@go-app-kit-platform-governance-agent`** | [`skills/go-app-kit/SKILL.md`](skills/go-app-kit/SKILL.md) | `/examples/`, `/.github/`, `/scripts/`, `/docs/`, `/skills/`, `/AGENTS.md`, `/README.md`, `/CHANGELOG.md`, `/llms.txt`, `/go.mod`, `/go.sum` |
 
 Run the Module Code-Owner Agent review locally against any branch or PR diff:
