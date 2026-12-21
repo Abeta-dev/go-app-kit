@@ -4,8 +4,8 @@ go 1.26.0
 
 require (
 	github.com/SebastiaanKlippert/go-wkhtmltopdf v1.9.4
-	github.com/abeta-dev/go-fintech-india v0.11.0
-	github.com/abeta-dev/go-libs v0.15.0
+	github.com/abeta-dev/go-fintech-india v0.12.0
+	github.com/abeta-dev/go-libs v0.17.0
 	github.com/andybalholm/brotli v1.3.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0

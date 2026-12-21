@@ -3,6 +3,7 @@ package mongo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -16,6 +17,7 @@ type fakeColl struct {
 	onFindOne func(filter any, sort bson.D, out any) (bool, error)
 	fau       func(filter, update any, sort bson.D, out any) (bool, error)
 	del       func(filter any) (int64, error)
+	delMany   func(filter any) (int64, error)
 	onFind    func(filter any, sort bson.D, limit int64, out any) error
 }
 
@@ -52,6 +54,13 @@ func (f *fakeColl) deleteOne(_ context.Context, filter any) (int64, error) {
 		return 1, nil
 	}
 	return f.del(filter)
+}
+
+func (f *fakeColl) deleteMany(_ context.Context, filter any) (int64, error) {
+	if f.delMany == nil {
+		return 1, nil
+	}
+	return f.delMany(filter)
 }
 
 func (f *fakeColl) find(_ context.Context, filter any, sort bson.D, limit int64, out any) error {
@@ -110,9 +119,27 @@ func TestNilCollectionRejected(t *testing.T) {
 	}
 }
 
-func TestIsDuplicateKey(t *testing.T) {
-	if isDuplicateKey(nil) || isDuplicateKey(errBoom) || !isDuplicateKey(dupKeyErr()) {
-		t.Fatal("duplicate-key classification is wrong")
+func TestIsDuplicateKeyAndIsNotFound(t *testing.T) {
+	dupCases := []error{
+		dupKeyErr(),
+		mdb.WriteException{WriteErrors: mdb.WriteErrors{{Code: 11001, Message: "duplicate key on update"}}},
+		mdb.WriteException{WriteErrors: mdb.WriteErrors{{Code: 12582, Message: "duplicate key"}}},
+		mdb.BulkWriteException{WriteErrors: []mdb.BulkWriteError{{WriteError: mdb.WriteError{Code: 11000}}}},
+		mdb.BulkWriteException{WriteErrors: []mdb.BulkWriteError{{WriteError: mdb.WriteError{Code: 11001}}}},
+		mdb.CommandError{Code: 11000, Message: "E11000"},
+		mdb.CommandError{Code: 11001, Message: "E11001"},
+		mdb.CommandError{Code: 12582, Message: "E12582"},
+	}
+	for _, err := range dupCases {
+		if !IsDuplicateKey(err) || !IsDuplicateKey(fmt.Errorf("wrap: %w", err)) {
+			t.Fatalf("expected IsDuplicateKey(true) for %T (%v)", err, err)
+		}
+	}
+	if IsDuplicateKey(nil) || IsDuplicateKey(errBoom) || IsDuplicateKey(mdb.CommandError{Code: 13, Message: "Unauthorized"}) {
+		t.Fatal("non-duplicate errors must return false from IsDuplicateKey")
+	}
+	if IsNotFound(nil) || IsNotFound(errBoom) || !IsNotFound(mdb.ErrNoDocuments) || !IsNotFound(fmt.Errorf("wrap: %w", mdb.ErrNoDocuments)) {
+		t.Fatal("not-found classification is wrong")
 	}
 }
 

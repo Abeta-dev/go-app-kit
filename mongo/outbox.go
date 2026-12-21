@@ -11,10 +11,10 @@ import (
 	mdb "go.mongodb.org/mongo-driver/v2/mongo"
 )
 
-// DefaultOutboxCollection is the conventional collection name for outbox events.
-const DefaultOutboxCollection = "outbox_events"
-
 const (
+	// DefaultOutboxCollection is the conventional collection name for outbox events.
+	DefaultOutboxCollection = "outbox_events"
+
 	defaultOutboxLease  = 60 * time.Second
 	minOutboxLease      = 5 * time.Second
 	defaultFetchLimit   = 50
@@ -105,6 +105,10 @@ func outboxIndexSpecs() []indexSpec {
 			PartialFilter: bson.D{{Key: "status", Value: string(outbox.StatusProcessing)}},
 		},
 		{
+			Keys:          bson.D{{Key: "status", Value: 1}, {Key: "next_retry_at", Value: 1}},
+			PartialFilter: bson.D{{Key: "status", Value: string(outbox.StatusPending)}},
+		},
+		{
 			Keys:   bson.D{{Key: "dedupe_key", Value: 1}},
 			Unique: true,
 			PartialFilter: bson.D{
@@ -115,9 +119,9 @@ func outboxIndexSpecs() []indexSpec {
 	}
 }
 
-// EnsureOutboxIndexes creates ESR-compliant partial polling indexes for PENDING
-// and expired PROCESSING events, plus the partial unique index that coalesces
-// PENDING events sharing a DedupeKey.
+// EnsureOutboxIndexes creates ESR-compliant partial polling indexes for PENDING,
+// oldest-due lag probing ({status: 1, next_retry_at: 1}), and expired PROCESSING
+// events, plus the partial unique index that coalesces PENDING events sharing a DedupeKey.
 func EnsureOutboxIndexes(ctx context.Context, coll *mdb.Collection) error {
 	return ensureIndexes(ctx, coll, outboxIndexSpecs())
 }
@@ -180,22 +184,7 @@ func (s *OutboxStore) Enqueue(ctx context.Context, event outbox.Event) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	now := s.currentTime()
-	if event.ID == uuid.Nil {
-		event.ID = uuid.New()
-	}
-	if event.Status == "" {
-		event.Status = outbox.StatusPending
-	}
-	if event.CreatedAt.IsZero() {
-		event.CreatedAt = now
-	}
-	if event.ScheduledAt.IsZero() {
-		event.ScheduledAt = now
-	}
-	if event.NextRetryAt.IsZero() {
-		event.NextRetryAt = event.ScheduledAt
-	}
+	event = outbox.NormalizeEvent(event, s.currentTime())
 
 	if event.DedupeKey != "" && event.Status == outbox.StatusPending {
 		return s.coalesce(ctx, event)
@@ -221,11 +210,28 @@ func (s *OutboxStore) Enqueue(ctx context.Context, event outbox.Event) error {
 	return nil
 }
 
-func (s *OutboxStore) coalesce(ctx context.Context, event outbox.Event) error {
+func (s *OutboxStore) upsertCoalesce(ctx context.Context, dedupeKey string, update bson.D) error {
 	filter := bson.D{
-		{Key: "dedupe_key", Value: event.DedupeKey},
+		{Key: "dedupe_key", Value: dedupeKey},
 		{Key: "status", Value: string(outbox.StatusPending)},
 	}
+	var err error
+	for range maxCoalesceAttempts {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		_, err = s.c.updateOne(ctx, filter, update, true)
+		if !IsDuplicateKey(err) {
+			break
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("mongo: failed to coalesce outbox event: %w", err)
+	}
+	return nil
+}
+
+func (s *OutboxStore) coalesce(ctx context.Context, event outbox.Event) error {
 	update := bson.D{
 		{Key: "$set", Value: bson.D{
 			{Key: "aggregate_type", Value: event.AggregateType},
@@ -243,17 +249,7 @@ func (s *OutboxStore) coalesce(ctx context.Context, event outbox.Event) error {
 			{Key: "created_at", Value: event.CreatedAt.UTC()},
 		}},
 	}
-	var err error
-	for range maxCoalesceAttempts {
-		_, err = s.c.updateOne(ctx, filter, update, true)
-		if !isDuplicateKey(err) {
-			break
-		}
-	}
-	if err != nil {
-		return fmt.Errorf("mongo: failed to coalesce outbox event: %w", err)
-	}
-	return nil
+	return s.upsertCoalesce(ctx, event.DedupeKey, update)
 }
 
 // FetchPendingBatch leases up to limit due events (capped at maxFetchLimit),
@@ -481,7 +477,7 @@ func (s *OutboxStore) transition(ctx context.Context, op string, id uuid.UUID, l
 		filter = append(filter, bson.E{Key: "lease_token", Value: leaseToken[0].String()})
 	}
 	matched, err := s.c.updateOne(ctx, filter, t.build(), false)
-	if t.toPending && isDuplicateKey(err) {
+	if t.toPending && IsDuplicateKey(err) {
 		matched, err = s.c.updateOne(ctx, filter, t.build("dedupe_key"), false)
 	}
 	if err != nil {

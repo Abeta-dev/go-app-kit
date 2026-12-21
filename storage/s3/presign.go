@@ -29,6 +29,21 @@ type PresignedRequest struct {
 	Headers   map[string]string
 }
 
+// PresignPutOptions configures SigV4 presigned PUT URL generation via PresignPutWithOptions.
+//
+// ContentType is required and always bound into X-Amz-SignedHeaders. When ContentLength > 0,
+// exact Content-Length (<= maxObjectBytes) is also bound into X-Amz-SignedHeaders.
+// Set OmitContentLengthHeader to true for browser fetch() / XHR uploads where "Content-Length"
+// is a Fetch-forbidden header set automatically by the browser: SigV4 still binds the exact
+// Content-Length while PresignedRequest.Headers omits "Content-Length". Optional CacheControl,
+// when non-empty, is validated, signed into X-Amz-SignedHeaders, and included in Headers.
+type PresignPutOptions struct {
+	ContentType             string
+	ContentLength           int64
+	CacheControl            string
+	OmitContentLengthHeader bool
+}
+
 // PresignedPost describes a SigV4 policy-constrained S3 POST upload form.
 type PresignedPost struct {
 	URL       string
@@ -90,10 +105,10 @@ func (s *Store) PresignGetWithOptions(ctx context.Context, key string, ttl time.
 // PresignPut generates a SigV4 presigned PUT URL bound to key and Content-Type.
 // Because Content-Type is included in X-Amz-SignedHeaders, uploading clients MUST send
 // the exact same Content-Type HTTP header or S3 will reject the request with SignatureDoesNotMatch.
-// Use PresignPutWithLength to also bind an exact Content-Length header and receive the
-// required headers map explicitly.
+// Use PresignPutWithLength or PresignPutWithOptions to also bind an exact Content-Length header
+// and receive the required headers map explicitly.
 func (s *Store) PresignPut(ctx context.Context, key, contentType string, ttl time.Duration) (storage.PresignedURL, error) {
-	req, err := s.presignPut(ctx, key, contentType, -1, ttl)
+	req, err := s.presignPut(ctx, key, contentType, -1, "", false, ttl)
 	if err != nil {
 		return storage.PresignedURL{}, err
 	}
@@ -108,18 +123,49 @@ func (s *Store) PresignPut(ctx context.Context, key, contentType string, ttl tim
 // PresignPutWithLength generates a SigV4 presigned PUT URL whose canonical signature
 // binds both Content-Type and an exact Content-Length (0 <= contentLength <= maxObjectBytes).
 // Uploading clients must transmit the returned Headers verbatim. Works across AWS S3,
-// Cloudflare R2, and MinIO.
+// Cloudflare R2, and MinIO. For browser fetch() callers that cannot set the forbidden
+// "Content-Length" header manually, use PresignPutWithOptions with OmitContentLengthHeader: true.
 func (s *Store) PresignPutWithLength(ctx context.Context, key, contentType string, contentLength int64, ttl time.Duration) (PresignedRequest, error) {
+	if err := ctx.Err(); err != nil {
+		return PresignedRequest{}, err
+	}
 	if contentLength < 0 {
 		return PresignedRequest{}, ErrInvalidContentLength
 	}
 	if contentLength > s.maxObjectBytes {
 		return PresignedRequest{}, storage.ErrObjectTooLarge
 	}
-	return s.presignPut(ctx, key, contentType, contentLength, ttl)
+	return s.presignPut(ctx, key, contentType, contentLength, "", false, ttl)
 }
 
-func (s *Store) presignPut(ctx context.Context, key, contentType string, contentLength int64, ttl time.Duration) (PresignedRequest, error) {
+// PresignPutWithOptions generates a SigV4 presigned PUT URL with optional exact Content-Length
+// binding, browser fetch()-safe Content-Length header omission (OmitContentLengthHeader), and
+// optional signed Cache-Control header binding.
+func (s *Store) PresignPutWithOptions(ctx context.Context, key string, ttl time.Duration, opts PresignPutOptions) (PresignedRequest, error) {
+	if err := ctx.Err(); err != nil {
+		return PresignedRequest{}, err
+	}
+	if opts.ContentLength < 0 {
+		return PresignedRequest{}, ErrInvalidContentLength
+	}
+	if opts.ContentLength > s.maxObjectBytes {
+		return PresignedRequest{}, storage.ErrObjectTooLarge
+	}
+	cl := int64(-1)
+	if opts.ContentLength > 0 {
+		cl = opts.ContentLength
+	}
+	return s.presignPut(ctx, key, opts.ContentType, cl, opts.CacheControl, opts.OmitContentLengthHeader, ttl)
+}
+
+func (s *Store) presignPut(
+	ctx context.Context,
+	key, contentType string,
+	contentLength int64,
+	cacheControl string,
+	omitContentLengthHeader bool,
+	ttl time.Duration,
+) (PresignedRequest, error) {
 	if err := ctx.Err(); err != nil {
 		return PresignedRequest{}, err
 	}
@@ -127,6 +173,10 @@ func (s *Store) presignPut(ctx context.Context, key, contentType string, content
 		return PresignedRequest{}, err
 	}
 	trimmedCT, err := validateContentType(contentType)
+	if err != nil {
+		return PresignedRequest{}, err
+	}
+	trimmedCC, err := validateCacheControl(cacheControl)
 	if err != nil {
 		return PresignedRequest{}, err
 	}
@@ -142,7 +192,13 @@ func (s *Store) presignPut(ctx context.Context, key, contentType string, content
 	if contentLength >= 0 {
 		lenStr := strconv.FormatInt(contentLength, 10)
 		headers.Set("Content-Length", lenStr)
-		clientHeaders["Content-Length"] = lenStr
+		if !omitContentLengthHeader {
+			clientHeaders["Content-Length"] = lenStr
+		}
+	}
+	if trimmedCC != "" {
+		headers.Set("Cache-Control", trimmedCC)
+		clientHeaders["Cache-Control"] = trimmedCC
 	}
 
 	expiresAt := s.now().UTC().Add(ttl)

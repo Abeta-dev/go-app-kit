@@ -44,8 +44,8 @@ func TestOutboxOptions(t *testing.T) {
 
 func TestOutboxIndexSpecsESR(t *testing.T) {
 	specs := outboxIndexSpecs()
-	if len(specs) != 3 {
-		t.Fatalf("expected 3 outbox indexes, got %d", len(specs))
+	if len(specs) != 4 {
+		t.Fatalf("expected 4 outbox indexes, got %d", len(specs))
 	}
 	// Index 0: ESR partial index for PENDING: {status: 1, created_at: 1, next_retry_at: 1}
 	pendingKeys := specs[0].Keys
@@ -63,7 +63,15 @@ func TestOutboxIndexSpecsESR(t *testing.T) {
 	if len(specs[1].PartialFilter) != 1 || specs[1].PartialFilter[0].Value != string(outbox.StatusProcessing) {
 		t.Fatalf("PROCESSING index must use partial filter: %v", specs[1].PartialFilter)
 	}
-	if !specs[2].Unique {
+	// Index 2: Partial index for OldestDuePendingAt: {status: 1, next_retry_at: 1}
+	dueKeys := specs[2].Keys
+	if len(dueKeys) != 2 || dueKeys[0].Key != "status" || dueKeys[1].Key != "next_retry_at" {
+		t.Fatalf("OldestDuePendingAt partial index missing: %v", dueKeys)
+	}
+	if len(specs[2].PartialFilter) != 1 || specs[2].PartialFilter[0].Value != string(outbox.StatusPending) {
+		t.Fatalf("OldestDuePendingAt index must use PENDING partial filter: %v", specs[2].PartialFilter)
+	}
+	if !specs[3].Unique {
 		t.Fatal("dedupe_key index must be unique")
 	}
 }
@@ -462,5 +470,280 @@ func TestOutboxDedupeLivelockProtection(t *testing.T) {
 	unsetArr := unsetStage[0].Value.(bson.A)
 	if len(unsetArr) != 3 || unsetArr[2] != "dedupe_key" {
 		t.Fatalf("serverPipeline build dropped extraUnset fields: got %#v", unsetArr)
+	}
+}
+
+func TestOutboxEnqueueCoalesceAppend(t *testing.T) {
+	var seenUpdate bson.D
+	var seenUpsert bool
+	f := &fakeColl{update: func(_, update any, upsert bool) (int64, error) {
+		seenUpdate = update.(bson.D)
+		seenUpsert = upsert
+		return 1, nil
+	}}
+	s := testOutbox(f)
+	ctx := context.Background()
+
+	// Validation & context errors.
+	if err := s.EnqueueCoalesceAppend(canceledCtx(), outbox.Event{DedupeKey: "k"}, CoalesceAppendOptions{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ctx: %v", err)
+	}
+	if err := s.EnqueueCoalesceAppend(ctx, outbox.Event{DedupeKey: "   "}, CoalesceAppendOptions{}); !errors.Is(err, ErrEmptyDedupeKey) {
+		t.Fatalf("empty dedupe key: %v", err)
+	}
+	for _, badField := range []string{"$push", "a.b", "bad field", "bad\nfield", "status", "lease_token", "_id"} {
+		if err := s.EnqueueCoalesceAppend(ctx, outbox.Event{DedupeKey: "k"}, CoalesceAppendOptions{Field: badField}); !errors.Is(err, ErrInvalidCoalesceField) {
+			t.Fatalf("bad field %q: expected ErrInvalidCoalesceField, got %v", badField, err)
+		}
+	}
+	if err := s.EnqueueCoalesceAppend(ctx, outbox.Event{DedupeKey: "k"}, CoalesceAppendOptions{MaxItems: -1}); !errors.Is(err, ErrInvalidCoalesceMaxItems) {
+		t.Fatalf("negative MaxItems: %v", err)
+	}
+
+	// Default field ("coalesced_items"), default MaxItems (100), nil Value -> event.Payload, sliding schedule.
+	ev := outbox.Event{DedupeKey: " burst-1 ", AggregateType: "notify", AggregateID: "u1", EventType: "digest", Payload: []byte(`{"id":1}`)}
+	if err := s.EnqueueCoalesceAppend(ctx, ev, CoalesceAppendOptions{}); err != nil || !seenUpsert {
+		t.Fatalf("default EnqueueCoalesceAppend: err=%v upsert=%v", err, seenUpsert)
+	}
+	pushStage := seenUpdate[2].Value.(bson.D)
+	if seenUpdate[2].Key != "$push" || pushStage[0].Key != defaultCoalesceField {
+		t.Fatalf("expected $push on %q, got %v", defaultCoalesceField, seenUpdate[2])
+	}
+	pushSpec := pushStage[0].Value.(bson.D)
+	if pushSpec[1].Key != "$slice" || pushSpec[1].Value != -DefaultMaxCoalescedItems {
+		t.Fatalf("expected $slice -%d, got %v", DefaultMaxCoalescedItems, pushSpec)
+	}
+
+	// Custom field, explicit Value, capped MaxItems > 1000, KeepInitialSchedule=true puts schedule in $setOnInsert.
+	if err := s.EnqueueCoalesceAppend(ctx, ev, CoalesceAppendOptions{
+		Field:               "events",
+		Value:               bson.D{{Key: "msg", Value: "hi"}},
+		MaxItems:            5000,
+		KeepInitialSchedule: true,
+	}); err != nil {
+		t.Fatalf("custom EnqueueCoalesceAppend: %v", err)
+	}
+	setOnInsert := seenUpdate[1].Value.(bson.D)
+	if len(setOnInsert) != 4 || setOnInsert[2].Key != "scheduled_at" || setOnInsert[3].Key != "next_retry_at" {
+		t.Fatalf("KeepInitialSchedule must place schedule in $setOnInsert: %v", setOnInsert)
+	}
+	pushSpec = seenUpdate[2].Value.(bson.D)[0].Value.(bson.D)
+	if pushSpec[1].Value != -maxCoalescedItems {
+		t.Fatalf("MaxItems must cap at %d: %v", maxCoalescedItems, pushSpec)
+	}
+
+	// E11000 retry on EnqueueCoalesceAppend succeeds on subsequent attempt.
+	retryCalls := 0
+	f.update = func(_, _ any, _ bool) (int64, error) {
+		retryCalls++
+		if retryCalls == 1 {
+			return 0, dupKeyErr()
+		}
+		return 1, nil
+	}
+	if err := s.EnqueueCoalesceAppend(ctx, ev, CoalesceAppendOptions{}); err != nil || retryCalls != 2 {
+		t.Fatalf("EnqueueCoalesceAppend E11000 retry: err=%v calls=%d", err, retryCalls)
+	}
+
+	// Mid-retry context cancellation inside upsertCoalesce aborts before issuing another update.
+	midCtx, cancelMid := context.WithCancel(ctx)
+	cancelCalls := 0
+	f.update = func(_, _ any, _ bool) (int64, error) {
+		cancelCalls++
+		cancelMid()
+		return 0, dupKeyErr()
+	}
+	if err := s.EnqueueCoalesceAppend(midCtx, ev, CoalesceAppendOptions{}); !errors.Is(err, context.Canceled) || cancelCalls != 1 {
+		t.Fatalf("upsertCoalesce mid-retry cancel: err=%v calls=%d", err, cancelCalls)
+	}
+
+	// GetCoalescedItems companion reader: validation, missing doc/field, null field, happy decode, errors.
+	eventID := uuid.New()
+	var items []string
+	if _, err := s.GetCoalescedItems(canceledCtx(), eventID, "", &items); !errors.Is(err, context.Canceled) {
+		t.Fatalf("GetCoalescedItems ctx: %v", err)
+	}
+	if _, err := s.GetCoalescedItems(ctx, eventID, "$bad", &items); !errors.Is(err, ErrInvalidCoalesceField) {
+		t.Fatalf("GetCoalescedItems bad field: %v", err)
+	}
+	if found, err := s.GetCoalescedItems(ctx, eventID, "", &items); err != nil || found {
+		t.Fatalf("GetCoalescedItems missing doc: found=%v err=%v", found, err)
+	}
+	f.onFindOne = func(_ any, _ bson.D, out any) (bool, error) {
+		raw, _ := bson.Marshal(bson.D{{Key: "_id", Value: eventID.String()}, {Key: "coalesced_items", Value: nil}})
+		*(out.(*bson.Raw)) = raw
+		return true, nil
+	}
+	if found, err := s.GetCoalescedItems(ctx, eventID, "", &items); err != nil || found {
+		t.Fatalf("GetCoalescedItems null field: found=%v err=%v", found, err)
+	}
+	f.onFindOne = func(_ any, _ bson.D, out any) (bool, error) {
+		raw, _ := bson.Marshal(bson.D{{Key: "_id", Value: eventID.String()}, {Key: "items", Value: bson.A{"a", "b"}}})
+		*(out.(*bson.Raw)) = raw
+		return true, nil
+	}
+	if found, err := s.GetCoalescedItems(ctx, eventID, "items", &items); err != nil || !found || len(items) != 2 || items[0] != "a" || items[1] != "b" {
+		t.Fatalf("GetCoalescedItems decode: found=%v items=%v err=%v", found, items, err)
+	}
+	var badDst int
+	if _, err := s.GetCoalescedItems(ctx, eventID, "items", &badDst); err == nil {
+		t.Fatal("GetCoalescedItems incompatible dst must fail")
+	}
+	f.onFindOne = func(any, bson.D, any) (bool, error) { return false, errBoom }
+	if _, err := s.GetCoalescedItems(ctx, eventID, "items", &items); !errors.Is(err, errBoom) {
+		t.Fatalf("GetCoalescedItems driver err: %v", err)
+	}
+}
+
+func TestOutboxCancelPendingAndOldestDue(t *testing.T) {
+	var seenDelFilter bson.D
+	f := &fakeColl{
+		delMany: func(filter any) (int64, error) {
+			seenDelFilter = filter.(bson.D)
+			return 3, nil
+		},
+	}
+	s := testOutbox(f)
+	ctx := context.Background()
+
+	// Context cancellation & safe no-op on blank inputs.
+	if _, err := s.CancelPendingByDedupeKey(canceledCtx(), "k"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CancelPendingByDedupeKey ctx: %v", err)
+	}
+	if n, err := s.CancelPendingByDedupeKey(ctx, "   "); err != nil || n != 0 {
+		t.Fatalf("blank dedupe key must no-op: n=%d err=%v", n, err)
+	}
+	if _, err := s.CancelPendingBySubject(canceledCtx(), "user", "u1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CancelPendingBySubject ctx: %v", err)
+	}
+	if n, err := s.CancelPendingBySubject(ctx, "", "u1"); err != nil || n != 0 {
+		t.Fatalf("blank aggregateType must no-op: n=%d err=%v", n, err)
+	}
+	if _, err := s.CancelPendingByFilter(canceledCtx(), bson.D{{Key: "event_type", Value: "x"}}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CancelPendingByFilter ctx: %v", err)
+	}
+	for _, emptyF := range []bson.D{
+		nil,
+		{},
+		{{Key: "$comment", Value: "only-comment"}},
+	} {
+		if _, err := s.CancelPendingByFilter(ctx, emptyF); !errors.Is(err, ErrEmptyFilter) {
+			t.Fatalf("empty/comment-only filter %v must return ErrEmptyFilter: %v", emptyF, err)
+		}
+	}
+
+	// Adversarial filter payloads (JS injection, $expr, empty keys, degenerate logical clauses, depth DoS).
+	deep := bson.D{{Key: "a", Value: 1}}
+	for range maxCancelFilterDepth + 2 {
+		deep = bson.D{{Key: "$and", Value: bson.A{deep}}}
+	}
+	deepVal := any(bson.D{{Key: "k", Value: 1}})
+	for range maxCancelFilterDepth + 2 {
+		deepVal = bson.D{{Key: "nested", Value: deepVal}}
+	}
+	rawBadBytes, _ := bson.Marshal(bson.D{{Key: "$where", Value: "1==1"}})
+	rawBad := bson.Raw(rawBadBytes)
+	ptrBadDoc := &bson.D{{Key: "$where", Value: "true"}}
+	ptrBadSlice := &bson.A{bson.D{{Key: "$where", Value: "true"}}}
+	unsafeFilters := []bson.D{
+		{{Key: "$where", Value: "this.status == 'PENDING'"}},
+		{{Key: "$function", Value: bson.D{{Key: "body", Value: "function(){return true;}"}}}},
+		{{Key: "$accumulator", Value: bson.D{}}},
+		{{Key: "$expr", Value: bson.D{{Key: "$eq", Value: bson.A{1, 1}}}}},
+		{{Key: "$jsonSchema", Value: bson.D{}}},
+		{{Key: "   ", Value: "x"}},
+		{{Key: "$and", Value: bson.A{}}},
+		{{Key: "$and", Value: "not-a-slice"}},
+		{{Key: "$and", Value: bson.A{"not-a-doc"}}},
+		{{Key: "$and", Value: bson.A{bson.D{}}}},
+		{{Key: "$or", Value: []bson.D{{{Key: "$comment", Value: "noop"}}}}},
+		{{Key: "$nor", Value: []bson.M{{"$where": "true"}}}},
+		{{Key: "$and", Value: []any{bson.M{"$function": bson.M{}}}}},
+		{{Key: "$and", Value: []map[string]any{{"$where": "true"}}}},
+		{{Key: "$and", Value: ptrBadSlice}},
+		{{Key: "payload", Value: bson.D{{Key: "  ", Value: 1}}}},
+		{{Key: "payload", Value: bson.M{"$accumulator": bson.M{}}}},
+		{{Key: "payload", Value: map[string]any{"$where": "1==1"}}},
+		{{Key: "payload", Value: map[string]string{"$where": "1==1"}}},
+		{{Key: "payload", Value: ptrBadDoc}},
+		{{Key: "payload", Value: rawBad}},
+		{{Key: "payload", Value: bson.RawValue{Type: bson.TypeEmbeddedDocument, Value: rawBad}}},
+		{{Key: "payload", Value: bson.D{{Key: "$and", Value: bson.A{bson.D{}}}}}},
+		{{Key: "payload", Value: bson.A{bson.M{"$where": "1"}}}},
+		{{Key: "payload", Value: deepVal}},
+		deep,
+	}
+	for i, badF := range unsafeFilters {
+		if _, err := s.CancelPendingByFilter(ctx, badF); !errors.Is(err, ErrUnsafeFilter) {
+			t.Fatalf("unsafe filter[%d] (%v) must return ErrUnsafeFilter, got %v", i, badF, err)
+		}
+	}
+
+	// Happy paths verify $and intersection with status == PENDING (including nested valid logical + $comment).
+	if n, err := s.CancelPendingByDedupeKey(ctx, " dedupe-1 "); err != nil || n != 3 || seenDelFilter[0].Key != "$and" {
+		t.Fatalf("CancelPendingByDedupeKey: n=%d err=%v filter=%v", n, err, seenDelFilter)
+	}
+	if n, err := s.CancelPendingBySubject(ctx, " user ", " u-42 "); err != nil || n != 3 {
+		t.Fatalf("CancelPendingBySubject: n=%d err=%v", n, err)
+	}
+	var nilDocPtr *bson.D
+	var nilSlicePtr *bson.A
+	validComplex := bson.D{
+		{Key: "$comment", Value: "tenant-erasure"},
+		{Key: "$or", Value: []bson.D{
+			{{Key: "aggregate_id", Value: "u1"}},
+			{{Key: "event_type", Value: bson.D{{Key: "$in", Value: bson.A{"promo", "digest"}}}}},
+		}},
+		{Key: "items", Value: bson.D{{Key: "$elemMatch", Value: bson.D{
+			{Key: "$and", Value: []bson.M{{"kind": "sms"}}},
+		}}}},
+		{Key: "optional_nil", Value: nil},
+		{Key: "optional_doc_ptr", Value: nilDocPtr},
+		{Key: "optional_slice_ptr", Value: nilSlicePtr},
+		{Key: "raw_tag", Value: []byte("ok")},
+	}
+	if _, ok := asCancelSlice(nil); ok {
+		t.Fatal("asCancelSlice(nil) must return false")
+	}
+	if n, err := s.CancelPendingByFilter(ctx, validComplex); err != nil || n != 3 {
+		t.Fatalf("CancelPendingByFilter complex valid: n=%d err=%v", n, err)
+	}
+
+	f.delMany = func(any) (int64, error) { return 0, errBoom }
+	if _, err := s.CancelPendingByDedupeKey(ctx, "k"); !errors.Is(err, errBoom) {
+		t.Fatalf("CancelPendingByDedupeKey err: %v", err)
+	}
+
+	// OldestDuePendingAt: canceled, empty, found (explicit now, custom clock, wall clock without $expr), driver err.
+	if _, _, err := s.OldestDuePendingAt(canceledCtx(), fixedNow); !errors.Is(err, context.Canceled) {
+		t.Fatalf("OldestDuePendingAt ctx: %v", err)
+	}
+	if ts, ok, err := s.OldestDuePendingAt(ctx, fixedNow); err != nil || ok || !ts.IsZero() {
+		t.Fatalf("empty OldestDuePendingAt: ts=%v ok=%v err=%v", ts, ok, err)
+	}
+	dueAt := fixedNow.Add(-5 * time.Minute)
+	var seenFindFilter bson.D
+	var seenSort bson.D
+	f.onFindOne = func(filter any, sort bson.D, out any) (bool, error) {
+		seenFindFilter = filter.(bson.D)
+		seenSort = sort
+		out.(*outboxDoc).NextRetryAt = dueAt
+		return true, nil
+	}
+	if ts, ok, err := s.OldestDuePendingAt(ctx, fixedNow); err != nil || !ok || !ts.Equal(dueAt) || seenSort[0].Key != "next_retry_at" {
+		t.Fatalf("explicit now OldestDuePendingAt: ts=%v ok=%v err=%v sort=%v", ts, ok, err, seenSort)
+	}
+	// Zero now with custom store clock uses index-bounded {status, next_retry_at: {$lte: cutoff}} (no $expr).
+	if ts, ok, err := s.OldestDuePendingAt(ctx, time.Time{}); err != nil || !ok || !ts.Equal(dueAt) || len(seenFindFilter) != 2 || seenFindFilter[1].Key != "next_retry_at" {
+		t.Fatalf("store clock OldestDuePendingAt: ts=%v ok=%v err=%v filter=%v", ts, ok, err, seenFindFilter)
+	}
+	// Zero now without custom clock also uses index-bounded {status, next_retry_at: {$lte: now}} (zero $expr scan!).
+	serverStore := newOutboxStore(f)
+	if ts, ok, err := serverStore.OldestDuePendingAt(ctx, time.Time{}); err != nil || !ok || !ts.Equal(dueAt) || len(seenFindFilter) != 2 || seenFindFilter[1].Key != "next_retry_at" {
+		t.Fatalf("wall clock OldestDuePendingAt: ts=%v ok=%v err=%v filter=%v", ts, ok, err, seenFindFilter)
+	}
+	f.onFindOne = func(any, bson.D, any) (bool, error) { return false, errBoom }
+	if _, _, err := s.OldestDuePendingAt(ctx, fixedNow); !errors.Is(err, errBoom) {
+		t.Fatalf("OldestDuePendingAt err: %v", err)
 	}
 }

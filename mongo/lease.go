@@ -111,7 +111,7 @@ func (s *LeaseStore) TryAcquire(ctx context.Context, jobName, nodeID string, now
 		{Key: "expires_at", Value: addTTL(now, ttl)},
 	}}}
 	if _, err := s.c.updateOne(ctx, filter, update, true); err != nil {
-		if isDuplicateKey(err) {
+		if IsDuplicateKey(err) {
 			// The upsert collided with another node's unexpired lease document.
 			return false, nil
 		}
@@ -147,7 +147,7 @@ func (s *LeaseStore) tryAcquireServerTime(ctx context.Context, name, holder stri
 	// Step 2: Insert a fresh lease document if absent (or collide E11000 on live foreign lease).
 	insertFilter := bson.D{{Key: "_id", Value: name}, {Key: "node_id", Value: holder}}
 	if _, err := s.c.updateOne(ctx, insertFilter, pipeline, true); err != nil {
-		if isDuplicateKey(err) {
+		if IsDuplicateKey(err) {
 			return false, nil
 		}
 		return false, err

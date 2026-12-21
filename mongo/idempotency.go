@@ -223,7 +223,7 @@ func (s *IdempotencyStore) Lock(ctx context.Context, key string) (bool, *idempot
 		if err == nil {
 			return false, nil, nil
 		}
-		if !isDuplicateKey(err) {
+		if !IsDuplicateKey(err) {
 			return false, nil, fmt.Errorf("mongo: failed to lock idempotency key: %w", err)
 		}
 

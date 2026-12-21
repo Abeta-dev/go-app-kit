@@ -221,17 +221,11 @@ func (s *LocalStore) MaxObjectBytes() int64 {
 // computes the SHA-256 hex digest while enforcing maxObjectBytes, fsyncs outside the store lock,
 // and atomically commits both the object file and its metadata sidecar into place under lock.
 func (s *LocalStore) Put(ctx context.Context, in PutInput) (ObjectMeta, error) {
-	if err := ctx.Err(); err != nil {
+	contentType, cacheControl, err := validatePutInput(ctx, in)
+	if err != nil {
 		return ObjectMeta{}, err
 	}
-	if err := ValidateKey(in.Key); err != nil {
-		return ObjectMeta{}, err
-	}
-	contentType := strings.TrimSpace(in.ContentType)
-	if contentType == "" || hasControlChar(contentType) {
-		return ObjectMeta{}, ErrEmptyContentType
-	}
-	return s.writeObjectAtomic(in.Key, contentType, in.Body, in.Metadata)
+	return s.writeObjectAtomic(in.Key, contentType, cacheControl, in.Body, in.Metadata)
 }
 
 // Get opens the stored object file and returns an io.ReadCloser alongside its cloned metadata.
@@ -327,28 +321,26 @@ func (s *LocalStore) Delete(ctx context.Context, key string) error {
 
 var (
 	_ Copier              = (*LocalStore)(nil)
+	_ OptionCopier        = (*LocalStore)(nil)
 	_ VerifiedSHA256Store = (*LocalStore)(nil)
 )
 
-// VerifiedSHA256 reports true because LocalStore computes SHA-256 internally while
-// staging object bytes on Put and never accepts client-supplied checksum metadata.
+// VerifiedSHA256 reports true because LocalStore computes SHA-256 directly
+// over streamed payload bytes during atomic staging and persists it in an owner-only sidecar.
 func (s *LocalStore) VerifiedSHA256() bool {
 	return true
 }
 
 // Copy streams srcKey to dstKey on disk via atomic temp-file writes with zero full-object RAM buffering.
 func (s *LocalStore) Copy(ctx context.Context, srcKey, dstKey string) error {
-	if err := ctx.Err(); err != nil {
+	return s.CopyWithOptions(ctx, srcKey, dstKey, CopyOptions{})
+}
+
+// CopyWithOptions streams srcKey to dstKey on disk via atomic temp-file writes while applying
+// optional Content-Type, Cache-Control, and metadata replacement rules.
+func (s *LocalStore) CopyWithOptions(ctx context.Context, srcKey, dstKey string, opts CopyOptions) error {
+	if err := validateCopyKeys(ctx, srcKey, dstKey); err != nil {
 		return err
-	}
-	if err := ValidateKey(srcKey); err != nil {
-		return err
-	}
-	if err := ValidateKey(dstKey); err != nil {
-		return err
-	}
-	if srcKey == dstKey {
-		return ErrInvalidKey
 	}
 
 	relSrcObj := filepath.FromSlash(srcKey)
@@ -364,6 +356,11 @@ func (s *LocalStore) Copy(ctx context.Context, srcKey, dstKey string) error {
 		s.mu.RUnlock()
 		return err
 	}
+	contentType, cacheControl, metadata, err := resolveCopyMeta(srcMeta, opts)
+	if err != nil {
+		s.mu.RUnlock()
+		return err
+	}
 	srcFile, err := s.fs.open(s.objectsDir, relSrcObj)
 	s.mu.RUnlock()
 	if err != nil {
@@ -374,7 +371,7 @@ func (s *LocalStore) Copy(ctx context.Context, srcKey, dstKey string) error {
 	}
 	defer func() { _ = s.fs.closeFile(srcFile) }()
 
-	_, err = s.writeObjectAtomic(dstKey, srcMeta.ContentType, srcFile, srcMeta.Metadata)
+	_, err = s.writeObjectAtomic(dstKey, contentType, cacheControl, srcFile, metadata)
 	return err
 }
 
@@ -448,7 +445,7 @@ func (s *LocalStore) verifyPathConfinement(key string) error {
 	return s.verifyRelNoSymlink(s.metaDir, key+".json")
 }
 
-func (s *LocalStore) writeObjectAtomic(key, contentType string, body io.Reader, metadata map[string]string) (ObjectMeta, error) {
+func (s *LocalStore) writeObjectAtomic(key, contentType, cacheControl string, body io.Reader, metadata map[string]string) (ObjectMeta, error) {
 	objPath, metaPath := s.objectPaths(key)
 
 	objTmp, sizeBytes, digestHex, err := s.stageTempStream(key, objPath, ".obj-*.tmp", s.maxObjectBytes, body)
@@ -457,12 +454,13 @@ func (s *LocalStore) writeObjectAtomic(key, contentType string, body io.Reader, 
 	}
 
 	meta := ObjectMeta{
-		Key:         key,
-		ContentType: contentType,
-		SizeBytes:   sizeBytes,
-		SHA256Hex:   digestHex,
-		CreatedAt:   s.now().UTC(),
-		Metadata:    cloneMetadata(metadata),
+		Key:          key,
+		ContentType:  contentType,
+		CacheControl: cacheControl,
+		SizeBytes:    sizeBytes,
+		SHA256Hex:    digestHex,
+		CreatedAt:    s.now().UTC(),
+		Metadata:     cloneMetadata(metadata),
 	}
 	metaJSON, err := json.Marshal(meta)
 	if err != nil {

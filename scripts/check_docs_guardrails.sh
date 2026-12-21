@@ -208,7 +208,7 @@ FNR == 1 { cur_repo = ""; cur_line = -100; max_dist = (FILENAME ~ /\.html$/) ? 1
   line = $0
   lower = tolower(line)
   if (lower ~ /<\/section>/) { cur_repo = ""; cur_line = -100; next }
-  if (lower ~ /deprecated|since v0\.|remove in|discontinued|v0\.3\.0|v0\.2\.|v0\.4\.1|pre-migration|historical/) next
+  if (lower ~ /deprecated|since v0\.|remove in|removed in|retired in|discontinued|v0\.3\.0|v0\.2\.|v0\.4\.1|pre-migration|historical/) next
   rest = line
   while (length(rest) > 0) {
     best_pos = 0

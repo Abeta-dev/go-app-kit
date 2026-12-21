@@ -198,7 +198,7 @@ func (s *FeatureFlagStore) SetOverride(ctx context.Context, o featureflag.Overri
 	}}}
 	filter := bson.D{{Key: "tenant_id", Value: tenant}, {Key: "flag_key", Value: key}}
 	_, err = s.overrides.updateOne(ctx, filter, update, true)
-	if isDuplicateKey(err) {
+	if IsDuplicateKey(err) {
 		_, err = s.overrides.updateOne(ctx, filter, update, true)
 	}
 	if err != nil {

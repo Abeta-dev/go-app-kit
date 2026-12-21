@@ -1168,7 +1168,7 @@
       <a href="#" class="brand">
         <div class="brand-logo" aria-hidden="true">G</div>
         <span>go-app-kit</span>
-        <span class="brand-badge">v0.18.0</span>
+        <span class="brand-badge">v0.19.0</span>
       </a>
       <ul class="nav-links">
         <li><a href="#features">Features</a></li>
@@ -1204,13 +1204,13 @@
       <!-- Terminal Install Block -->
       <div class="install-box">
         <span class="install-prompt">$</span>
-        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.18.0</code>
-        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.18.0', this)">Copy</button>
+        <code class="install-code">go get github.com/abeta-dev/go-app-kit@v0.19.0</code>
+        <button class="copy-btn" onclick="copyText('go get github.com/abeta-dev/go-app-kit@v0.19.0', this)">Copy</button>
       </div>
 
       <!-- Badges Row -->
       <div class="badges-row">
-        <img src="https://img.shields.io/badge/release-v0.18.0-38bdf8.svg?logo=go" alt="Release v0.18.0">
+        <img src="https://img.shields.io/badge/release-v0.19.0-38bdf8.svg?logo=go" alt="Release v0.19.0">
         <img src="https://img.shields.io/badge/CI-passing-10b981.svg?logo=github-actions" alt="CI: Passing">
         <img src="https://img.shields.io/badge/Go-1.26.0-00ADD8.svg?logo=go" alt="Go 1.26.0">
         <img src="https://img.shields.io/badge/govulncheck-0%20vulns-10b981.svg" alt="0 Vulns">
@@ -1380,7 +1380,7 @@
         <div class="layer-card" style="border-color: rgba(245, 158, 11, 0.35); background: rgba(30, 41, 59, 0.7);">
           <div class="layer-header">
             <span class="layer-title">
-              <span style="color: #f59e0b;">●</span> Companion: go-fintech-india (v0.11.0)
+              <span style="color: #f59e0b;">●</span> Companion: go-fintech-india (v0.12.0)
             </span>
             <span class="layer-pill" style="color: #f59e0b; border-color: rgba(245, 158, 11, 0.3);">26 Domain Files · Zero Deps</span>
           </div>
@@ -1392,7 +1392,7 @@
         <div class="layer-card" style="border-color: rgba(16, 185, 129, 0.35); background: rgba(30, 41, 59, 0.7);">
           <div class="layer-header">
             <span class="layer-title">
-              <span style="color: #10b981;">●</span> Layer 1: go-libs (v0.15.0)
+              <span style="color: #10b981;">●</span> Layer 1: go-libs (v0.17.0)
             </span>
             <span class="layer-pill" style="color: #10b981; border-color: rgba(16, 185, 129, 0.3);">64 Packages · Systems Engineering</span>
           </div>
@@ -1622,8 +1622,8 @@
             Zero-leak object storage and HMAC-SHA256 presigned URL engine for archiving compiled PDF tax invoices and streaming CSV reports.
           </p>
           <ul class="feat-highlights">
-            <li><strong>Local Atomic Filesystem Store &amp; <code>Copier</code>:</strong> <code>NewLocalStore</code> streams into sibling <code>0600</code> temp files with <code>fsync</code> + atomic rename, and both <code>LocalStore</code> and <code>MemoryStore</code> implement optional <code>Copier</code>.</li>
-            <li><strong>Dual-Scope Isolation &amp; Zero-RAM <code>Promote</code>:</strong> <code>NewScopedStore</code> isolates <code>public/</code> vs. <code>private/</code> stores (<code>ErrScopeViolation</code>) and promotes checksum-verified uploads via <code>Copier.Copy</code> when sharing a backing store (<code>ErrChecksumMismatch</code>).</li>
+            <li><strong>Local Atomic Filesystem Store &amp; <code>Copier</code> / <code>OptionCopier</code>:</strong> <code>NewLocalStore</code> streams into sibling <code>0600</code> temp files with <code>fsync</code> + atomic rename, and both <code>LocalStore</code> and <code>MemoryStore</code> validate <code>CacheControl</code> and implement <code>Copier</code> &amp; <code>OptionCopier</code>.</li>
+            <li><strong>Dual-Scope Isolation &amp; Zero-RAM <code>Promote</code>:</strong> <code>NewScopedStore</code> isolates <code>public/</code> vs. <code>private/</code> stores (<code>ErrScopeViolation</code>) and promotes checksum-verified uploads via <code>Copier</code> (same store) or <code>CrossBucketCopier</code> (cross-bucket S3/R2) while enforcing <code>MaxObjectBytes()</code> (<code>ErrChecksumMismatch</code>).</li>
             <li><strong>Path-Traversal Guard &amp; SHA-256 Digests:</strong> <code>ValidateKey</code> blocks traversal segments, backslashes, and null bytes while computing <code>SHA256Hex</code> under bounded byte limits.</li>
             <li><strong>Attachment-Safe HMAC Presigned URLs:</strong> <code>PresignGet</code>, <code>PresignPut</code>, and <code>PresignGetWithOptions</code> verify signatures with <code>hmac.Equal</code> and return explicit <code>ErrInvalidSignature</code> on tampering.</li>
           </ul>
@@ -1835,8 +1835,8 @@
           </p>
           <ul class="feat-highlights">
             <li><strong>Multi-Replica Leases:</strong> <code>LeaseStore</code> implements <code>scheduler.LeaseStore</code> and <code>LeaseRenewer</code> with a single atomic conditional upsert per job.</li>
-            <li><strong>Fenced Outbox:</strong> <code>OutboxStore</code> leases events atomically with UUID lease tokens, <code>DedupeKey</code> coalescing, and <code>Reschedule</code>.</li>
-            <li><strong>Audit, Idempotency &amp; Flags:</strong> Append-only <code>AuditStore</code> with chain tail lookup, plus <code>IdempotencyStore</code> and <code>FeatureFlagStore</code>.</li>
+            <li><strong>Fenced Outbox &amp; Burst Coalescing:</strong> <code>OutboxStore</code> leases events atomically with UUID lease tokens, <code>DedupeKey</code> &amp; <code>EnqueueCoalesceAppend</code> (<code>$push</code>/<code>$slice</code>), <code>CancelPendingBy*</code>, <code>OldestDuePendingAt</code>, and <code>Reschedule</code>.</li>
+            <li><strong>Audit, Idempotency, Flags &amp; Helpers:</strong> Append-only <code>AuditStore</code> with <code>AppendWithRetry</code> and chain tail lookup, <code>IsDuplicateKey</code>/<code>IsNotFound</code>, plus <code>IdempotencyStore</code> and <code>FeatureFlagStore</code> (zero <code>pgx/v5</code>).</li>
           </ul>
         </div>
         <div class="feat-action">
@@ -1864,9 +1864,9 @@
             Optional S3-compatible adapter submodule (own <code>go.mod</code>, <code>minio-go/v7</code>) for AWS S3, Cloudflare R2, and MinIO while keeping the root module SDK-free.
           </p>
           <ul class="feat-highlights">
-            <li><strong>Hardened Store &amp; Copier:</strong> Fail-closed HTTPS (<code>InsecureHTTP</code>), ACL/SHA-256 metadata sanitization (<code>ErrInvalidMetadata</code>), zero-buffer <code>io.ReadSeeker</code> / <code>0600</code> temp-file spill <code>Put</code>, and server-side <code>CopyObject</code>.</li>
-            <li><strong>SigV4 Presigning:</strong> Length-bound <code>PresignPutWithLength</code> (S3/R2/MinIO), checked <code>PresignPost</code> (S3/MinIO), and BiDi-safe <code>PresignGetWithOptions</code>.</li>
-            <li><strong>Scoped Routing &amp; Contract Suite:</strong> Tenant-prefixed <code>NewScopedStore</code> (<code>PublicURL</code> + <code>MaxObjectBytes()</code>) plus root zero-dep <code>storage/storagetest.RunStoreSuite</code>.</li>
+            <li><strong>Hardened Store, <code>CacheControl</code> &amp; Cross-Bucket <code>CopyObject</code>:</strong> Fail-closed HTTPS (<code>InsecureHTTP</code>), ACL/SHA-256 metadata sanitization (<code>ErrInvalidMetadata</code>), <code>CacheControl</code> on <code>PutWithOptions</code>/<code>CopyWithOptions</code>, opt-in 1-RPC <code>WithIdempotentDelete</code>, and zero-RAM cross-bucket <code>CopyObject</code>.</li>
+            <li><strong>Browser-Safe SigV4 Presigning:</strong> <code>PresignPutWithOptions</code> (<code>OmitContentLengthHeader</code> + <code>CacheControl</code>) &amp; <code>PresignPutWithLength</code> (S3/R2/MinIO), checked <code>PresignPost</code> (S3/MinIO), and BiDi-safe <code>PresignGetWithOptions</code>.</li>
+            <li><strong>Scoped Routing &amp; Contract Suite:</strong> Tenant-prefixed dual-bucket <code>NewScopedStore</code> (<code>PublicURL</code> + <code>MaxObjectBytes()</code> + <code>CrossBucketCopier</code>) plus root zero-dep <code>storage/storagetest.RunStoreSuite</code>.</li>
           </ul>
         </div>
         <div class="feat-action">
@@ -1891,7 +1891,7 @@
             <span style="color: #fbbf24;">import "github.com/abeta-dev/go-fintech-india"</span>
           </div>
           <p class="feat-desc">
-            Zero-dependency statutory Indian domain primitives (v0.11.0 · 26 domain files including overflow-safe GST/Money math, stateless &amp; inclusive CGST Rule 35/Section 170 rounding, GST 2.0 40%, CalculateBaseTDS, Section 194R &amp; FY-aware TDS, ITA 1961 ↔ ITA 2025 taxref, EPF/ESIC, Form 24Q, Tally Prime XML, and PII redaction): Verhoeff D5, GSTIN Mod-36, UPI VPAs, IFSC banking checks, and exact integer paise currency calculations.
+            Zero-dependency statutory Indian domain primitives (v0.12.0 · 26 domain files including overflow-safe GST/Money math, stateless &amp; inclusive CGST Rule 35/Section 170 rounding, GST 2.0 40%, CalculateBaseTDS, Section 194R &amp; FY-aware TDS, ITA 1961 ↔ ITA 2025 taxref, EPF/ESIC, Form 24Q, Tally Prime XML, and PII redaction): Verhoeff D5, GSTIN Mod-36, UPI VPAs, IFSC banking checks, and exact integer paise currency calculations.
           </p>
           <ul class="feat-highlights">
             <li><strong>Verhoeff D5 Dihedral:</strong> Official UIDAI Aadhaar algorithm with checksum verification and privacy masking.</li>
@@ -2525,7 +2525,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>go-fintech-india</code></strong> <span class="badge-pill badge-cyan" style="font-size: 0.7rem; padding: 2px 6px;">Companion</span></td>
-            <td>Independent statutory foundation (v0.11.0 · 26 domain files: GSTIN, PAN, Aadhaar Verhoeff D5, IFSC, overflow-safe Money, stateless/inclusive GST/TDS, ITA 1961 ↔ ITA 2025 taxref, EPF/ESIC, Form 24Q, Tally XML)</td>
+            <td>Independent statutory foundation (v0.12.0 · 26 domain files: GSTIN, PAN, Aadhaar Verhoeff D5, IFSC, overflow-safe Money, stateless/inclusive GST/TDS, ITA 1961 ↔ ITA 2025 taxref, EPF/ESIC, Form 24Q, Tally XML)</td>
             <td>Zero external</td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
@@ -2550,7 +2550,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <div class="brand">
             <div class="brand-logo">G</div>
             <span>go-app-kit</span>
-            <span class="brand-badge">v0.18.0</span>
+            <span class="brand-badge">v0.19.0</span>
           </div>
           <p>
             Production-grade enterprise application and business domain accelerator kit for Go. Hardened statutory validations, transactional outbox, multi-channel alerts, zero-disk document compilation, presigned object storage, and lease-fenced job scheduling.
@@ -2579,9 +2579,9 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
         <div class="footer-col">
           <h4>Ecosystem &amp; Grounding</h4>
           <ul>
-            <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (64 Packages · v0.15.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (26 Domain Files · v0.11.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (12 Core + 2 PG Adapters · v0.18.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (64 Packages · v0.17.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (26 Domain Files · v0.12.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (12 Core + 2 PG Adapters · v0.19.0)</a></li>
             <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.7.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>
