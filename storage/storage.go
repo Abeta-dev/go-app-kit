@@ -88,6 +88,18 @@ type Copier interface {
 	Copy(ctx context.Context, srcKey, dstKey string) error
 }
 
+// VerifiedSHA256Store is an optional capability interface implemented by Store backends
+// whose Head metadata returns a cryptographically store-computed SHA-256 digest that
+// cannot be forged by untrusted clients (for example, in-process MemoryStore and LocalStore).
+//
+// When ScopedStore.Promote is called with a non-empty expectedSHA256, it only uses the
+// zero-RAM Copier fast path when the backing Store implements VerifiedSHA256Store and
+// VerifiedSHA256() returns true; all other Copier backends fall back to streaming
+// Get -> SHA-256 verification -> Put so unverified bytes can never be promoted.
+type VerifiedSHA256Store interface {
+	VerifiedSHA256() bool
+}
+
 // ValidateKey enforces strict object key hygiene, rejecting empty keys,
 // leading or trailing slashes, empty segments, "." or ".." path traversal segments,
 // backslashes, ASCII control characters (including null bytes and CRLF),
@@ -311,7 +323,16 @@ func (s *MemoryStore) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
-var _ Copier = (*MemoryStore)(nil)
+var (
+	_ Copier              = (*MemoryStore)(nil)
+	_ VerifiedSHA256Store = (*MemoryStore)(nil)
+)
+
+// VerifiedSHA256 reports true because MemoryStore computes SHA-256 internally on Put
+// and never accepts client-supplied checksum metadata.
+func (s *MemoryStore) VerifiedSHA256() bool {
+	return true
+}
 
 // Copy duplicates an object within the in-memory store from srcKey to dstKey.
 func (s *MemoryStore) Copy(ctx context.Context, srcKey, dstKey string) error {

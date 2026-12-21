@@ -80,7 +80,7 @@ func TestComputeDiff(t *testing.T) {
 func TestNewEvent_WithContext(t *testing.T) {
 	actor := audit.Actor{
 		ID:        "usr-100",
-		Email:     "finance@acme.com",
+		Email:     "finance@abeta.dev",
 		Role:      "FinanceManager",
 		IPAddress: "192.168.1.10",
 		UserAgent: "Mozilla/5.0",

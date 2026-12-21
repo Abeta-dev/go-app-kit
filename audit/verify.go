@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -148,6 +149,142 @@ func writeFramedBytes(w io.Writer, label string, data []byte) {
 	_, _ = w.Write(newlineBytes)
 }
 
+const maxCanonicalDecimalExp = 350
+
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+type parsedJSONDecimal struct {
+	neg         bool
+	intPart     string
+	fracPart    string
+	exp         int64
+	expOverflow bool
+}
+
+func parseJSONDecimal(raw string) (parsedJSONDecimal, bool) {
+	var out parsedJSONDecimal
+	s := raw
+	if strings.HasPrefix(s, "-") {
+		out.neg = true
+		s = s[1:]
+	}
+	if idx := strings.IndexAny(s, "eE"); idx >= 0 {
+		expStr := s[idx+1:]
+		s = s[:idx]
+		expDigits := expStr
+		if expDigits != "" && (expDigits[0] == '+' || expDigits[0] == '-') {
+			expDigits = expDigits[1:]
+		}
+		if !isAllASCIIDigits(expDigits) {
+			return parsedJSONDecimal{}, false
+		}
+		parsedExp, err := strconv.ParseInt(expStr, 10, 64)
+		if err != nil {
+			out.expOverflow = true
+		} else {
+			out.exp = parsedExp
+		}
+	}
+	var hasDot bool
+	out.intPart, out.fracPart, hasDot = strings.Cut(s, ".")
+	if !isAllASCIIDigits(out.intPart) || (hasDot && !isAllASCIIDigits(out.fracPart)) {
+		return parsedJSONDecimal{}, false
+	}
+	return out, true
+}
+
+func formatCanonicalDecimal(neg bool, prefix string, leadZeros int, sig string, trailZeros int) json.Number {
+	var b strings.Builder
+	b.Grow(1 + len(prefix) + leadZeros + len(sig) + trailZeros)
+	if neg {
+		b.WriteByte('-')
+	}
+	b.WriteString(prefix)
+	for range leadZeros {
+		b.WriteByte('0')
+	}
+	b.WriteString(sig)
+	for range trailZeros {
+		b.WriteByte('0')
+	}
+	return json.Number(b.String())
+}
+
+func canonicalizeJSONNumber(n json.Number) json.Number {
+	raw := string(n)
+	dec, ok := parseJSONDecimal(raw)
+	if !ok {
+		return n
+	}
+
+	digits := dec.intPart + dec.fracPart
+	trimmedLead := strings.TrimLeft(digits, "0")
+	if trimmedLead == "" {
+		return json.Number("0")
+	}
+	if dec.expOverflow || dec.exp < -maxCanonicalDecimalExp || dec.exp > maxCanonicalDecimalExp {
+		return n
+	}
+
+	leadZeros := len(digits) - len(trimmedLead)
+	sig := strings.TrimRight(trimmedLead, "0")
+	scale := int64(len(dec.intPart)-leadZeros) + dec.exp
+	sigLen := int64(len(sig))
+
+	if scale <= 0 {
+		if -scale > maxCanonicalDecimalExp {
+			return n
+		}
+		return formatCanonicalDecimal(dec.neg, "0.", int(-scale), sig, 0)
+	}
+	if scale >= sigLen {
+		pad := scale - sigLen
+		if pad > maxCanonicalDecimalExp {
+			return n
+		}
+		return formatCanonicalDecimal(dec.neg, "", 0, sig, int(pad))
+	}
+
+	var b strings.Builder
+	b.Grow(len(sig) + 2)
+	if dec.neg {
+		b.WriteByte('-')
+	}
+	b.WriteString(sig[:scale])
+	b.WriteByte('.')
+	b.WriteString(sig[scale:])
+	return json.Number(b.String())
+}
+
+func canonicalizeDecodedValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		for k, elem := range val {
+			val[k] = canonicalizeDecodedValue(elem)
+		}
+		return val
+	case []any:
+		for i, elem := range val {
+			val[i] = canonicalizeDecodedValue(elem)
+		}
+		return val
+	case json.Number:
+		return canonicalizeJSONNumber(val)
+	default:
+		return val
+	}
+}
+
 func canonicalizeJSONValue(raw []byte) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -155,7 +292,7 @@ func canonicalizeJSONValue(raw []byte) ([]byte, error) {
 	if err := dec.Decode(&normalized); err != nil {
 		return nil, err
 	}
-	return json.Marshal(normalized)
+	return json.Marshal(canonicalizeDecodedValue(normalized))
 }
 
 func canonicalJSONMap[V any](m map[string]V, field string) ([]byte, error) {

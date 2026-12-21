@@ -192,11 +192,11 @@ func TestResendSender_Send_HTMLBodyAndNoFromName(t *testing.T) {
 	assert.Equal(t, "<strong>HTML body takes precedence</strong>", receivedBody.HTML)
 	assert.Empty(t, receivedBody.ReplyTo)
 
-	// RFC 5322 quoting for display names containing commas (e.g., "Acme, Inc.")
+	// RFC 5322 quoting for display names containing commas (e.g., "Abeta, Inc.")
 	commaSender, err := NewResendSender(ResendConfig{
 		APIKey:     "re_test_token_comma",
-		FromEmail:  "billing@acme.example.com",
-		FromName:   "Acme, Inc.",
+		FromEmail:  "billing@abeta.dev",
+		FromName:   "Abeta, Inc.",
 		BaseURL:    ts.URL,
 		HTTPClient: ts.Client(),
 	})
@@ -207,7 +207,7 @@ func TestResendSender_Send_HTMLBodyAndNoFromName(t *testing.T) {
 		Recipients: []string{"customer@example.com"},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, `"Acme, Inc." <billing@acme.example.com>`, receivedBody.From)
+	assert.Equal(t, `"Abeta, Inc." <billing@abeta.dev>`, receivedBody.From)
 }
 
 func TestResendSender_Send_ErrorPathsAndKeyRedaction(t *testing.T) {

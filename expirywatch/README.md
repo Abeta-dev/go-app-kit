@@ -31,7 +31,7 @@ func main() {
 	report := expirywatch.Evaluate([]expirywatch.Item{
 		{
 			ID:        "lic-101",
-			OwnerName: "Acme Platform Inc.",
+			OwnerName: "Abeta Platform Pvt Ltd",
 			Category:  "licensing",
 			DocType:   "software_license",
 			ExpiresAt: &expSoon,

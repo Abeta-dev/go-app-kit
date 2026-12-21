@@ -1549,3 +1549,103 @@ func TestSecurityHardening_SlackWebhookAndBroker(t *testing.T) {
 		t.Fatalf("expected redacted webhook secret error, got %v", err)
 	}
 }
+
+func TestBroker_CloseDrainsAsyncQueue_AndWebhookTimestampOverflowRejected(t *testing.T) {
+	// 1. Broker.Close() MUST drain already-queued SendAsync messages instead of failing them with ErrBrokerClosed.
+	broker := notifications.NewBroker(notifications.Config{
+		Workers:   1,
+		QueueSize: 16,
+	})
+
+	gate := make(chan struct{})
+	firstEntered := make(chan struct{})
+	var (
+		mu        sync.Mutex
+		delivered []string
+		once      sync.Once
+	)
+	broker.RegisterSender(&mockSender{
+		ch: notifications.ChannelEmail,
+		sendFunc: func(_ context.Context, msg notifications.Message) error {
+			once.Do(func() {
+				close(firstEntered)
+				<-gate
+			})
+			mu.Lock()
+			delivered = append(delivered, msg.ID)
+			mu.Unlock()
+			return nil
+		},
+	})
+
+	const total = 6
+	for i := range total {
+		if err := broker.SendAsync(context.Background(), notifications.Message{
+			ID:         fmt.Sprintf("msg-%d", i),
+			Title:      "Drain Test",
+			Body:       "body",
+			Recipients: []string{"user@example.com"},
+			Channels:   []notifications.Channel{notifications.ChannelEmail},
+		}); err != nil {
+			t.Fatalf("SendAsync %d: %v", i, err)
+		}
+	}
+
+	// Wait until worker 1 picks up msg-0 while msg-1..msg-5 remain queued in the workerpool channel.
+	<-firstEntered
+	closeDone1 := make(chan struct{})
+	closeDone2 := make(chan struct{})
+	go func() {
+		broker.Close()
+		close(closeDone1)
+	}()
+
+	// Give Close() #1 time to acquire closeOnce and flip b.closed = true, then verify concurrent Close() #2 also blocks until drain completes.
+	time.Sleep(15 * time.Millisecond)
+	go func() {
+		broker.Close()
+		close(closeDone2)
+	}()
+	select {
+	case <-closeDone2:
+		t.Fatalf("concurrent Broker.Close() returned prematurely before queued async messages finished draining")
+	case <-time.After(15 * time.Millisecond):
+	}
+	close(gate)
+	<-closeDone1
+	<-closeDone2
+
+	mu.Lock()
+	gotCount := len(delivered)
+	mu.Unlock()
+	if gotCount != total {
+		t.Fatalf("Broker.Close dropped queued async notifications: delivered %d/%d", gotCount, total)
+	}
+
+	// Subsequent external calls after Close must still fail closed with ErrBrokerClosed.
+	if err := broker.Send(context.Background(), notifications.Message{
+		Recipients: []string{"user@example.com"},
+		Channels:   []notifications.Channel{notifications.ChannelEmail},
+	}); !errors.Is(err, notifications.ErrBrokerClosed) {
+		t.Fatalf("expected ErrBrokerClosed on Send after Close, got %v", err)
+	}
+
+	// 2. WebhookVerifier.Verify MUST reject extreme future/past timestamps (year 2500 / math.MinInt64 duration overflow).
+	const secret = "wh-overflow-secret"
+	payload := []byte(`{"event":"invoice.paid"}`)
+	verifier := notifications.NewWebhookVerifier(secret, 5*time.Minute)
+
+	extremeTimestamps := []string{
+		"16725225600",          // 2500-01-01 UTC (> 292 years ahead -> time.Since overflows to math.MinInt64)
+		"2500-01-01T00:00:00Z", // RFC3339 year 2500
+		"99999999999",          // far future Unix seconds
+		"-99999999999",         // far past Unix seconds
+		"1700-01-01T00:00:00Z", // far past RFC3339
+	}
+	for _, ts := range extremeTimestamps {
+		sig := notifications.ComputeWebhookSignature(secret, ts, payload)
+		if err := verifier.Verify(ts, sig, payload); !errors.Is(err, notifications.ErrTimestampExpired) {
+			t.Fatalf("timestamp %q bypassed replay window (expected ErrTimestampExpired, got %v)", ts, err)
+		}
+	}
+}

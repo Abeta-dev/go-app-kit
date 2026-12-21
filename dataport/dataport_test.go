@@ -815,3 +815,175 @@ func TestEngine_ConcurrentCommitSerializationAndRaceSafety(t *testing.T) {
 		}
 	}
 }
+
+type unmarshalableRecord struct {
+	Ch chan int
+}
+
+func TestEngine_RecordsDigestTOCTOU_DetachedPersist_AndCompareAndSwap(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryJobStore()
+	engine, err := NewEngine(store, testValidator)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+
+	dryRes, err := engine.DryRun(ctx, strings.NewReader("code,amount\nSKU-1,100\nSKU-2,200\n"), DryRunOptions{
+		Dataset: "payments",
+	})
+	if err != nil {
+		t.Fatalf("DryRun: %v", err)
+	}
+	if len(dryRes.Job.RecordsDigest) != 64 {
+		t.Fatalf("expected 64-char SHA-256 RecordsDigest on DryRun job, got %q", dryRes.Job.RecordsDigest)
+	}
+
+	// 1. Tampered payload (same count, modified Amount) MUST be rejected before commitFn runs!
+	commitInvoked := false
+	tampered := []ledgerRecord{{Code: "SKU-1", Amount: 999999}, {Code: "SKU-2", Amount: 200}}
+	if _, err := engine.Commit(ctx, dryRes.Job.ID, tampered, func(context.Context, Job, []ledgerRecord) ([]string, error) {
+		commitInvoked = true
+		return []string{"SKU-1", "SKU-2"}, nil
+	}, CommitOptions{}); !errors.Is(err, ErrRecordsDigestMismatch) {
+		t.Fatalf("expected ErrRecordsDigestMismatch on tampered records, got %v", err)
+	}
+	if commitInvoked {
+		t.Fatalf("commitFn must never be called when RecordsDigest mismatches")
+	}
+
+	// 2. Wrong record count MUST be rejected before commitFn runs!
+	if _, err := engine.Commit(ctx, dryRes.Job.ID, dryRes.ValidRecords[:1], func(context.Context, Job, []ledgerRecord) ([]string, error) {
+		commitInvoked = true
+		return []string{"SKU-1"}, nil
+	}, CommitOptions{}); !errors.Is(err, ErrRecordsDigestMismatch) {
+		t.Fatalf("expected ErrRecordsDigestMismatch on count mismatch, got %v", err)
+	}
+	if commitInvoked {
+		t.Fatalf("commitFn must never be called when record count mismatches")
+	}
+
+	// 3. Detached context persistence: canceling ctx inside commitFn / rollbackFn MUST still persist StatusCommitted / StatusRolledBack!
+	commitCtx, cancelCommit := context.WithCancel(ctx)
+	committedJob, err := engine.Commit(commitCtx, dryRes.Job.ID, dryRes.ValidRecords, func(context.Context, Job, []ledgerRecord) ([]string, error) {
+		cancelCommit()
+		return []string{"SKU-1", "SKU-2"}, nil
+	}, CommitOptions{})
+	if err != nil {
+		t.Fatalf("Commit persistence must survive caller ctx cancel after commitFn succeeds, got %v", err)
+	}
+	if committedJob.Status != StatusCommitted {
+		t.Fatalf("expected StatusCommitted, got %s", committedJob.Status)
+	}
+	persisted, err := store.Get(ctx, dryRes.Job.ID)
+	if err != nil || persisted.Status != StatusCommitted {
+		t.Fatalf("expected persisted StatusCommitted in store, got %+v err=%v", persisted, err)
+	}
+
+	rollbackCtx, cancelRollback := context.WithCancel(ctx)
+	rolledJob, err := engine.Rollback(rollbackCtx, dryRes.Job.ID, "client disconnect after rollback", func(context.Context, Job, []string, string) error {
+		cancelRollback()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Rollback persistence must survive caller ctx cancel after rollbackFn succeeds, got %v", err)
+	}
+	if rolledJob.Status != StatusRolledBack {
+		t.Fatalf("expected StatusRolledBack, got %s", rolledJob.Status)
+	}
+
+	// 4. MemoryJobStore.CompareAndSwap direct validation + multi-replica CAS protection
+	canceledCtx, cancelNow := context.WithCancel(ctx)
+	cancelNow()
+	if err := store.CompareAndSwap(canceledCtx, StatusDryRun, Job{ID: "j1", Dataset: "ds"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("CompareAndSwap canceled ctx = %v, want context.Canceled", err)
+	}
+	if err := store.CompareAndSwap(ctx, StatusDryRun, Job{ID: "  ", Dataset: "ds"}); !errors.Is(err, ErrInvalidJobID) {
+		t.Fatalf("CompareAndSwap empty ID = %v, want ErrInvalidJobID", err)
+	}
+	if err := store.CompareAndSwap(ctx, StatusDryRun, Job{ID: "j1", Dataset: "  "}); !errors.Is(err, ErrInvalidDataset) {
+		t.Fatalf("CompareAndSwap empty dataset = %v, want ErrInvalidDataset", err)
+	}
+	if err := store.CompareAndSwap(ctx, StatusDryRun, Job{ID: "missing-cas", Dataset: "ds"}); !errors.Is(err, ErrJobNotFound) {
+		t.Fatalf("CompareAndSwap missing job = %v, want ErrJobNotFound", err)
+	}
+	if err := store.CompareAndSwap(ctx, StatusDryRun, persisted); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("CompareAndSwap stale expectedStatus = %v, want ErrInvalidTransition", err)
+	}
+
+	// Simulate two separate Engine replicas racing on the same job via CompareAndSwap
+	engineB, err := NewEngine(store, testValidator)
+	if err != nil {
+		t.Fatalf("NewEngine B: %v", err)
+	}
+	raceDry, err := engine.DryRun(ctx, strings.NewReader("code,amount\nR-1,50\n"), DryRunOptions{Dataset: "cas_race"})
+	if err != nil {
+		t.Fatalf("DryRun cas_race: %v", err)
+	}
+	_, raceErr := engine.Commit(ctx, raceDry.Job.ID, raceDry.ValidRecords, func(cbCtx context.Context, _ Job, recs []ledgerRecord) ([]string, error) {
+		// Before replica A finishes, replica B commits the same job!
+		if _, errB := engineB.Commit(cbCtx, raceDry.Job.ID, recs, func(context.Context, Job, []ledgerRecord) ([]string, error) {
+			return []string{"R-1-B"}, nil
+		}, CommitOptions{}); errB != nil {
+			return nil, errB
+		}
+		return []string{"R-1-A"}, nil
+	}, CommitOptions{})
+	if !errors.Is(raceErr, ErrInvalidTransition) {
+		t.Fatalf("expected atomic CompareAndSwap ErrInvalidTransition for racing replica A, got %v", raceErr)
+	}
+
+	// 5. Unmarshalable record type covers computeRecordsDigest error paths in DryRun and Commit
+	badEngine, err := NewEngine(store, func(_ int, _ map[string]string) (unmarshalableRecord, []RowException) {
+		return unmarshalableRecord{Ch: make(chan int)}, nil
+	})
+	if err != nil {
+		t.Fatalf("NewEngine badEngine: %v", err)
+	}
+	if _, err := badEngine.DryRun(ctx, strings.NewReader("code,amount\nA,1\n"), DryRunOptions{Dataset: "bad_digest"}); err == nil {
+		t.Fatalf("expected DryRun digest marshal error for unmarshalable T")
+	}
+	if err := store.Save(ctx, Job{
+		ID:            "bad-commit-digest",
+		Dataset:       "bad_digest",
+		Status:        StatusDryRun,
+		ValidCount:    1,
+		RecordsDigest: strings.Repeat("a", 64),
+	}); err != nil {
+		t.Fatalf("Save bad-commit-digest: %v", err)
+	}
+	if _, err := badEngine.Commit(ctx, "bad-commit-digest", []unmarshalableRecord{{Ch: make(chan int)}}, func(context.Context, Job, []unmarshalableRecord) ([]string, error) {
+		return nil, nil
+	}, CommitOptions{}); err == nil {
+		t.Fatalf("expected Commit digest marshal error for unmarshalable T")
+	}
+
+	// 6. Negative ValidCount fails closed with ErrNoValidRows; uppercase/padded RecordsDigest normalizes cleanly.
+	if err := store.Save(ctx, Job{
+		ID:         "neg-valid-count",
+		Dataset:    "payments",
+		Status:     StatusDryRun,
+		ValidCount: -1,
+	}); err != nil {
+		t.Fatalf("Save neg-valid-count: %v", err)
+	}
+	if _, err := engine.Commit(ctx, "neg-valid-count", []ledgerRecord{{Code: "A", Amount: 1}}, func(context.Context, Job, []ledgerRecord) ([]string, error) {
+		return []string{"A"}, nil
+	}, CommitOptions{}); !errors.Is(err, ErrNoValidRows) {
+		t.Fatalf("expected ErrNoValidRows for negative ValidCount, got %v", err)
+	}
+
+	upperDry, err := engine.DryRun(ctx, strings.NewReader("code,amount\nU-1,42\n"), DryRunOptions{Dataset: "upper_digest"})
+	if err != nil {
+		t.Fatalf("DryRun upper_digest: %v", err)
+	}
+	upperJob := upperDry.Job
+	upperJob.RecordsDigest = "  " + strings.ToUpper(upperJob.RecordsDigest) + "  "
+	if err := store.Save(ctx, upperJob); err != nil {
+		t.Fatalf("Save upperJob: %v", err)
+	}
+	if _, err := engine.Commit(ctx, upperJob.ID, upperDry.ValidRecords, func(context.Context, Job, []ledgerRecord) ([]string, error) {
+		return []string{"U-1"}, nil
+	}, CommitOptions{}); err != nil {
+		t.Fatalf("uppercase/padded RecordsDigest should normalize and commit cleanly, got %v", err)
+	}
+}

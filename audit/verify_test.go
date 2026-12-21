@@ -668,3 +668,77 @@ func TestComputeHashV2_CanonicalJSONRoundTripPoC(t *testing.T) {
 		t.Fatalf("post-JSON round-trip VerifyChainAcrossEpochs failed: %+v", res)
 	}
 }
+
+func TestComputeHashV2_PostgreSQLJSONBNumericCanonicalization(t *testing.T) {
+	baseTime := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	ev := audit.Event{
+		ID:         uuid.Must(uuid.NewV7()),
+		TenantID:   "jsonb-tenant",
+		Actor:      audit.Actor{ID: "u-1"},
+		Action:     "PRICE_UPDATE",
+		EntityType: "Rate",
+		EntityID:   "R-1",
+		BeforeState: map[string]any{
+			"tiny":  1e-7,
+			"whole": float64(1.0),
+			"large": float64(1e6),
+			"zero":  float64(0),
+			"list":  []any{1e-7, float64(2.5), int64(9007199254740993)},
+		},
+		AfterState: map[string]any{
+			"tiny":  0.0000001,
+			"whole": 1,
+			"large": 1000000,
+			"zero":  json.Number("-0.0"),
+			"list":  []any{json.Number("0.000000100"), json.Number("2.50"), json.Number("9007199254740993")},
+		},
+		Diff: map[string]audit.FieldDiff{
+			"tiny": {Old: 1e-7, New: 2.5e-7},
+		},
+		CreatedAt: baseTime,
+	}
+
+	hash, err := audit.ComputeHashV2("", ev)
+	if err != nil {
+		t.Fatalf("ComputeHashV2: %v", err)
+	}
+
+	// Simulate PostgreSQL JSONB rewriting scientific notation ("1e-7" -> "0.0000001", "2.5e-7" -> "0.00000025", "1e6" -> "1000000").
+	pgBeforeRaw := `{"large":1000000,"list":[0.0000001,2.50,9007199254740993],"tiny":0.0000001,"whole":1,"zero":0}`
+	pgAfterRaw := `{"large":1e6,"list":[1e-7,2.5,9007199254740993],"tiny":1e-7,"whole":1.00,"zero":0.0}`
+	pgDiffRaw := `{"tiny":{"old":0.0000001,"new":0.00000025}}`
+
+	decodeMap := func(raw string) map[string]any {
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.UseNumber()
+		var out map[string]any
+		if err := dec.Decode(&out); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		return out
+	}
+	decodeDiff := func(raw string) map[string]audit.FieldDiff {
+		dec := json.NewDecoder(strings.NewReader(raw))
+		dec.UseNumber()
+		var out map[string]audit.FieldDiff
+		if err := dec.Decode(&out); err != nil {
+			t.Fatalf("decode diff %s: %v", raw, err)
+		}
+		return out
+	}
+
+	rehydrated := ev
+	rehydrated.BeforeState = decodeMap(pgBeforeRaw)
+	rehydrated.AfterState = decodeMap(pgAfterRaw)
+	rehydrated.Diff = decodeDiff(pgDiffRaw)
+	rehydrated.Hash = hash
+	rehydrated.Metadata = map[string]string{
+		"prev_hash":                  "",
+		"hash":                       hash,
+		audit.MetadataHashVersionKey: "v2",
+	}
+
+	if res := audit.VerifyChainV2([]audit.Event{rehydrated}, ""); !res.Valid || res.Checked != 1 {
+		t.Fatalf("PostgreSQL JSONB numeric round-trip failed VerifyChainV2: %+v", res)
+	}
+}

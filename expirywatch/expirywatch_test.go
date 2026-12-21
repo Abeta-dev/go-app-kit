@@ -36,7 +36,7 @@ func TestEvaluate(t *testing.T) {
 		rep := Evaluate([]Item{
 			{
 				ID:        "doc-1",
-				OwnerName: "Acme Corp",
+				OwnerName: "Abeta Cloud",
 				Category:  "security",
 				DocType:   "tls_certificate",
 				ExpiresAt: &future,

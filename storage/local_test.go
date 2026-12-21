@@ -114,7 +114,7 @@ func TestLocalStore_PutGetHeadDeleteAtomicAndPermissions(t *testing.T) {
 	var _ Store = store
 
 	ctx := context.Background()
-	inputMeta := map[string]string{"invoice_id": "INV-2026-099", "tenant": "acme"}
+	inputMeta := map[string]string{"invoice_id": "INV-2026-099", "tenant": "abeta"}
 	payload := []byte("%PDF-1.4 atomic invoice payload")
 
 	meta, err := store.Put(ctx, PutInput{

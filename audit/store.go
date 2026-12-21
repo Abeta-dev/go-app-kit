@@ -25,6 +25,25 @@ type Store interface {
 	LastHash(ctx context.Context, tenantID string) (string, error)
 }
 
+// TailState captures the persisted chain tail anchor for a tenant scope,
+// pairing the latest hash digest with its monotonic ordering coordinates
+// (CreatedAt, ID) so multi-replica writers can clamp skewed local clocks
+// inside a distributed ChainLocker transaction.
+type TailState struct {
+	Hash      string
+	CreatedAt time.Time
+	ID        uuid.UUID
+}
+
+// TailLoader is an optional capability interface implemented by Store adapters
+// (such as audit/pgstore.Store and MemoryStore) that return the persisted tail
+// hash together with its monotonic ordering coordinates (CreatedAt, ID).
+// When implemented, NewRecorder uses LastTail to clamp skewed replica clocks
+// before computing hashes and inserting events.
+type TailLoader interface {
+	LastTail(ctx context.Context, tenantID string) (TailState, error)
+}
+
 // ChainLocker is an optional capability interface implemented by Store adapters
 // (such as PostgreSQL audit/pgstore.Store) that serialize tail lookup and append
 // atomically across multiple replicas using a database-level per-tenant lock
@@ -37,24 +56,28 @@ type ChainLocker interface {
 	LockTenant(ctx context.Context, tenantID string, fn func(tx Store) error) (locked bool, err error)
 }
 
-// MemoryStore is a thread-safe in-memory implementation of Store suitable for unit
-// testing and lightweight single-process deployments.
+// MemoryStore is a thread-safe in-memory implementation of Store and TailLoader
+// suitable for unit testing and lightweight single-process deployments.
 type MemoryStore struct {
-	mu         sync.RWMutex
-	events     []Event
-	lastHashes map[string]string
+	mu        sync.RWMutex
+	events    []Event
+	lastTails map[string]TailState
 }
 
-var _ Store = (*MemoryStore)(nil)
+var (
+	_ Store      = (*MemoryStore)(nil)
+	_ TailLoader = (*MemoryStore)(nil)
+)
 
 // NewMemoryStore initializes an empty thread-safe MemoryStore.
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		lastHashes: make(map[string]string),
+		lastTails: make(map[string]TailState),
 	}
 }
 
-// Append stores a defensive copy of event and records its hash as the tail for event.TenantID.
+// Append stores a defensive copy of event and records its hash and monotonic ordering
+// coordinates as the tail for event.TenantID.
 func (m *MemoryStore) Append(ctx context.Context, event Event) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -65,21 +88,35 @@ func (m *MemoryStore) Append(ctx context.Context, event Event) error {
 	m.mu.Lock()
 	m.events = append(m.events, cloned)
 	if hash != "" {
-		m.lastHashes[cloned.TenantID] = hash
+		m.lastTails[cloned.TenantID] = TailState{
+			Hash:      hash,
+			CreatedAt: cloned.CreatedAt.UTC().Truncate(time.Microsecond),
+			ID:        cloned.ID,
+		}
 	}
 	m.mu.Unlock()
 	return nil
 }
 
-// LastHash returns the most recently appended event hash for tenantID, or "" if none exists.
-func (m *MemoryStore) LastHash(ctx context.Context, tenantID string) (string, error) {
+// LastTail returns the most recently appended event's hash and ordering coordinates
+// for tenantID, or a zero TailState if none exists.
+func (m *MemoryStore) LastTail(ctx context.Context, tenantID string) (TailState, error) {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return TailState{}, err
 	}
 	m.mu.RLock()
-	h := m.lastHashes[tenantID]
+	tail := m.lastTails[tenantID]
 	m.mu.RUnlock()
-	return h, nil
+	return tail, nil
+}
+
+// LastHash returns the most recently appended event hash for tenantID, or "" if none exists.
+func (m *MemoryStore) LastHash(ctx context.Context, tenantID string) (string, error) {
+	tail, err := m.LastTail(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	return tail.Hash, nil
 }
 
 // Events returns defensive copies of all recorded events in append order.
@@ -329,7 +366,7 @@ func (r *storeRecorder) tenantState(tenantID string) *tenantState {
 	return st
 }
 
-func normalizeMonotonicEvent(st *tenantState, event Event, explicitPrev bool) Event {
+func normalizeMonotonicEvent(lastTime time.Time, lastID uuid.UUID, event Event, explicitPrev bool) Event {
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = time.Now().UTC()
 	}
@@ -337,15 +374,31 @@ func normalizeMonotonicEvent(st *tenantState, event Event, explicitPrev bool) Ev
 	if event.ID == uuid.Nil {
 		event.ID = uuid.Must(uuid.NewV7())
 	}
-	if !explicitPrev && !st.lastTime.IsZero() {
-		if event.CreatedAt.Before(st.lastTime) {
-			event.CreatedAt = st.lastTime
+	if !explicitPrev && !lastTime.IsZero() {
+		baseTime := lastTime.UTC().Truncate(time.Microsecond)
+		if event.CreatedAt.Before(baseTime) {
+			event.CreatedAt = baseTime
 		}
-		if event.CreatedAt.Equal(st.lastTime) && bytes.Compare(event.ID[:], st.lastID[:]) <= 0 {
-			event.CreatedAt = st.lastTime.Add(time.Microsecond)
+		if event.CreatedAt.Equal(baseTime) && bytes.Compare(event.ID[:], lastID[:]) <= 0 {
+			event.CreatedAt = baseTime.Add(time.Microsecond)
 		}
 	}
 	return event
+}
+
+func loadTailState(ctx context.Context, store Store, tenantID string) (TailState, bool, error) {
+	if loader, ok := store.(TailLoader); ok {
+		tail, err := loader.LastTail(ctx, tenantID)
+		if err != nil {
+			return TailState{}, true, err
+		}
+		return tail, true, nil
+	}
+	hash, err := store.LastHash(ctx, tenantID)
+	if err != nil {
+		return TailState{}, false, err
+	}
+	return TailState{Hash: hash}, false, nil
 }
 
 func buildPreparedEvent(event Event, prevHash, hash, versionTag string) Event {
@@ -361,40 +414,66 @@ func buildPreparedEvent(event Event, prevHash, hash, versionTag string) Event {
 	return prepared
 }
 
-func (r *storeRecorder) recordLocked(ctx context.Context, store Store, st *tenantState, event Event, freshTail bool) error {
-	explicitPrev := event.PrevHash != ""
-	event = normalizeMonotonicEvent(st, event, explicitPrev)
+func isTailAhead(candTime time.Time, candID uuid.UUID, refTime time.Time, refID uuid.UUID) bool {
+	return candTime.After(refTime) || (candTime.Equal(refTime) && bytes.Compare(candID[:], refID[:]) > 0)
+}
 
+func (r *storeRecorder) recordInStore(ctx context.Context, store Store, st *tenantState, event Event, freshTail bool) (TailState, error) {
+	explicitPrev := event.PrevHash != ""
 	prevHash := event.PrevHash
+	refTime, refID := st.lastTime, st.lastID
+
 	if !explicitPrev {
 		if freshTail || !st.loaded {
-			tail, err := store.LastHash(ctx, event.TenantID)
+			tail, hasCoords, err := loadTailState(ctx, store, event.TenantID)
 			if err != nil {
-				return fmt.Errorf("audit: failed to load tail hash: %w", err)
+				return TailState{}, fmt.Errorf("audit: failed to load tail hash: %w", err)
 			}
-			st.lastHash = tail
-			st.loaded = true
+			prevHash = tail.Hash
+			if hasCoords {
+				tailTime := tail.CreatedAt.UTC().Truncate(time.Microsecond)
+				switch {
+				case freshTail && tail.Hash == "":
+					refTime, refID = time.Time{}, uuid.Nil
+				case !tailTime.IsZero() && (freshTail || isTailAhead(tailTime, tail.ID, refTime, refID)):
+					refTime = tailTime
+					refID = tail.ID
+				}
+			}
+		} else {
+			prevHash = st.lastHash
 		}
-		prevHash = st.lastHash
 	}
+
+	event = normalizeMonotonicEvent(refTime, refID, event, explicitPrev)
 
 	hash, err := r.codec.compute(prevHash, event)
 	if err != nil {
-		return err
+		return TailState{}, err
 	}
 
 	prepared := buildPreparedEvent(event, prevHash, hash, r.codec.tag)
 	if err := store.Append(ctx, prepared); err != nil {
-		return fmt.Errorf("audit: failed to append event: %w", err)
+		return TailState{}, fmt.Errorf("audit: failed to append event: %w", err)
 	}
 
-	if !explicitPrev {
-		st.lastHash = hash
-		st.loaded = true
-		st.lastTime = prepared.CreatedAt
-		st.lastID = prepared.ID
+	return TailState{
+		Hash:      hash,
+		CreatedAt: prepared.CreatedAt,
+		ID:        prepared.ID,
+	}, nil
+}
+
+func updateTenantState(st *tenantState, next TailState, err error) {
+	if err != nil {
+		st.loaded = false
+		st.lastHash = ""
+		return
 	}
-	return nil
+	st.loaded = true
+	st.lastHash = next.Hash
+	st.lastTime = next.CreatedAt
+	st.lastID = next.ID
 }
 
 // Record synchronously chains and persists event through the underlying Store.
@@ -408,15 +487,24 @@ func (r *storeRecorder) Record(ctx context.Context, event Event) error {
 	st := r.tenantState(event.TenantID)
 	if event.PrevHash == "" {
 		if locker, ok := r.store.(ChainLocker); ok {
+			var nextTail TailState
 			locked, lockErr := locker.LockTenant(ctx, event.TenantID, func(tx Store) error {
-				return r.recordLocked(ctx, tx, st, event, true)
+				var recErr error
+				nextTail, recErr = r.recordInStore(ctx, tx, st, event, true)
+				return recErr
 			})
-			if locked {
+			if locked || lockErr != nil {
+				updateTenantState(st, nextTail, lockErr)
 				return lockErr
 			}
 		}
 	}
-	return r.recordLocked(ctx, r.store, st, event, false)
+
+	nextTail, err := r.recordInStore(ctx, r.store, st, event, false)
+	if event.PrevHash == "" {
+		updateTenantState(st, nextTail, err)
+	}
+	return err
 }
 
 // RecordAsync dispatches an audit record into the bounded workerpool according to QueueFullPolicy.

@@ -46,7 +46,7 @@ func WithTableName(name string) Option {
 func WithLeaseDuration(d time.Duration) Option {
 	return func(s *Store) {
 		if d >= 5*time.Second {
-			s.leaseDuration = d
+			s.leaseDuration = d.Truncate(time.Millisecond)
 		} else if d > 0 {
 			s.leaseDuration = 5 * time.Second
 		}
@@ -91,9 +91,10 @@ type Store struct {
 }
 
 var (
-	_ outbox.RelayStore  = (*Store)(nil)
-	_ outbox.Rescheduler = (*Store)(nil)
-	_ outbox.Enqueuer    = (*Store)(nil)
+	_ outbox.RelayStore            = (*Store)(nil)
+	_ outbox.Rescheduler           = (*Store)(nil)
+	_ outbox.Enqueuer              = (*Store)(nil)
+	_ outbox.LeaseDurationProvider = (*Store)(nil)
 )
 
 // NewStore creates a validated PostgreSQL outbox Store backed by db.
@@ -122,6 +123,11 @@ func NewStore(db DBOperator, opts ...Option) (*Store, error) {
 	return s, nil
 }
 
+// LeaseDuration returns the configured PostgreSQL worker lease duration.
+func (s *Store) LeaseDuration() time.Duration {
+	return s.leaseDuration
+}
+
 func makeFencedSQL(updateClause, idCond, fencedCond string) fencedSQL {
 	return fencedSQL{
 		fenced:   updateClause + "\n\t\tWHERE " + fencedCond,
@@ -129,7 +135,7 @@ func makeFencedSQL(updateClause, idCond, fencedCond string) fencedSQL {
 	}
 }
 
-func buildFetchSQL(tableName string, leaseSecs int, withDedupe bool) string {
+func buildFetchSQL(tableName string, leaseMillis int64, withDedupe bool) string {
 	dedupeCol := ""
 	if withDedupe {
 		dedupeCol = "COALESCE(dedupe_key, ''), "
@@ -143,10 +149,10 @@ func buildFetchSQL(tableName string, leaseSecs int, withDedupe bool) string {
     FOR UPDATE SKIP LOCKED
 )
 UPDATE %s
-SET status = 'PROCESSING', locked_until = NOW() + INTERVAL '%ds', lease_token = gen_random_uuid()
+SET status = 'PROCESSING', locked_until = NOW() + INTERVAL '%d milliseconds', lease_token = gen_random_uuid()
 WHERE id IN (SELECT id FROM pending)
 RETURNING id, aggregate_type, aggregate_id, event_type, %spayload, retry_count, max_retries, status, locked_until, created_at, published_at, last_error, lease_token;`,
-		tableName, tableName, leaseSecs, dedupeCol)
+		tableName, tableName, leaseMillis, dedupeCol)
 }
 
 func (s *Store) precomputeQueries() {
@@ -156,7 +162,7 @@ func (s *Store) precomputeQueries() {
 			retry_count, max_retries, scheduled_at, next_retry_at, created_at
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 	`, s.tableName)
-	s.queries.fetch = buildFetchSQL(s.tableName, int(s.leaseDuration.Seconds()), s.dedupeKeySupport)
+	s.queries.fetch = buildFetchSQL(s.tableName, s.leaseDuration.Milliseconds(), s.dedupeKeySupport)
 
 	pubUpdate := fmt.Sprintf(`
 		UPDATE %s

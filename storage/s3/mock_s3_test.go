@@ -19,11 +19,12 @@ import (
 )
 
 type mockObject struct {
-	data         []byte
-	contentType  string
-	userMetadata map[string]string
-	etag         string
-	lastModified time.Time
+	data           []byte
+	contentType    string
+	userMetadata   map[string]string
+	checksumSHA256 string
+	etag           string
+	lastModified   time.Time
 }
 
 type mockMultipartUpload struct {
@@ -66,6 +67,20 @@ func (m *mockS3Server) close() {
 func (m *mockS3Server) setMissingBucket(bucket string) {
 	m.mu.Lock()
 	m.missingBuckets[bucket] = true
+	m.mu.Unlock()
+}
+
+func (m *mockS3Server) putRawObject(bucket, key, contentType string, data []byte, userMeta map[string]string, checksumSHA256 string) {
+	sum := md5.Sum(data) //nolint:gosec // S3 ETag format
+	m.mu.Lock()
+	m.objects[bucket+"/"+key] = mockObject{
+		data:           append([]byte(nil), data...),
+		contentType:    contentType,
+		userMetadata:   maps.Clone(userMeta),
+		checksumSHA256: checksumSHA256,
+		etag:           hex.EncodeToString(sum[:]),
+		lastModified:   time.Now().UTC(),
+	}
 	m.mu.Unlock()
 }
 
@@ -234,11 +249,12 @@ func (m *mockS3Server) handlePut(w http.ResponseWriter, r *http.Request, full st
 			return
 		}
 		cp := mockObject{
-			data:         append([]byte(nil), obj.data...),
-			contentType:  obj.contentType,
-			userMetadata: maps.Clone(obj.userMetadata),
-			etag:         obj.etag,
-			lastModified: time.Now().UTC(),
+			data:           append([]byte(nil), obj.data...),
+			contentType:    obj.contentType,
+			userMetadata:   maps.Clone(obj.userMetadata),
+			checksumSHA256: obj.checksumSHA256,
+			etag:           obj.etag,
+			lastModified:   time.Now().UTC(),
 		}
 		m.objects[full] = cp
 		m.mu.Unlock()
@@ -297,6 +313,9 @@ func (m *mockS3Server) handleGetOrHead(w http.ResponseWriter, r *http.Request, f
 	w.Header().Set("Content-Length", strconv.Itoa(len(obj.data)))
 	w.Header().Set("ETag", `"`+obj.etag+`"`)
 	w.Header().Set("Last-Modified", obj.lastModified.Format(http.TimeFormat))
+	if obj.checksumSHA256 != "" {
+		w.Header().Set("X-Amz-Checksum-Sha256", obj.checksumSHA256)
+	}
 	for k, v := range obj.userMetadata {
 		w.Header().Set("X-Amz-Meta-"+k, v)
 	}

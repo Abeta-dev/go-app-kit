@@ -325,7 +325,16 @@ func (s *LocalStore) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
-var _ Copier = (*LocalStore)(nil)
+var (
+	_ Copier              = (*LocalStore)(nil)
+	_ VerifiedSHA256Store = (*LocalStore)(nil)
+)
+
+// VerifiedSHA256 reports true because LocalStore computes SHA-256 internally while
+// staging object bytes on Put and never accepts client-supplied checksum metadata.
+func (s *LocalStore) VerifiedSHA256() bool {
+	return true
+}
 
 // Copy streams srcKey to dstKey on disk via atomic temp-file writes with zero full-object RAM buffering.
 func (s *LocalStore) Copy(ctx context.Context, srcKey, dstKey string) error {

@@ -6,10 +6,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
-	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -67,7 +67,7 @@ func WithMaxObjectBytes(limit int64) Option {
 	}
 }
 
-// WithKeyPrefix namespaces every object stored in the bucket under prefix (e.g., "tenants/acme/").
+// WithKeyPrefix namespaces every object stored in the bucket under prefix (e.g., "tenants/abeta/").
 func WithKeyPrefix(prefix string) Option {
 	return func(s *Store) error {
 		trimmed := strings.TrimRight(strings.TrimSpace(prefix), "/")
@@ -173,35 +173,50 @@ func mapS3Error(err error) error {
 	return err
 }
 
-func extractMetadata(raw map[string]string) (userMeta map[string]string, shaHex string) {
+func extractMetadata(raw map[string]string) map[string]string {
 	if len(raw) == 0 {
-		return nil, ""
+		return nil
 	}
 	out := make(map[string]string, len(raw))
 	for k, v := range raw {
 		lk := strings.ToLower(k)
 		lk = strings.TrimPrefix(lk, "x-amz-meta-")
+		// Never surface or trust mutable client-supplied x-amz-meta-sha256 metadata.
 		if lk == sha256MetaKey {
-			shaHex = strings.ToLower(strings.TrimSpace(v))
 			continue
 		}
 		out[lk] = v
 	}
 	if len(out) == 0 {
-		return nil, shaHex
+		return nil
 	}
-	return out, shaHex
+	return out
+}
+
+// parseServerVerifiedSHA256 decodes a single-part server-verified S3 x-amz-checksum-sha256
+// digest (base64-encoded 32-byte SHA-256) to lowercase hex. Multipart composite checksums
+// ("<base64>-<partCount>") and malformed values return "" so callers never trust an
+// unverified or non-whole-object digest.
+func parseServerVerifiedSHA256(info minio.ObjectInfo) string {
+	raw := strings.TrimSpace(info.ChecksumSHA256)
+	if raw == "" {
+		return ""
+	}
+	decoded, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil || len(decoded) != sha256.Size {
+		return ""
+	}
+	return hex.EncodeToString(decoded)
 }
 
 func objectInfoToMeta(callerKey string, info minio.ObjectInfo) storage.ObjectMeta {
-	meta, shaHex := extractMetadata(info.UserMetadata)
 	return storage.ObjectMeta{
 		Key:         callerKey,
 		ContentType: info.ContentType,
 		SizeBytes:   info.Size,
-		SHA256Hex:   shaHex,
+		SHA256Hex:   parseServerVerifiedSHA256(info),
 		CreatedAt:   info.LastModified.UTC(),
-		Metadata:    meta,
+		Metadata:    extractMetadata(info.UserMetadata),
 	}
 }
 
@@ -336,14 +351,10 @@ func (s *Store) Put(ctx context.Context, in storage.PutInput) (storage.ObjectMet
 	}
 	defer prep.cleanup()
 
-	uploadMeta := make(map[string]string, len(cleanMeta)+1)
-	maps.Copy(uploadMeta, cleanMeta)
-	uploadMeta[sha256MetaKey] = prep.shaHex
-
 	objectKey := s.fullKey(in.Key)
 	_, err = s.api.PutObject(ctx, s.bucket, objectKey, prep.reader, prep.size, minio.PutObjectOptions{
 		ContentType:  contentType,
-		UserMetadata: uploadMeta,
+		UserMetadata: cleanMeta,
 		PartSize:     s.partSize,
 	})
 	if err != nil {
@@ -416,7 +427,7 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 }
 
 // Copy performs a zero-RAM server-side S3 CopyObject within the configured bucket.
-// Existing user metadata (including sha256) is preserved on the destination object.
+// Existing user metadata is preserved on the destination object.
 // Note that S3's single-request CopyObject API is capped at 5 GiB per object.
 func (s *Store) Copy(ctx context.Context, srcKey, dstKey string) error {
 	if err := ctx.Err(); err != nil {

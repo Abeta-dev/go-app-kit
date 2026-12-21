@@ -138,18 +138,17 @@ func (q QuietHours) NextAllowedTimeIn(now time.Time, loc *time.Location) time.Ti
 		return now
 	}
 
-	year, month, day := local.Date()
-	if q.StartHour > q.EndHour && hour >= q.StartHour {
-		day++
-	}
-	candidate := time.Date(year, month, day, q.EndHour, 0, 0, 0, loc)
-	if !candidate.After(now) || q.isLocalHourQuiet(candidate.Hour()) {
-		if _, zoneEnd := candidate.ZoneBounds(); !zoneEnd.IsZero() {
-			candidate = zoneEnd.In(loc)
+	cur := local
+	for q.isLocalHourQuiet(cur.Hour()) {
+		rem := time.Hour -
+			time.Duration(cur.Minute())*time.Minute -
+			time.Duration(cur.Second())*time.Second -
+			time.Duration(cur.Nanosecond())
+		next := cur.Add(rem).In(loc)
+		if _, zoneEnd := cur.ZoneBounds(); !zoneEnd.IsZero() && zoneEnd.After(cur) && zoneEnd.Before(next) {
+			next = zoneEnd.In(loc)
 		}
-		if q.isLocalHourQuiet(candidate.Hour()) {
-			candidate = time.Date(year, month, day+1, q.EndHour, 0, 0, 0, loc)
-		}
+		cur = next
 	}
-	return candidate.UTC()
+	return cur.UTC()
 }

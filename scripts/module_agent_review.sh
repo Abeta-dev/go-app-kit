@@ -596,7 +596,7 @@ for agent in activated_agents:
             "cov_summary": cov_summary,
             "lint_summary": lint_summary,
             "domain_summary": domain_summary,
-            "verdict": "✅ **APPROVED**" if agent_passed else "❌ **CHANGES REQUESTED**",
+            "verdict": "✅ **PASSED**" if agent_passed else "❌ **CHANGES REQUESTED**",
             "passed": agent_passed,
         }
     )
@@ -833,10 +833,82 @@ sec_result_cell = (
     else f"❌ FAIL ({'; '.join(sec_issues)})"
 )
 
+# 5e. @hygiene-auditor (Tracking Prefix & Forbidden Brand Hygiene Gate on Changed Files)
+hygiene_ok = True
+hygiene_issues = []
+tracking_prefix_rx = re.compile(
+    r"(?:"
+    + r"(?<![A-Za-z0-9_])(?:"
+    + "G" + "L|" + "R" + "L|" + "A" + "K|" + "U" + "P"
+    + r")-\d+"
+    + r"|(?<![A-Za-z0-9_])" + "A" + "B-" + "HR-"
+    + r"|(?:^|(?<=[^A-Za-z])|(?<=[a-z]))(?i:" + "pha" + "se)[-_]?0(?![0-9])"
+    + r")"
+)
+forbidden_brand_ci_rx = re.compile(
+    r"(?:"
+    + "|".join(
+        [
+            "blin" + "kit",
+            "grof" + "er",
+            "deliv" + "erit",
+            "pin" + "deal",
+            "influe" + "nceum",
+        ]
+    )
+    + r")",
+    re.IGNORECASE,
+)
+forbidden_brand_cs_rx = re.compile(r"(?<![A-Za-z0-9_])" + "U" + "H" + r"(?![A-Za-z0-9_])")
+hygiene_skip_files = {
+    "scripts/module_agent_review.sh",
+    "scripts/check_docs_guardrails.sh",
+    "scripts/check_version.sh",
+    "scripts/check_brand_hygiene.sh",
+}
+hygiene_binary_exts = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".woff", ".woff2", ".pdf", ".zip", ".sum")
+
+for cpath in changed_files:
+    if cpath in hygiene_skip_files or cpath.endswith(hygiene_binary_exts):
+        continue
+    if tracking_prefix_rx.search(cpath):
+        hygiene_ok = False
+        hygiene_issues.append(f"{cpath}: forbidden tracking-prefix path segment")
+    if not os.path.isfile(cpath):
+        continue
+    try:
+        with open(cpath, "r", encoding="utf-8") as cf:
+            content = cf.read()
+    except (UnicodeDecodeError, OSError):
+        continue
+    for line_no, raw_line in enumerate(content.splitlines(), start=1):
+        if tracking_prefix_rx.search(raw_line):
+            hygiene_ok = False
+            hygiene_issues.append(f"{cpath}:{line_no}: forbidden internal tracking prefix detected")
+        if forbidden_brand_ci_rx.search(raw_line) or forbidden_brand_cs_rx.search(raw_line):
+            hygiene_ok = False
+            hygiene_issues.append(f"{cpath}:{line_no}: forbidden third-party/legacy brand name detected")
+
+if not hygiene_ok:
+    overall_passed = False
+    failure_diagnostics.append(
+        {
+            "agent": "@hygiene-auditor",
+            "category": "Tracking Prefix & Brand Hygiene Gate (Changed Files)",
+            "details": "\n".join(hygiene_issues[:50]),
+        }
+    )
+
+hygiene_result_cell = (
+    f"✅ PASS (0 tracking-prefix or brand-name leaks across {len(changed_files)} changed file(s))"
+    if hygiene_ok
+    else f"❌ FAIL ({len(hygiene_issues)} hygiene violation(s) in changed files)"
+)
+
 # Build Markdown Report
 lines = ["<!-- abeta-module-agent-review -->"]
 if overall_passed:
-    lines.append("## 🛡️ Module Code-Owner Agent Review: ✅ APPROVED BY MODULE CODE-OWNER AGENTS")
+    lines.append("## 🛡️ Module Code-Owner Agent Review: ✅ STATIC & MODULE GATES PASSED (0 Unresolved Threads)")
 else:
     lines.append("## 🛡️ Module Code-Owner Agent Review: ❌ CHANGES REQUESTED BY MODULE CODE-OWNER AGENTS")
 
@@ -880,6 +952,9 @@ lines.append(
 )
 lines.append(
     f"| **`@security-auditor`** (Supply-Chain, Node 24 & Secret Gate) | `.github/workflows/*.yml` | 40-char commit SHA pinning across all `{len(wf_files)}` GitHub Actions workflows and `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true` enforcement | {sec_result_cell} |"
+)
+lines.append(
+    f"| **`@hygiene-auditor`** (Tracking Prefix & Brand Hygiene Gate) | `{len(changed_files)}` changed file(s) | Zero internal tracking prefixes and zero forbidden third-party/legacy brand references across changed paths and contents | {hygiene_result_cell} |"
 )
 lines.append("")
 

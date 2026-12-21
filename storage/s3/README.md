@@ -46,7 +46,7 @@ func wire(ctx context.Context, endpoint, accessKey, secretKey string) (*s3store.
 	if err != nil {
 		return nil, err
 	}
-	return s3store.NewStore(client, "app-artifacts", s3store.WithKeyPrefix("tenants/acme/"))
+	return s3store.NewStore(client, "app-artifacts", s3store.WithKeyPrefix("tenants/abeta/"))
 }
 ```
 

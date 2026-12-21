@@ -128,7 +128,7 @@ func TestNewClient_FailClosedTLS_And_EndpointValidation(t *testing.T) {
 	st, err := NewStore(client, "bucket",
 		nil,
 		WithMaxObjectBytes(1024),
-		WithKeyPrefix("tenants/acme/"),
+		WithKeyPrefix("tenants/abeta/"),
 		WithClock(nil),
 		WithClock(func() time.Time { return fixedNow }),
 	)
@@ -234,8 +234,63 @@ func TestStore_Security_MetadataSanitization_PoC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Head failed: %v", err)
 	}
-	if headMeta.SHA256Hex != wantSHA || headMeta.Metadata["owner-id"] != "org-7" || headMeta.Metadata["tag_v1.0"] != "finance" {
-		t.Fatalf("Head metadata mismatch: %+v", headMeta)
+	if headMeta.SHA256Hex != "" || headMeta.Metadata["owner-id"] != "org-7" || headMeta.Metadata["tag_v1.0"] != "finance" {
+		t.Fatalf("Head metadata mismatch (expected empty SHA256Hex without server-verified checksum): %+v", headMeta)
+	}
+
+	// Security regression: client-forged x-amz-meta-sha256 on a direct presigned PUT
+	// MUST NEVER populate ObjectMeta.SHA256Hex and MUST NOT bypass ScopedStore.Promote!
+	benignBytes := []byte("approved-clean-invoice-pdf")
+	benignSum := sha256.Sum256(benignBytes)
+	benignSHA := hex.EncodeToString(benignSum[:])
+	maliciousBytes := []byte("attacker-forged-malware-payload")
+
+	srv.putRawObject("private-bucket", "private/staging/forged.pdf", "application/pdf", maliciousBytes, map[string]string{
+		"sha256": benignSHA,
+		"source": "presigned-put",
+	}, "")
+
+	forgedHead, err := st.Head(ctx, "private/staging/forged.pdf")
+	if err != nil {
+		t.Fatalf("Head forged object: %v", err)
+	}
+	if forgedHead.SHA256Hex != "" {
+		t.Fatalf("forged x-amz-meta-sha256 MUST NOT populate SHA256Hex, got %q", forgedHead.SHA256Hex)
+	}
+	if _, leaked := forgedHead.Metadata["sha256"]; leaked {
+		t.Fatalf("forged x-amz-meta-sha256 must not leak into ObjectMeta.Metadata")
+	}
+
+	scopedForged, err := NewScopedStore(client, ScopedConfig{
+		PublicBucket:  "private-bucket",
+		PrivateBucket: "private-bucket",
+	})
+	if err != nil {
+		t.Fatalf("NewScopedStore forged: %v", err)
+	}
+	if _, err := scopedForged.Promote(ctx, "private/staging/forged.pdf", "public/live/forged.pdf", benignSHA); !errors.Is(err, storage.ErrChecksumMismatch) {
+		t.Fatalf("Promote MUST reject forged x-amz-meta-sha256 with ErrChecksumMismatch, got %v", err)
+	}
+	if _, err := st.Head(ctx, "public/live/forged.pdf"); !errors.Is(err, storage.ErrObjectNotFound) {
+		t.Fatalf("forged payload must never be promoted to public/, Head err=%v", err)
+	}
+
+	// Server-verified x-amz-checksum-sha256 (32-byte base64) IS surfaced cleanly as lowercase hex.
+	verifiedB64 := base64.StdEncoding.EncodeToString(benignSum[:])
+	srv.putRawObject("private-bucket", "docs/server-verified.pdf", "application/pdf", benignBytes, nil, verifiedB64)
+	verifiedHead, err := st.Head(ctx, "docs/server-verified.pdf")
+	if err != nil {
+		t.Fatalf("Head server-verified: %v", err)
+	}
+	if verifiedHead.SHA256Hex != benignSHA {
+		t.Fatalf("expected server-verified SHA256Hex %q, got %q", benignSHA, verifiedHead.SHA256Hex)
+	}
+	// Composite multipart checksum ("<b64>-2") or malformed base64 must return "".
+	if got := parseServerVerifiedSHA256(minio.ObjectInfo{ChecksumSHA256: verifiedB64 + "-2"}); got != "" {
+		t.Fatalf("multipart composite checksum must not be treated as whole-object SHA-256, got %q", got)
+	}
+	if got := parseServerVerifiedSHA256(minio.ObjectInfo{ChecksumSHA256: base64.StdEncoding.EncodeToString([]byte("short"))}); got != "" {
+		t.Fatalf("wrong-length checksum must return empty string, got %q", got)
 	}
 }
 
@@ -434,7 +489,7 @@ func TestStore_Put_StreamingSeekable_And_SpillToTempFile(t *testing.T) {
 	}
 	gotSpill, _ := io.ReadAll(rc2)
 	_ = rc2.Close()
-	if !bytes.Equal(gotSpill, spilledPayload) || gotMeta2.SHA256Hex != spilledHex {
+	if !bytes.Equal(gotSpill, spilledPayload) || gotMeta2.SHA256Hex != "" {
 		t.Fatalf("spilled round-trip mismatch: len=%d sha=%q", len(gotSpill), gotMeta2.SHA256Hex)
 	}
 
@@ -575,7 +630,7 @@ func TestStore_SpecialKeys_CRUD_Copy_And_Multipart(t *testing.T) {
 	}
 	got, readErr := io.ReadAll(rc)
 	_ = rc.Close()
-	if readErr != nil || !bytes.Equal(got, payload) || copiedMeta.SHA256Hex != wantSHA || copiedMeta.Metadata["owner"] != "qa" {
+	if readErr != nil || !bytes.Equal(got, payload) || copiedMeta.SHA256Hex != "" || copiedMeta.Metadata["owner"] != "qa" {
 		t.Fatalf("unexpected copied special object: got=%q meta=%+v err=%v", got, copiedMeta, readErr)
 	}
 	if err := st.Delete(ctx, srcKey); err != nil {
@@ -617,7 +672,7 @@ func TestStore_SpecialKeys_CRUD_Copy_And_Multipart(t *testing.T) {
 	}
 	gotMP, err := io.ReadAll(rcMP)
 	_ = rcMP.Close()
-	if err != nil || !bytes.Equal(gotMP, mpPayload) || gotMPMeta.SHA256Hex != mpSHA || gotMPMeta.Metadata["mode"] != "multipart" {
+	if err != nil || !bytes.Equal(gotMP, mpPayload) || gotMPMeta.SHA256Hex != "" || gotMPMeta.Metadata["mode"] != "multipart" {
 		t.Fatalf("multipart round-trip mismatch: len=%d sha=%q meta=%+v err=%v", len(gotMP), gotMPMeta.SHA256Hex, gotMPMeta.Metadata, err)
 	}
 }
@@ -818,13 +873,13 @@ func TestScopedStore_SharedAndDualBucket_TenantPrefixPublicURL(t *testing.T) {
 		PublicBucket:  "shared-bkt",
 		PrivateBucket: "shared-bkt",
 		PublicBaseURL: "https://cdn.example.com/files/",
-		TenantPrefix:  "tenants/acme corp/",
+		TenantPrefix:  "tenants/abeta cloud/",
 	})
 	if err != nil {
 		t.Fatalf("NewScopedStore spaced tenant: %v", err)
 	}
 	spacedURL, err := spacedTenant.PublicURL("public/live/a.pdf")
-	if err != nil || spacedURL != "https://cdn.example.com/files/tenants/acme%20corp/public/live/a.pdf" {
+	if err != nil || spacedURL != "https://cdn.example.com/files/tenants/abeta%20cloud/public/live/a.pdf" {
 		t.Fatalf("unexpected escaped PublicURL: %q err=%v", spacedURL, err)
 	}
 
@@ -920,11 +975,11 @@ func TestStore_ErrorAndValidationBranches(t *testing.T) {
 	if mapS3Error(nil) != nil {
 		t.Fatalf("expected nil for nil error")
 	}
-	if _, sha := extractMetadata(nil); sha != "" {
-		t.Fatalf("expected empty sha for nil metadata")
+	if meta := extractMetadata(nil); meta != nil {
+		t.Fatalf("expected nil metadata for nil input, got %v", meta)
 	}
-	if meta, sha := extractMetadata(map[string]string{"x-amz-meta-sha256": "ABC"}); meta != nil || sha != "abc" {
-		t.Fatalf("expected only sha extracted, got meta=%v sha=%q", meta, sha)
+	if meta := extractMetadata(map[string]string{"x-amz-meta-sha256": "ABC"}); meta != nil {
+		t.Fatalf("expected reserved x-amz-meta-sha256 stripped, got meta=%v", meta)
 	}
 
 	st, _ := newStoreWithAPI(fakeObjectAPI{

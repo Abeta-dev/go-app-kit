@@ -28,7 +28,7 @@ type DBOperator interface {
 
 // TxBeginner is optionally implemented by *pgxpool.Pool and *pgx.Conn so Store can
 // serialize multi-replica tail lookup + append inside a single PostgreSQL transaction
-// protected by pg_advisory_xact_lock(hashtext(tenant_id)).
+// protected by pg_advisory_xact_lock(hashtextextended('audit:<table>:' || tenant_id, 0)).
 type TxBeginner interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 }
@@ -49,7 +49,7 @@ func WithTableName(name string) Option {
 }
 
 // WithAdvisoryLock explicitly enables or disables PostgreSQL per-tenant advisory
-// transaction locking (SELECT pg_advisory_xact_lock(hashtext($1))) in LockTenant.
+// transaction locking (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) in LockTenant.
 // When db implements TxBeginner (such as *pgxpool.Pool or *pgx.Conn), advisory locking
 // is enabled automatically by default; pass WithAdvisoryLock(true) when wrapping an
 // already-open pgx.Tx to acquire the lock inside the caller's transaction.
@@ -60,8 +60,8 @@ func WithAdvisoryLock(enable bool) Option {
 	}
 }
 
-// Store implements audit.Store and audit.ChainLocker backed by a range-partitioned
-// PostgreSQL audit_logs table.
+// Store implements audit.Store, audit.TailLoader, and audit.ChainLocker backed by a
+// range-partitioned PostgreSQL audit_logs table.
 type Store struct {
 	db              DBOperator
 	tableName       string
@@ -75,10 +75,18 @@ type Store struct {
 
 var (
 	_ audit.Store       = (*Store)(nil)
+	_ audit.TailLoader  = (*Store)(nil)
 	_ audit.ChainLocker = (*Store)(nil)
 )
 
-const advisoryLockQuery = `SELECT pg_advisory_xact_lock(hashtext($1))`
+const (
+	advisoryLockQuery = `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`
+	rollbackTimeout   = 3 * time.Second
+)
+
+func (s *Store) advisoryLockKey(tenantID string) string {
+	return "audit:" + s.tableName + ":" + tenantID
+}
 
 // NewStore creates a PostgreSQL audit.Store adapter backed by db.
 func NewStore(db DBOperator, opts ...Option) (*Store, error) {
@@ -114,11 +122,11 @@ func NewStore(db DBOperator, opts ...Option) (*Store, error) {
 		)
 	`, s.tableName)
 	s.tailQuery = fmt.Sprintf(
-		`SELECT COALESCE(metadata->>'hash', '') FROM %s WHERE COALESCE(metadata->>'tenant_id', '') = '' AND COALESCE(metadata->>'hash', '') <> '' ORDER BY created_at DESC, id DESC LIMIT 1`,
+		`SELECT COALESCE(metadata->>'hash', ''), created_at, id FROM %s WHERE COALESCE(metadata->>'tenant_id', '') = '' AND COALESCE(metadata->>'hash', '') <> '' ORDER BY created_at DESC, id DESC LIMIT 1`,
 		s.tableName,
 	)
 	s.tenantTailQuery = fmt.Sprintf(
-		`SELECT COALESCE(metadata->>'hash', '') FROM %s WHERE metadata->>'tenant_id' = $1 AND COALESCE(metadata->>'hash', '') <> '' ORDER BY created_at DESC, id DESC LIMIT 1`,
+		`SELECT COALESCE(metadata->>'hash', ''), created_at, id FROM %s WHERE COALESCE(metadata->>'tenant_id', '') = $1 AND COALESCE(metadata->>'hash', '') <> '' ORDER BY created_at DESC, id DESC LIMIT 1`,
 		s.tableName,
 	)
 
@@ -134,18 +142,20 @@ func (s *Store) withOperator(op DBOperator) *Store {
 }
 
 // LockTenant implements audit.ChainLocker, serializing multi-replica audit appends
-// per tenant via pg_advisory_xact_lock(hashtext(tenant_id)).
+// per tenant via 64-bit namespaced pg_advisory_xact_lock(hashtextextended($1, 0)).
 //
 // When advisory locking is enabled and db implements TxBeginner, LockTenant opens a
 // PostgreSQL transaction, acquires the per-tenant advisory lock, executes fn against a
-// transaction-bound Store, and commits atomically (rolling back on error). When
-// WithAdvisoryLock(true) is configured on an existing transaction operator, it acquires
-// the advisory lock on s.db directly and executes fn(s). Otherwise it returns (false, nil).
+// transaction-bound Store, and commits atomically (rolling back with a bounded
+// context.WithoutCancel timeout on error). When WithAdvisoryLock(true) is configured
+// on an existing transaction operator, it acquires the advisory lock on s.db directly
+// and executes fn(s). Otherwise it returns (false, nil).
 func (s *Store) LockTenant(ctx context.Context, tenantID string, fn func(tx audit.Store) error) (bool, error) {
 	if !s.advisoryLock {
 		return false, nil
 	}
 
+	lockKey := s.advisoryLockKey(tenantID)
 	if beginner, ok := s.db.(TxBeginner); ok {
 		tx, err := beginner.Begin(ctx)
 		if err != nil {
@@ -154,11 +164,13 @@ func (s *Store) LockTenant(ctx context.Context, tenantID string, fn func(tx audi
 		committed := false
 		defer func() {
 			if !committed {
-				_ = tx.Rollback(ctx)
+				rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+				defer cancel()
+				_ = tx.Rollback(rbCtx)
 			}
 		}()
 
-		if _, err := tx.Exec(ctx, advisoryLockQuery, tenantID); err != nil {
+		if _, err := tx.Exec(ctx, advisoryLockQuery, lockKey); err != nil {
 			return true, fmt.Errorf("audit/pgstore: failed to acquire tenant advisory lock: %w", err)
 		}
 		if err := fn(s.withOperator(tx)); err != nil {
@@ -171,7 +183,7 @@ func (s *Store) LockTenant(ctx context.Context, tenantID string, fn func(tx audi
 		return true, nil
 	}
 
-	if _, err := s.db.Exec(ctx, advisoryLockQuery, tenantID); err != nil {
+	if _, err := s.db.Exec(ctx, advisoryLockQuery, lockKey); err != nil {
 		return true, fmt.Errorf("audit/pgstore: failed to acquire tenant advisory lock: %w", err)
 	}
 	return true, fn(s)
@@ -245,9 +257,11 @@ func (s *Store) Append(ctx context.Context, event audit.Event) error {
 	return nil
 }
 
-// LastHash loads the most recent persisted non-empty audit hash for tenantID
-// (or the global chain when tenantID is empty). Returns ("", nil) when no prior rows exist.
-func (s *Store) LastHash(ctx context.Context, tenantID string) (string, error) {
+// LastTail implements audit.TailLoader, returning the most recent persisted non-empty
+// audit hash together with its monotonic ordering coordinates (CreatedAt, ID) for
+// tenantID (or the global chain when tenantID is empty). Returns a zero TailState when
+// no prior rows exist.
+func (s *Store) LastTail(ctx context.Context, tenantID string) (audit.TailState, error) {
 	var row pgx.Row
 	if tenantID != "" {
 		row = s.db.QueryRow(ctx, s.tenantTailQuery, tenantID)
@@ -255,14 +269,25 @@ func (s *Store) LastHash(ctx context.Context, tenantID string) (string, error) {
 		row = s.db.QueryRow(ctx, s.tailQuery)
 	}
 
-	var tail string
-	if err := row.Scan(&tail); err != nil {
+	var tail audit.TailState
+	if err := row.Scan(&tail.Hash, &tail.CreatedAt, &tail.ID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
+			return audit.TailState{}, nil
 		}
-		return "", fmt.Errorf("audit/pgstore: failed to query tail hash: %w", err)
+		return audit.TailState{}, fmt.Errorf("audit/pgstore: failed to query tail hash: %w", err)
 	}
+	tail.CreatedAt = tail.CreatedAt.UTC().Truncate(time.Microsecond)
 	return tail, nil
+}
+
+// LastHash loads the most recent persisted non-empty audit hash for tenantID
+// (or the global chain when tenantID is empty). Returns ("", nil) when no prior rows exist.
+func (s *Store) LastHash(ctx context.Context, tenantID string) (string, error) {
+	tail, err := s.LastTail(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	return tail.Hash, nil
 }
 
 // DecodeJSONMap decodes a PostgreSQL JSONB object column (such as before_state or

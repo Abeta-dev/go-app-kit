@@ -40,9 +40,10 @@ type MemoryStore struct {
 }
 
 var (
-	_ RelayStore  = (*MemoryStore)(nil)
-	_ Enqueuer    = (*MemoryStore)(nil)
-	_ Rescheduler = (*MemoryStore)(nil)
+	_ RelayStore            = (*MemoryStore)(nil)
+	_ Enqueuer              = (*MemoryStore)(nil)
+	_ Rescheduler           = (*MemoryStore)(nil)
+	_ LeaseDurationProvider = (*MemoryStore)(nil)
 )
 
 // NewMemoryStore constructs an initialized MemoryStore.
@@ -57,6 +58,11 @@ func NewMemoryStore(opts ...MemoryStoreOption) *MemoryStore {
 		}
 	}
 	return s
+}
+
+// LeaseDuration returns the configured lease duration granted by FetchPendingBatch.
+func (s *MemoryStore) LeaseDuration() time.Duration {
+	return s.leaseDuration
 }
 
 func cloneOutboxEvent(e Event) Event {

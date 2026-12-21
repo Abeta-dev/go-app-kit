@@ -80,6 +80,13 @@ func newOutboxStore(c collection, opts ...OutboxOption) *OutboxStore {
 	return s
 }
 
+// LeaseDuration returns the configured lease duration granted per fetched event.
+// It satisfies outbox's optional LeaseDurationProvider capability interface so
+// outbox.NewRelay validates that the store's lease strictly exceeds PublishTimeout.
+func (s *OutboxStore) LeaseDuration() time.Duration {
+	return s.lease
+}
+
 func (s *OutboxStore) currentTime() time.Time {
 	if s.now != nil {
 		return s.now().UTC()
@@ -432,6 +439,9 @@ func (t transitionUpdate) build(extraUnset ...string) any {
 	if t.serverPipeline {
 		unsetFields := make(bson.A, 0, len(t.unset)+len(extraUnset))
 		for _, f := range t.unset {
+			unsetFields = append(unsetFields, f)
+		}
+		for _, f := range extraUnset {
 			unsetFields = append(unsetFields, f)
 		}
 		return bson.A{
