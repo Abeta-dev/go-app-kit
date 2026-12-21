@@ -6,9 +6,9 @@
 
 | Version Series | Security Updates        | Status                                    |
 | -------------- | ----------------------- | ----------------------------------------- |
-| 0.18.x         | :white_check_mark: Yes  | **Active / Current** (currently v0.18.0)  |
-| 0.17.x         | :white_check_mark: Yes  | Maintenance                               |
-| < 0.17.0       | :x: No                  | End-of-Life                               |
+| 0.19.x         | :white_check_mark: Yes  | **Active / Current** (currently v0.19.0)  |
+| 0.18.x         | :white_check_mark: Yes  | Maintenance                               |
+| < 0.18.0       | :x: No                  | End-of-Life                               |
 
 ---
 
@@ -68,7 +68,7 @@ As a focused engineering team, we commit to the following response timeline:
 
 ### 4. Object Storage & Presigned URLs (`storage`)
 - **Dual-Scope Public/Private Isolation (`ScopedStore`)**: `NewScopedStore` enforces strict non-overlapping key prefix routing (`public/` vs. `private/`), rejecting unscoped keys and preventing `PublicURL` from ever exposing private object keys (`ErrScopeViolation`).
-- **Bounded Checksum-Verified Staged Promotion (`Promote`)**: `ScopedStore.Promote` validates source and destination keys, reads staged payloads through a bounded `io.LimitReader` capped to the destination store's maximum object size (`ErrObjectTooLarge`), verifies the computed SHA-256 digest in constant time (`hmac.Equal`) against non-empty `expectedSHA256` (failing closed on whitespace-only digests with `ErrChecksumMismatch`), and only removes the staged source after durable destination writes succeed.
+- **Bounded Checksum-Verified Staged Promotion (`Promote`) & Header Hygiene (`ErrInvalidCacheControl`)**: `ScopedStore.Promote` validates source and destination keys, checks `MaxObjectBytes` via `Head` before zero-RAM same-store (`Copier`) or cross-bucket (`CrossBucketCopier`) server-side copies (falling back to a bounded `io.LimitReader` capped to the destination store's maximum object size with `ErrObjectTooLarge`), verifies the computed SHA-256 digest in constant time (`hmac.Equal`) against non-empty `expectedSHA256` (failing closed on whitespace-only digests with `ErrChecksumMismatch`), rejects control/BiDi characters in `CacheControl` (`ErrInvalidCacheControl`), and only removes the staged source after durable destination writes succeed.
 - **Attachment-Safe Presigned Downloads & HMAC Canonicalization Hardening (`ValidateKey`, `PresignGetWithOptions`, `VerifyPresignedURL`, `ErrInvalidSignature`)**: `ValidateKey` blocks traversal segments, backslashes, ASCII control characters (including null bytes and `\r\n`), and `?`/`#` delimiters so canonical HMAC signing inputs cannot be smuggled across fields; `PresignGetWithOptions` strips control characters, Unicode bidi overrides, quotes, semicolons, and path-traversal segments from `Content-Disposition` filenames, percent-encodes key segments, signs `response-content-disposition` and `response-content-type` inside the canonical HMAC-SHA256 digest, and `VerifyPresignedURL` returns `ErrInvalidSignature` on tampered signatures, malformed query strings, control characters, or duplicate signed query parameters (HPP).
 
 ### 5. Data Export (`export`)

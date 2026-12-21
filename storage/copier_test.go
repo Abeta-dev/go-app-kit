@@ -181,7 +181,7 @@ func (s *spyCopierStore) Head(ctx context.Context, key string) (ObjectMeta, erro
 		return s.headHook(ctx, key)
 	}
 	meta, err := s.Store.Head(ctx, key)
-	if err == nil && s.overrideBytes > 0 {
+	if err == nil && s.overrideBytes != 0 {
 		meta.SizeBytes = s.overrideBytes
 	}
 	return meta, err
@@ -388,6 +388,113 @@ func TestScopedStore_Promote_CopierFastPathAndFallbacks(t *testing.T) {
 		t.Fatalf("pre-existing dstKey was overwritten on failed Promote: got %q", keptBytes)
 	}
 
+	// 2e. Security PoC: Store WITHOUT VerifiedSHA256Store (e.g. S3 mutable x-amz-meta-sha256)
+	// cannot bypass expectedSHA256 via spoofed Head().SHA256Hex — must stream-hash and fail closed!
+	spy.verifiedSHA256 = false
+	_, _ = scoped.Put(ctx, PutInput{
+		Key:         "private/staging/spoofed.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader([]byte("tampered-presigned-put-bytes")),
+	})
+	copyCallsBeforeSpoof := spy.copyCalls
+	getCallsBeforeSpoof := spy.getCalls
+	spy.headHook = func(ctx context.Context, key string) (ObjectMeta, error) {
+		m, err := baseMem.Head(ctx, key)
+		if key == "private/staging/spoofed.pdf" && err == nil {
+			m.SHA256Hex = hexSum // spoofed user metadata matching expectedSHA256
+		}
+		return m, err
+	}
+	if _, err := scoped.Promote(ctx, "private/staging/spoofed.pdf", "public/live/spoofed.pdf", hexSum); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("unverified store with spoofed Head SHA256Hex must fail with ErrChecksumMismatch, got %v", err)
+	}
+	spy.headHook = nil
+	spy.verifiedSHA256 = true
+	if spy.copyCalls != copyCallsBeforeSpoof || spy.getCalls != getCallsBeforeSpoof+1 {
+		t.Fatalf("unverified store must skip Copy and stream-hash payload: copy=%d->%d get=%d->%d",
+			copyCallsBeforeSpoof, spy.copyCalls, getCallsBeforeSpoof, spy.getCalls)
+	}
+	if _, err := baseMem.Head(ctx, "public/live/spoofed.pdf"); !errors.Is(err, ErrObjectNotFound) {
+		t.Fatalf("tampered object must never be written to destination, got %v", err)
+	}
+
+	// 2f. Unknown negative srcMeta.SizeBytes falls back to bounded streaming instead of bypassing MaxObjectBytes.
+	_, _ = scoped.Put(ctx, PutInput{
+		Key:         "private/staging/negsize.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader(payload),
+	})
+	getCallsBeforeNeg := spy.getCalls
+	spy.overrideBytes = -1
+	if _, err := scoped.Promote(ctx, "private/staging/negsize.pdf", "public/live/negsize.pdf", ""); err != nil {
+		t.Fatalf("Promote with negative Head size must fall back to bounded streaming: %v", err)
+	}
+	spy.overrideBytes = 0
+	if spy.getCalls != getCallsBeforeNeg+1 {
+		t.Fatalf("expected streaming fallback when srcMeta.SizeBytes < 0")
+	}
+
+	// 2g. Non-ErrObjectNotFound dstStore.Head error propagates immediately without downloading payload.
+	_, _ = scoped.Put(ctx, PutInput{
+		Key:         "private/staging/dstheaderr.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader(payload),
+	})
+	simDstHeadErr := errors.New("access denied")
+	getCallsBeforeDstErr := spy.getCalls
+	copyCallsBeforeDstErr := spy.copyCalls
+	spy.headHook = func(ctx context.Context, key string) (ObjectMeta, error) {
+		if key == "public/live/dstheaderr.pdf" {
+			return ObjectMeta{}, simDstHeadErr
+		}
+		return baseMem.Head(ctx, key)
+	}
+	if _, err := scoped.Promote(ctx, "private/staging/dstheaderr.pdf", "public/live/dstheaderr.pdf", hexSum); !errors.Is(err, simDstHeadErr) {
+		t.Fatalf("expected simDstHeadErr immediately, got %v", err)
+	}
+	spy.headHook = nil
+	if spy.getCalls != getCallsBeforeDstErr || spy.copyCalls != copyCallsBeforeDstErr {
+		t.Fatalf("non-NotFound dst Head error must not download or copy: get=%d->%d copy=%d->%d",
+			getCallsBeforeDstErr, spy.getCalls, copyCallsBeforeDstErr, spy.copyCalls)
+	}
+
+	// 2h. Cleanup Delete failures in verifyCopiedDestination propagate instead of being swallowed.
+	simCleanupErr := errors.New("cleanup delete failed")
+	spy.headHook = func(ctx context.Context, key string) (ObjectMeta, error) {
+		m, err := baseMem.Head(ctx, key)
+		if key == "public/live/cleanup-empty.pdf" && err == nil {
+			m.SHA256Hex = ""
+		}
+		return m, err
+	}
+	spy.deleteHook = func(ctx context.Context, key string) error {
+		if key == "public/live/cleanup-empty.pdf" {
+			return simCleanupErr
+		}
+		return baseMem.Delete(ctx, key)
+	}
+	if _, err := scoped.Promote(ctx, "private/staging/dstheaderr.pdf", "public/live/cleanup-empty.pdf", hexSum); !errors.Is(err, simCleanupErr) {
+		t.Fatalf("expected cleanup Delete error on empty dst SHA256Hex, got %v", err)
+	}
+	spy.headHook = func(ctx context.Context, key string) (ObjectMeta, error) {
+		m, err := baseMem.Head(ctx, key)
+		if key == "public/live/cleanup-mismatch.pdf" && err == nil {
+			m.SHA256Hex = strings.Repeat("b", 64)
+		}
+		return m, err
+	}
+	spy.deleteHook = func(ctx context.Context, key string) error {
+		if key == "public/live/cleanup-mismatch.pdf" {
+			return simCleanupErr
+		}
+		return baseMem.Delete(ctx, key)
+	}
+	if _, err := scoped.Promote(ctx, "private/staging/dstheaderr.pdf", "public/live/cleanup-mismatch.pdf", hexSum); !errors.Is(err, ErrChecksumMismatch) || !errors.Is(err, simCleanupErr) {
+		t.Fatalf("expected joined ErrChecksumMismatch and cleanup error, got %v", err)
+	}
+	spy.headHook = nil
+	spy.deleteHook = nil
+
 	// 3. Copy error, dst Head error, and src Delete error on Copier path
 	_, _ = scoped.Put(ctx, PutInput{
 		Key:         "private/staging/errs.pdf",
@@ -537,4 +644,317 @@ func TestScopedStore_Promote_CopierFastPathAndFallbacks(t *testing.T) {
 		t.Fatalf("expected joined headBoom + cleanupErr, got %v", joinedHeadErr)
 	}
 	_ = time.Second
+}
+
+type spyCrossBucketStore struct {
+	*MemoryStore
+	canCopy    bool
+	defaultCC  string
+	copyCalls  int
+	getCalls   int
+	copyErr    error
+	lastSrcKey string
+	lastDstKey string
+}
+
+func (s *spyCrossBucketStore) DefaultCacheControl() string {
+	return s.defaultCC
+}
+
+func (s *spyCrossBucketStore) Put(ctx context.Context, in PutInput) (ObjectMeta, error) {
+	if strings.TrimSpace(in.CacheControl) == "" && s.defaultCC != "" {
+		in.CacheControl = s.defaultCC
+	}
+	return s.MemoryStore.Put(ctx, in)
+}
+
+func (s *spyCrossBucketStore) Get(ctx context.Context, key string) (io.ReadCloser, ObjectMeta, error) {
+	s.getCalls++
+	return s.MemoryStore.Get(ctx, key)
+}
+
+func (s *spyCrossBucketStore) CanCopyFrom(src Store) bool {
+	if !s.canCopy {
+		return false
+	}
+	_, ok := src.(*spyCrossBucketStore)
+	return ok
+}
+
+func (s *spyCrossBucketStore) CopyFromStore(ctx context.Context, src Store, srcKey, dstKey string) error {
+	s.copyCalls++
+	s.lastSrcKey = srcKey
+	s.lastDstKey = dstKey
+	if s.copyErr != nil {
+		return s.copyErr
+	}
+	srcSpy := src.(*spyCrossBucketStore)
+	srcSpy.mu.RLock()
+	obj, ok := srcSpy.objects[srcKey]
+	srcSpy.mu.RUnlock()
+	if !ok {
+		return ErrObjectNotFound
+	}
+	dstMeta := cloneObjectMeta(obj.meta)
+	dstMeta.Key = dstKey
+	if s.defaultCC != "" {
+		dstMeta.CacheControl = s.defaultCC
+	}
+	s.mu.Lock()
+	s.objects[dstKey] = storedObject{
+		meta: dstMeta,
+		data: append([]byte(nil), obj.data...),
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+func TestCacheControl_Put_CopyWithOptions_And_CrossBucketPromote(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("StructuralAccessors", func(t *testing.T) {
+		in := PutInput{CacheControl: "public, max-age=3600"}
+		if got := in.CacheControlValue(); got != "public, max-age=3600" {
+			t.Fatalf("CacheControlValue: got %q", got)
+		}
+		var metaProbe ObjectMeta
+		metaProbe.SetCacheControl("private, no-store")
+		if metaProbe.CacheControl != "private, no-store" {
+			t.Fatalf("SetCacheControl: got %q", metaProbe.CacheControl)
+		}
+	})
+
+	t.Run("HeaderValidationBoundsAndWhitespace", func(t *testing.T) {
+		mem, err := NewMemoryStore(WithSigningSecret([]byte("secret-key")))
+		if err != nil {
+			t.Fatalf("NewMemoryStore: %v", err)
+		}
+		badCCs := []string{
+			"public\r\nX-Injected: 1",
+			"public\u202e",
+			"public\u200e",
+			"public\u200f",
+			"public\u061c",
+			"\ufeffpublic",
+			"public\u200b",
+			"public, café",
+			strings.Repeat("a", maxCacheControlBytes+1),
+		}
+		for _, badCC := range badCCs {
+			if _, err := mem.Put(ctx, PutInput{
+				Key:          "cc/bad.txt",
+				ContentType:  "text/plain",
+				CacheControl: badCC,
+				Body:         strings.NewReader("x"),
+			}); !errors.Is(err, ErrInvalidCacheControl) {
+				t.Fatalf("expected ErrInvalidCacheControl for %q (len=%d), got %v", badCC, len(badCC), err)
+			}
+		}
+		for _, badCT := range []string{"text/plain\u0085", "text/plain\u202e", "text/plain\u200b", "   "} {
+			if _, err := mem.Put(ctx, PutInput{
+				Key:         "cc/bad-ct.txt",
+				ContentType: badCT,
+				Body:        strings.NewReader("x"),
+			}); !errors.Is(err, ErrEmptyContentType) {
+				t.Fatalf("Put bad ContentType %q: expected ErrEmptyContentType, got %v", badCT, err)
+			}
+			if _, err := mem.PresignPut(ctx, "cc/bad-ct.txt", badCT, time.Minute); !errors.Is(err, ErrEmptyContentType) {
+				t.Fatalf("PresignPut bad ContentType %q: expected ErrEmptyContentType, got %v", badCT, err)
+			}
+		}
+
+		// Whitespace-only CacheControl on CopyWithOptions (ReplaceMetadata: false) preserves source CacheControl.
+		_, err = mem.Put(ctx, PutInput{
+			Key:          "cc/ws-src.txt",
+			ContentType:  "text/plain",
+			CacheControl: "public, max-age=600",
+			Body:         strings.NewReader("ws"),
+		})
+		if err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+		if err := mem.CopyWithOptions(ctx, "cc/ws-src.txt", "cc/ws-dst.txt", CopyOptions{
+			CacheControl: "   ",
+		}); err != nil {
+			t.Fatalf("CopyWithOptions whitespace CC: %v", err)
+		}
+		gotMeta, err := mem.Head(ctx, "cc/ws-dst.txt")
+		if err != nil || gotMeta.CacheControl != "public, max-age=600" {
+			t.Fatalf("whitespace-only CacheControl must preserve source header: meta=%+v err=%v", gotMeta, err)
+		}
+	})
+
+	t.Run("MemoryAndLocalPutAndCopyWithOptions", func(t *testing.T) {
+		mem, err := NewMemoryStore()
+		if err != nil {
+			t.Fatalf("NewMemoryStore: %v", err)
+		}
+		loc, err := NewLocalStore(t.TempDir())
+		if err != nil {
+			t.Fatalf("NewLocalStore: %v", err)
+		}
+
+		for name, st := range map[string]struct {
+			store  Store
+			copier OptionCopier
+		}{
+			"memory": {store: mem, copier: mem},
+			"local":  {store: loc, copier: loc},
+		} {
+			putMeta, err := st.store.Put(ctx, PutInput{
+				Key:          "cc/src.txt",
+				ContentType:  "text/plain",
+				CacheControl: "  private, no-store  ",
+				Body:         strings.NewReader("payload-cc"),
+				Metadata:     map[string]string{"a": "1"},
+			})
+			if err != nil || putMeta.CacheControl != "private, no-store" {
+				t.Fatalf("%s: Put CacheControl: meta=%+v err=%v", name, putMeta, err)
+			}
+			headMeta, err := st.store.Head(ctx, "cc/src.txt")
+			if err != nil || headMeta.CacheControl != "private, no-store" {
+				t.Fatalf("%s: Head CacheControl: meta=%+v err=%v", name, headMeta, err)
+			}
+
+			if err := st.copier.CopyWithOptions(ctx, "cc/src.txt", "cc/merged.txt", CopyOptions{
+				ContentType:  "text/markdown",
+				CacheControl: "public, max-age=31536000, immutable",
+				Metadata:     map[string]string{"b": "2"},
+			}); err != nil {
+				t.Fatalf("%s: CopyWithOptions merge: %v", name, err)
+			}
+			m1, err := st.store.Head(ctx, "cc/merged.txt")
+			if err != nil || m1.ContentType != "text/markdown" || m1.CacheControl != "public, max-age=31536000, immutable" ||
+				m1.Metadata["a"] != "1" || m1.Metadata["b"] != "2" {
+				t.Fatalf("%s: merged meta mismatch: %+v err=%v", name, m1, err)
+			}
+
+			_, _ = st.store.Put(ctx, PutInput{Key: "cc/nometa.txt", ContentType: "text/plain", Body: strings.NewReader("z")})
+			if err := st.copier.CopyWithOptions(ctx, "cc/nometa.txt", "cc/nometa-dst.txt", CopyOptions{
+				Metadata: map[string]string{"k": "v"},
+			}); err != nil {
+				t.Fatalf("%s: CopyWithOptions nil src meta merge: %v", name, err)
+			}
+			mNil, err := st.store.Head(ctx, "cc/nometa-dst.txt")
+			if err != nil || mNil.Metadata["k"] != "v" {
+				t.Fatalf("%s: expected merged metadata on nil src meta: %+v err=%v", name, mNil, err)
+			}
+
+			if err := st.copier.CopyWithOptions(ctx, "cc/src.txt", "cc/replaced.txt", CopyOptions{
+				ReplaceMetadata: true,
+				Metadata:        map[string]string{"fresh": "yes"},
+			}); err != nil {
+				t.Fatalf("%s: CopyWithOptions replace: %v", name, err)
+			}
+			m2, err := st.store.Head(ctx, "cc/replaced.txt")
+			if err != nil || m2.CacheControl != "" || m2.Metadata["a"] != "" || m2.Metadata["fresh"] != "yes" {
+				t.Fatalf("%s: replaced meta mismatch: %+v err=%v", name, m2, err)
+			}
+
+			if err := st.copier.CopyWithOptions(ctx, "cc/src.txt", "cc/bad-ct.txt", CopyOptions{
+				ContentType: "   ",
+			}); !errors.Is(err, ErrEmptyContentType) {
+				t.Fatalf("%s: expected ErrEmptyContentType, got %v", name, err)
+			}
+			if err := st.copier.CopyWithOptions(ctx, "cc/src.txt", "cc/bad-cc.txt", CopyOptions{
+				CacheControl: "public\u202e",
+			}); !errors.Is(err, ErrInvalidCacheControl) {
+				t.Fatalf("%s: expected ErrInvalidCacheControl, got %v", name, err)
+			}
+		}
+	})
+
+	t.Run("CrossBucketCopierPromoteAndFallbackCacheControlParity", func(t *testing.T) {
+		const pubDefaultCC = "public, max-age=31536000, immutable"
+		const privDefaultCC = "private, no-store"
+
+		pubBase, _ := NewMemoryStore(WithMaxObjectBytes(16))
+		privBase, _ := NewMemoryStore(WithMaxObjectBytes(64))
+		pubSpy := &spyCrossBucketStore{MemoryStore: pubBase, canCopy: true, defaultCC: pubDefaultCC}
+		privSpy := &spyCrossBucketStore{MemoryStore: privBase, canCopy: true, defaultCC: privDefaultCC}
+
+		scoped, err := NewScopedStore(pubSpy, privSpy)
+		if err != nil {
+			t.Fatalf("NewScopedStore: %v", err)
+		}
+
+		payload := []byte("cross-bucket")
+		sum := sha256.Sum256(payload)
+		hexSum := hex.EncodeToString(sum[:])
+
+		_, err = scoped.Put(ctx, PutInput{
+			Key:         "private/stage/img.png",
+			ContentType: "image/png",
+			Body:        bytes.NewReader(payload),
+		})
+		if err != nil {
+			t.Fatalf("Put staged: %v", err)
+		}
+
+		// Oversized source rejected via Head against dstStore.MaxObjectBytes() with 0 Get and 0 Copy calls.
+		_, _ = scoped.Put(ctx, PutInput{
+			Key:         "private/stage/too-big.bin",
+			ContentType: "application/octet-stream",
+			Body:        bytes.NewReader(make([]byte, 32)),
+		})
+		if _, err := scoped.Promote(ctx, "private/stage/too-big.bin", "public/live/too-big.bin", ""); !errors.Is(err, ErrObjectTooLarge) {
+			t.Fatalf("expected ErrObjectTooLarge via Head check, got %v", err)
+		}
+		if privSpy.getCalls != 0 || pubSpy.copyCalls != 0 {
+			t.Fatalf("oversized cross-bucket promote must not call Get or CopyFromStore: get=%d copy=%d", privSpy.getCalls, pubSpy.copyCalls)
+		}
+
+		// Fast path executes server-side CopyFromStore with 0 Get calls and applies pubDefaultCC.
+		info, err := scoped.Promote(ctx, "private/stage/img.png", "public/live/img.png", hexSum)
+		if err != nil {
+			t.Fatalf("cross-bucket Promote failed: %v", err)
+		}
+		if info.Key != "public/live/img.png" || info.CacheControl != pubDefaultCC ||
+			privSpy.getCalls != 0 || pubSpy.copyCalls != 1 || pubSpy.lastSrcKey != "private/stage/img.png" || pubSpy.lastDstKey != "public/live/img.png" {
+			t.Fatalf("unexpected cross-bucket promote result: info=%+v get=%d copy=%d", info, privSpy.getCalls, pubSpy.copyCalls)
+		}
+		if _, err := privSpy.Head(ctx, "private/stage/img.png"); !errors.Is(err, ErrObjectNotFound) {
+			t.Fatalf("source must be deleted after cross-bucket Promote, got %v", err)
+		}
+
+		// Streaming fallback (CanCopyFrom=false) with configured dst DefaultCacheControl() MUST apply
+		// pubDefaultCC instead of leaking privDefaultCC ("private, no-store") onto public objects!
+		pubSpy.canCopy = false
+		_, _ = scoped.Put(ctx, PutInput{
+			Key:         "private/stage/fallback-scoped.txt",
+			ContentType: "text/plain",
+			Body:        strings.NewReader("small"),
+		})
+		fbScopedInfo, err := scoped.Promote(ctx, "private/stage/fallback-scoped.txt", "public/live/fallback-scoped.txt", "")
+		if err != nil || fbScopedInfo.CacheControl != pubDefaultCC || privSpy.getCalls != 1 {
+			t.Fatalf("streaming fallback must match fast-path PublicCacheControl (not leak private CC): info=%+v get=%d err=%v",
+				fbScopedInfo, privSpy.getCalls, err)
+		}
+
+		// Streaming fallback when dstStore has NO default CacheControl preserves source CacheControl.
+		pubSpy.defaultCC = ""
+		_, _ = scoped.Put(ctx, PutInput{
+			Key:          "private/stage/fallback.txt",
+			ContentType:  "text/plain",
+			CacheControl: "max-age=60",
+			Body:         strings.NewReader("small"),
+		})
+		fbInfo, err := scoped.Promote(ctx, "private/stage/fallback.txt", "public/live/fallback.txt", "")
+		if err != nil || fbInfo.CacheControl != "max-age=60" || privSpy.getCalls != 2 {
+			t.Fatalf("expected streaming fallback preserving CacheControl when dst default unset: info=%+v get=%d err=%v", fbInfo, privSpy.getCalls, err)
+		}
+
+		// Shared backing store NOT implementing Copier falls back cleanly to streaming Promote.
+		type plainStore struct{ Store }
+		plain := &plainStore{Store: pubBase}
+		plainScoped, err := NewScopedStore(plain, plain)
+		if err != nil {
+			t.Fatalf("NewScopedStore(plain): %v", err)
+		}
+		_, _ = plainScoped.Put(ctx, PutInput{Key: "private/stage/p.txt", ContentType: "text/plain", Body: strings.NewReader("ok")})
+		if _, err := plainScoped.Promote(ctx, "private/stage/p.txt", "public/live/p.txt", ""); err != nil {
+			t.Fatalf("shared non-Copier fallback failed: %v", err)
+		}
+	})
 }

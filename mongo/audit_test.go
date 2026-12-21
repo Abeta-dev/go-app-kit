@@ -126,6 +126,37 @@ func TestAuditAppend(t *testing.T) {
 		t.Fatalf("envelope must round-trip with microsecond precision: %v %v", round.CreatedAt, err)
 	}
 
+	// Direct Append with pre-hashed event preserves sub-microsecond CreatedAt (no post-hash mutation).
+	nanoTime := time.Date(2026, 1, 1, 0, 0, 0, 123456789, time.UTC)
+	v1Ev := audit.Event{
+		ID:         uuid.Must(uuid.NewV7()),
+		TenantID:   "t1",
+		Actor:      audit.Actor{ID: "u1"},
+		Action:     "CREATE",
+		EntityType: "doc",
+		EntityID:   "d-nano",
+		CreatedAt:  nanoTime,
+	}
+	v1Ev.Hash = audit.ComputeHash("", v1Ev)
+	if err := s.Append(context.Background(), v1Ev); err != nil {
+		t.Fatalf("append pre-hashed v1 event: %v", err)
+	}
+	var roundNano audit.Event
+	if err := json.Unmarshal([]byte(got.Event), &roundNano); err != nil || !roundNano.CreatedAt.Equal(nanoTime) {
+		t.Fatalf("pre-hashed event must not truncate CreatedAt: got=%v want=%v err=%v", roundNano.CreatedAt, nanoTime, err)
+	}
+	if v := audit.VerifyChain([]audit.Event{roundNano}, ""); !v.Valid {
+		t.Fatalf("pre-hashed v1 nanosecond event must verify after round-trip: %+v", v)
+	}
+
+	// Direct Append with pre-hashed event missing ID or CreatedAt fails closed (never mutates post-hash).
+	if err := s.Append(context.Background(), audit.Event{TenantID: "t1", Hash: "precomputed", CreatedAt: ev.CreatedAt}); !errors.Is(err, ErrInvalidHashedEvent) {
+		t.Fatalf("pre-hashed event with nil ID must fail closed: %v", err)
+	}
+	if err := s.Append(context.Background(), audit.Event{ID: uuid.New(), TenantID: "t1", Hash: "precomputed"}); !errors.Is(err, ErrInvalidHashedEvent) {
+		t.Fatalf("pre-hashed event with zero CreatedAt must fail closed: %v", err)
+	}
+
 	// Direct Append with uuid.Nil and zero CreatedAt populates UUIDv7 and UTC time, and trims TenantID.
 	if err := s.Append(context.Background(), audit.Event{TenantID: " t2 ", Action: "PING"}); err != nil {
 		t.Fatal(err)
@@ -281,5 +312,212 @@ func TestAuditListByTenant(t *testing.T) {
 	}
 	if _, err := s.ListByTenant(canceledCtx(), "t1", 0); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ctx: %v", err)
+	}
+}
+
+func TestAuditAppendWithRetry(t *testing.T) {
+	ctx := context.Background()
+	fixedTime := time.Date(2026, 6, 1, 12, 0, 0, 123456000, time.UTC)
+
+	// Validation & canceled context before starting.
+	sBase := newAuditStore(&fakeColl{})
+	if _, err := sBase.AppendWithRetry(canceledCtx(), "t1", 3, func(string) (audit.Event, error) {
+		return audit.Event{}, nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if _, err := sBase.AppendWithRetry(ctx, "t1", 3, nil); !errors.Is(err, ErrNilBuildFunc) {
+		t.Fatalf("expected ErrNilBuildFunc, got %v", err)
+	}
+
+	// Succeeds after 2 E11000 duplicate-key conflicts, reloading fresh tail hash + waiting jittered backoff.
+	attempts := 0
+	var seenPrevHashes []string
+	f := &fakeColl{
+		onFindOne: func(_ any, _ bson.D, out any) (bool, error) {
+			if attempts == 0 {
+				return false, nil
+			}
+			out.(*auditDoc).Hash = "hash-attempt-" + string(rune('0'+attempts))
+			return true, nil
+		},
+		insert: func(_ any) error {
+			attempts++
+			if attempts < 3 {
+				return dupKeyErr()
+			}
+			return nil
+		},
+	}
+	s := newAuditStore(f)
+	s.randInt64N = func(int64) int64 { return int64(time.Millisecond) } // exercises real timer backoff path
+	stored, err := s.AppendWithRetry(ctx, "t1", 0, func(prevHash string) (audit.Event, error) {
+		seenPrevHashes = append(seenPrevHashes, prevHash)
+		return audit.Event{
+			ID:        uuid.Must(uuid.NewV7()),
+			TenantID:  "t1",
+			Action:    "WRITE",
+			CreatedAt: fixedTime,
+			PrevHash:  prevHash,
+			Hash:      "new-hash",
+		}, nil
+	})
+	if err != nil {
+		t.Fatalf("AppendWithRetry failed: %v", err)
+	}
+	if attempts != 3 || len(seenPrevHashes) != 3 || seenPrevHashes[0] != "" || seenPrevHashes[1] != "hash-attempt-1" || seenPrevHashes[2] != "hash-attempt-2" {
+		t.Fatalf("expected reloaded tail hashes across retries, got attempts=%d prevs=%v", attempts, seenPrevHashes)
+	}
+	if stored.ID == uuid.Nil || !stored.CreatedAt.Equal(fixedTime) {
+		t.Fatalf("returned pre-hashed event must preserve ID and CreatedAt: %+v", stored)
+	}
+
+	// TenantID mismatch (different tenant OR blank tenant for non-blank target) rejected fail-closed!
+	for _, badTenant := range []string{"other-tenant", "", "   "} {
+		if _, err := s.AppendWithRetry(ctx, "t1", 3, func(prev string) (audit.Event, error) {
+			return audit.Event{ID: uuid.Must(uuid.NewV7()), TenantID: badTenant, CreatedAt: fixedTime, PrevHash: prev, Hash: "h"}, nil
+		}); !errors.Is(err, ErrTenantMismatch) {
+			t.Fatalf("badTenant %q: expected ErrTenantMismatch, got %v", badTenant, err)
+		}
+	}
+
+	// Context canceled mid-retry loop (zero-delay backoff check) stops immediately.
+	s.randInt64N = func(int64) int64 { return 0 }
+	midCtx, cancelMid := context.WithCancel(ctx)
+	midCalls := 0
+	f.insert = func(_ any) error {
+		midCalls++
+		cancelMid()
+		return dupKeyErr()
+	}
+	if _, err := s.AppendWithRetry(midCtx, "t1", 5, func(prev string) (audit.Event, error) {
+		return audit.Event{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", CreatedAt: fixedTime, PrevHash: prev, Hash: "h"}, nil
+	}); !errors.Is(err, context.Canceled) || midCalls != 1 {
+		t.Fatalf("mid-retry cancel (zero delay): err=%v calls=%d", err, midCalls)
+	}
+
+	// Context canceled DURING active backoff timer wait stops immediately without waiting full delay.
+	s.randInt64N = func(n int64) int64 { return n - 1 }
+	timerCtx, cancelTimer := context.WithCancel(ctx)
+	f.insert = func(_ any) error {
+		go func() {
+			time.Sleep(time.Millisecond)
+			cancelTimer()
+		}()
+		return dupKeyErr()
+	}
+	if _, err := s.AppendWithRetry(timerCtx, "t1", 5, func(prev string) (audit.Event, error) {
+		return audit.Event{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", CreatedAt: fixedTime, PrevHash: prev, Hash: "h"}, nil
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel during backoff timer: expected context.Canceled, got %v", err)
+	}
+
+	// Exhausted E11000 retries wraps BOTH ErrAuditConflictExhausted and duplicate-key cause,
+	// and maxAttempts > MaxAuditAppendAttempts is capped at MaxAuditAppendAttempts (32).
+	s.randInt64N = func(int64) int64 { return 0 }
+	exCalls := 0
+	f.insert = func(_ any) error {
+		exCalls++
+		return dupKeyErr()
+	}
+	_, err = s.AppendWithRetry(ctx, "t1", 999, func(prev string) (audit.Event, error) {
+		return audit.Event{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", CreatedAt: fixedTime, PrevHash: prev, Hash: "h"}, nil
+	})
+	if !errors.Is(err, ErrAuditConflictExhausted) || !IsDuplicateKey(err) || exCalls != MaxAuditAppendAttempts {
+		t.Fatalf("capped exhausted retries: err=%v calls=%d want=%d", err, exCalls, MaxAuditAppendAttempts)
+	}
+
+	// Non-duplicate insert error surfaces immediately without retry.
+	nonDupCalls := 0
+	f.insert = func(_ any) error {
+		nonDupCalls++
+		return errBoom
+	}
+	if _, err := s.AppendWithRetry(ctx, "t1", 5, func(prev string) (audit.Event, error) {
+		return audit.Event{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", CreatedAt: fixedTime, PrevHash: prev, Hash: "h"}, nil
+	}); !errors.Is(err, errBoom) || nonDupCalls != 1 {
+		t.Fatalf("non-dup err: err=%v calls=%d", err, nonDupCalls)
+	}
+
+	// buildFn error surfaces immediately.
+	if _, err := s.AppendWithRetry(ctx, "t1", 5, func(string) (audit.Event, error) {
+		return audit.Event{}, errBoom
+	}); !errors.Is(err, errBoom) {
+		t.Fatalf("buildFn err: %v", err)
+	}
+
+	// LastHash error surfaces immediately.
+	f.onFindOne = func(any, bson.D, any) (bool, error) { return false, errBoom }
+	if _, err := s.AppendWithRetry(ctx, "t1", 5, func(string) (audit.Event, error) {
+		return audit.Event{}, nil
+	}); !errors.Is(err, errBoom) {
+		t.Fatalf("LastHash err: %v", err)
+	}
+}
+
+func TestAuditOrderIDMonotonicUnderBackwardClockSkew(t *testing.T) {
+	ctx := context.Background()
+	mem := &appendOnlyFake{}
+	store := newAuditStore(mem)
+
+	// Simulate Replica A writing an event with a future-skewed UUIDv7 order_id,
+	// then Replica B writing subsequent events whose local UUIDv7 clock lags behind!
+	futureUUID := uuid.UUID{0x01, 0x99, 0x00, 0x00, 0x10, 0x00, 0x70, 0x01, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
+	laggedUUID := uuid.UUID{0x01, 0x90, 0x00, 0x00, 0x00, 0x00, 0x70, 0x02, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02}
+
+	callNum := 0
+	store.newOrderID = func() uuid.UUID {
+		callNum++
+		if callNum == 1 {
+			return futureUUID
+		}
+		return laggedUUID
+	}
+
+	for i := range 3 {
+		_, err := store.AppendWithRetry(ctx, "skew-tenant", 5, func(prevHash string) (audit.Event, error) {
+			ev := audit.Event{
+				ID:         uuid.Must(uuid.NewV7()),
+				TenantID:   "skew-tenant",
+				Actor:      audit.Actor{ID: "u1"},
+				Action:     "WRITE",
+				EntityType: "doc",
+				EntityID:   "d",
+				AfterState: map[string]any{"seq": i},
+				CreatedAt:  time.Date(2026, 6, 1, 12, 0, i, 0, time.UTC),
+				PrevHash:   prevHash,
+			}
+			h, err := audit.ComputeHashV2(prevHash, ev)
+			if err != nil {
+				return audit.Event{}, err
+			}
+			ev.Hash = h
+			return ev, nil
+		})
+		if err != nil {
+			t.Fatalf("AppendWithRetry(%d) under clock skew failed: %v", i, err)
+		}
+	}
+
+	// Verify strictly increasing order_ids in storage and valid VerifyChainV2 order!
+	if mem.docs[0].OrderID >= mem.docs[1].OrderID || mem.docs[1].OrderID >= mem.docs[2].OrderID {
+		t.Fatalf("order_ids must strictly increase under backward clock skew: %q, %q, %q",
+			mem.docs[0].OrderID, mem.docs[1].OrderID, mem.docs[2].OrderID)
+	}
+	events, err := store.ListByTenant(ctx, "skew-tenant", 0)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("ListByTenant: len=%d err=%v", len(events), err)
+	}
+	if v := audit.VerifyChainV2(events, ""); !v.Valid {
+		t.Fatalf("chain written under backward clock skew must verify cleanly: %+v", v)
+	}
+
+	// Non-UUID and max-timestamp prevOrderID fallback cleanly produces a strictly greater order_id.
+	if got := nextOrderID(laggedUUID, "ord-999"); got <= "ord-999" {
+		t.Fatalf("non-UUID fallback must exceed prevOrderID: got %q", got)
+	}
+	maxMSUUID := uuid.UUID{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0xff, 0x8f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}.String()
+	if got := nextOrderID(laggedUUID, maxMSUUID); got <= maxMSUUID {
+		t.Fatalf("max-ms UUID fallback must exceed prevOrderID: got %q", got)
 	}
 }

@@ -268,6 +268,90 @@ func TestIntegrationOutboxDedupe(t *testing.T) {
 	if err := s.Enqueue(ctx, outbox.Event{ID: first[0].ID}); err == nil {
 		t.Fatal("duplicate _id must be rejected")
 	}
+
+	// Atomic bounded array-append coalescing ($push + $each + $slice) under concurrency.
+	initialDue := time.Now().UTC().Add(30 * time.Second).Truncate(time.Millisecond)
+	var wgBurst sync.WaitGroup
+	for i := range 10 {
+		wgBurst.Add(1)
+		go func(idx int) {
+			defer wgBurst.Done()
+			ev := outbox.Event{
+				AggregateType: "user",
+				AggregateID:   "u-burst",
+				EventType:     "notify.batch",
+				DedupeKey:     "notify-burst-u1",
+				Payload:       []byte(`{"latest":true}`),
+				ScheduledAt:   initialDue.Add(time.Duration(idx) * time.Second),
+				NextRetryAt:   initialDue.Add(time.Duration(idx) * time.Second),
+			}
+			if err := s.EnqueueCoalesceAppend(ctx, ev, CoalesceAppendOptions{
+				Field:               "items",
+				Value:               bson.D{{Key: "seq", Value: idx}},
+				MaxItems:            4,
+				KeepInitialSchedule: true,
+			}); err != nil {
+				t.Errorf("EnqueueCoalesceAppend(%d): %v", idx, err)
+			}
+		}(i)
+	}
+	wgBurst.Wait()
+	var burstIDDoc struct {
+		ID string `bson:"_id"`
+	}
+	if err := coll.FindOne(ctx, bson.D{{Key: "dedupe_key", Value: "notify-burst-u1"}}).Decode(&burstIDDoc); err != nil {
+		t.Fatalf("find burst doc id: %v", err)
+	}
+	burstUUID, err := uuid.Parse(burstIDDoc.ID)
+	if err != nil {
+		t.Fatalf("parse burst doc id: %v", err)
+	}
+	var burstItems []struct {
+		Seq int `bson:"seq"`
+	}
+	foundItems, err := s.GetCoalescedItems(ctx, burstUUID, "items", &burstItems)
+	if err != nil || !foundItems || len(burstItems) != 4 {
+		t.Fatalf("GetCoalescedItems must decode 4 $slice-retained items: found=%v len=%d err=%v", foundItems, len(burstItems), err)
+	}
+	// Future-only pending events must NOT be reported as due by OldestDuePendingAt.
+	if _, dueFuture, err := s.OldestDuePendingAt(ctx, time.Time{}); err != nil || dueFuture {
+		t.Fatalf("future-scheduled event must not appear due: due=%v err=%v", dueFuture, err)
+	}
+
+	// OldestDuePendingAt and CancelPendingBy* against live MongoDB.
+	duePast := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Millisecond)
+	if err := s.Enqueue(ctx, outbox.Event{
+		AggregateType: "subject",
+		AggregateID:   "s-erasure",
+		EventType:     "email",
+		DedupeKey:     "cancel-dedupe-1",
+		ScheduledAt:   duePast,
+		NextRetryAt:   duePast,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Enqueue(ctx, outbox.Event{
+		AggregateType: "subject",
+		AggregateID:   "s-erasure",
+		EventType:     "sms",
+		ScheduledAt:   duePast.Add(time.Minute),
+		NextRetryAt:   duePast.Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	oldest, ok, err := s.OldestDuePendingAt(ctx, time.Time{})
+	if err != nil || !ok || !oldest.Equal(duePast) {
+		t.Fatalf("OldestDuePendingAt: got (%v, %v, %v), want %v", oldest, ok, err, duePast)
+	}
+	if n, err := s.CancelPendingByDedupeKey(ctx, "cancel-dedupe-1"); err != nil || n != 1 {
+		t.Fatalf("CancelPendingByDedupeKey: n=%d err=%v", n, err)
+	}
+	if n, err := s.CancelPendingBySubject(ctx, "subject", "s-erasure"); err != nil || n != 1 {
+		t.Fatalf("CancelPendingBySubject: n=%d err=%v", n, err)
+	}
+	if n, err := s.CancelPendingByFilter(ctx, bson.D{{Key: "dedupe_key", Value: "notify-burst-u1"}}); err != nil || n != 1 {
+		t.Fatalf("CancelPendingByFilter: n=%d err=%v", n, err)
+	}
 }
 
 func TestIntegrationAuditChain(t *testing.T) {
@@ -323,11 +407,12 @@ func TestIntegrationAuditChain(t *testing.T) {
 	}
 	// Multi-replica fork attempt reusing an existing (tenant_id, prev_hash) must fail fast on unique index.
 	forkEv := audit.Event{
-		TenantID: "tenant", Actor: audit.Actor{ID: "u2"}, Action: "FORK", EntityType: "doc", EntityID: "d",
+		ID: uuid.Must(uuid.NewV7()), TenantID: "tenant", Actor: audit.Actor{ID: "u2"}, Action: "FORK",
+		EntityType: "doc", EntityID: "d", CreatedAt: time.Now().UTC(),
 		PrevHash: events[0].PrevHash, Hash: "forged-fork-hash",
 	}
-	if err := store.Append(ctx, forkEv); err == nil {
-		t.Fatal("partial unique (tenant_id, prev_hash) index must reject concurrent chain fork")
+	if err := store.Append(ctx, forkEv); err == nil || !IsDuplicateKey(err) {
+		t.Fatalf("partial unique (tenant_id, prev_hash) index must reject concurrent chain fork with E11000, got %v", err)
 	}
 	if limited, err := store.ListByTenant(ctx, "tenant", 2); err != nil || len(limited) != 2 {
 		t.Fatalf("limit: %d %v", len(limited), err)
@@ -345,6 +430,45 @@ func TestIntegrationAuditChain(t *testing.T) {
 	events, _ = store.ListByTenant(ctx, "tenant", 0)
 	if v := audit.VerifyChainV2(events, ""); !v.Valid || len(events) != 6 {
 		t.Fatalf("cold-start chain: %+v", v)
+	}
+
+	// Concurrent multi-replica AppendWithRetry resolves (tenant_id, prev_hash) E11000 races cleanly.
+	var wgAudit sync.WaitGroup
+	for i := range 8 {
+		wgAudit.Add(1)
+		go func(idx int) {
+			defer wgAudit.Done()
+			_, err := store.AppendWithRetry(ctx, "tenant-concurrent", 24, func(prevHash string) (audit.Event, error) {
+				ev := audit.Event{
+					ID:         uuid.Must(uuid.NewV7()),
+					TenantID:   "tenant-concurrent",
+					Actor:      audit.Actor{ID: "worker"},
+					Action:     "CONCURRENT_WRITE",
+					EntityType: "doc",
+					EntityID:   "d",
+					AfterState: map[string]any{"idx": idx},
+					CreatedAt:  time.Now().UTC().Truncate(time.Microsecond),
+					PrevHash:   prevHash,
+				}
+				hash, hashErr := audit.ComputeHashV2(prevHash, ev)
+				if hashErr != nil {
+					return audit.Event{}, hashErr
+				}
+				ev.Hash = hash
+				return ev, nil
+			})
+			if err != nil {
+				t.Errorf("AppendWithRetry(%d): %v", idx, err)
+			}
+		}(i)
+	}
+	wgAudit.Wait()
+	concEvents, err := store.ListByTenant(ctx, "tenant-concurrent", 0)
+	if err != nil || len(concEvents) != 8 {
+		t.Fatalf("concurrent audit events: len=%d err=%v", len(concEvents), err)
+	}
+	if v := audit.VerifyChainV2(concEvents, ""); !v.Valid {
+		t.Fatalf("concurrent AppendWithRetry chain must verify: %+v", v)
 	}
 }
 
@@ -528,6 +652,9 @@ func TestIntegrationDriverErrorPaths(t *testing.T) {
 	if _, err := d.deleteOne(ctx, bson.D{}); err == nil {
 		t.Error("deleteOne must surface driver errors")
 	}
+	if _, err := d.deleteMany(ctx, bson.D{}); err == nil {
+		t.Error("deleteMany must surface driver errors")
+	}
 	var docs []bson.M
 	if err := d.find(ctx, bson.D{}, nil, 0, &docs); err == nil {
 		t.Error("find must surface driver errors")
@@ -557,6 +684,9 @@ func TestIntegrationDriverErrorPaths(t *testing.T) {
 	}
 	if n, err := d.deleteOne(live, bson.D{{Key: "v", Value: 0}}); err != nil || n != 1 {
 		t.Fatalf("deleteOne: %d %v", n, err)
+	}
+	if n, err := d.deleteMany(live, bson.D{{Key: "v", Value: bson.D{{Key: "$gte", Value: 1}}}}); err != nil || n != 2 {
+		t.Fatalf("deleteMany: %d %v", n, err)
 	}
 	if n, err := d.updateOne(live, bson.D{{Key: "_id", Value: "new"}}, bson.D{{Key: "$set", Value: bson.D{{Key: "a", Value: 1}}}}, true); err != nil || n != 1 {
 		t.Fatalf("upsert: %d %v", n, err)

@@ -36,6 +36,8 @@ type collection interface {
 	findOneAndUpdate(ctx context.Context, filter, update any, sort bson.D, out any) (bool, error)
 	// deleteOne reports how many documents were removed.
 	deleteOne(ctx context.Context, filter any) (int64, error)
+	// deleteMany reports how many documents were removed.
+	deleteMany(ctx context.Context, filter any) (int64, error)
 }
 
 // driverCollection adapts *mongo.Collection to the collection seam.
@@ -89,6 +91,14 @@ func (d driverCollection) deleteOne(ctx context.Context, filter any) (int64, err
 	return res.DeletedCount, nil
 }
 
+func (d driverCollection) deleteMany(ctx context.Context, filter any) (int64, error) {
+	res, err := d.c.DeleteMany(ctx, filter)
+	if err != nil {
+		return 0, err
+	}
+	return res.DeletedCount, nil
+}
+
 func (d driverCollection) find(ctx context.Context, filter any, sort bson.D, limit int64, out any) error {
 	opts := options.Find()
 	if len(sort) > 0 {
@@ -108,14 +118,19 @@ func foundOrErr(err error) (bool, error) {
 	if err == nil {
 		return true, nil
 	}
-	if errors.Is(err, mdb.ErrNoDocuments) {
+	if IsNotFound(err) {
 		return false, nil
 	}
 	return false, err
 }
 
-// isDuplicateKey reports whether err is a MongoDB E11000 duplicate-key violation.
-func isDuplicateKey(err error) bool {
+// IsNotFound reports whether err is or wraps mongo.ErrNoDocuments.
+func IsNotFound(err error) bool {
+	return errors.Is(err, mdb.ErrNoDocuments)
+}
+
+// IsDuplicateKey reports whether err is a MongoDB E11000 duplicate-key violation.
+func IsDuplicateKey(err error) bool {
 	return err != nil && mdb.IsDuplicateKeyError(err)
 }
 

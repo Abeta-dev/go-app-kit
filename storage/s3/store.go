@@ -10,9 +10,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"time"
 
@@ -41,7 +43,32 @@ var (
 	ErrInvalidContentLength = errors.New("storage/s3: invalid content length bounds")
 	// ErrInvalidMetadata is returned when Put receives malformed, duplicate, reserved, or header-injecting metadata.
 	ErrInvalidMetadata = errors.New("storage/s3: invalid or reserved object metadata")
+	// ErrInvalidCacheControl is returned when a CacheControl header value exceeds 1024 bytes
+	// or contains bytes outside RFC 9111 printable US-ASCII (0x20..0x7e).
+	//
+	// Note: while storage/s3/go.mod pins github.com/abeta-dev/go-app-kit v0.18.0, this sentinel
+	// is a distinct error value from storage.ErrInvalidCacheControl (introduced in v0.19.0);
+	// it will be aliased directly to storage.ErrInvalidCacheControl once storage/s3/go.mod
+	// advances to v0.19.0.
+	ErrInvalidCacheControl = errors.New("storage/s3: invalid cache-control header")
+	// ErrIncompatibleStore is returned by CopyFromStore when the source Store is not a compatible *s3.Store
+	// backed by the same S3 client.
+	ErrIncompatibleStore = errors.New("storage/s3: incompatible source store for server-side copy")
 )
+
+// PutOptions configures optional S3 object headers beyond storage.PutInput.
+type PutOptions struct {
+	CacheControl string
+}
+
+// CopyOptions configures optional HTTP header and user-metadata replacement for
+// server-side S3 CopyObject operations.
+type CopyOptions struct {
+	ContentType     string
+	CacheControl    string
+	Metadata        map[string]string
+	ReplaceMetadata bool
+}
 
 type spoolFile interface {
 	io.ReadWriteSeeker
@@ -92,17 +119,48 @@ func WithClock(nowFn func() time.Time) Option {
 	}
 }
 
-// Store implements storage.Store and storage.Copier backed by an S3-compatible bucket
-// (AWS S3, Cloudflare R2, or MinIO).
+// WithDefaultCacheControl configures a default Cache-Control HTTP header applied to Put
+// and server-side Copy operations when the caller does not specify an explicit CacheControl.
+func WithDefaultCacheControl(cacheControl string) Option {
+	return func(s *Store) error {
+		validated, err := validateCacheControl(cacheControl)
+		if err != nil {
+			return err
+		}
+		s.defaultCacheControl = validated
+		return nil
+	}
+}
+
+// WithIdempotentDelete configures Delete to perform a single S3 RemoveObject RPC without a
+// preceding StatObject existence check. Defaults to false so missing keys return
+// storage.ErrObjectNotFound in compliance with the storage.Store contract suite.
+func WithIdempotentDelete(enabled bool) Option {
+	return func(s *Store) error {
+		s.idempotentDelete = enabled
+		return nil
+	}
+}
+
+// Store implements storage.Store, storage.Copier, storage.CrossBucketCopier, and
+// storage.DefaultCacheControlProvider backed by an S3-compatible bucket (AWS S3,
+// Cloudflare R2, or MinIO).
+//
+// Store intentionally does NOT implement storage.VerifiedSHA256Store because S3 user
+// metadata (x-amz-meta-sha256) can be attached by direct presigned PUT uploaders without
+// server-side payload verification; storage.ScopedStore.Promote therefore falls back to
+// bounded streaming SHA-256 verification whenever expectedSHA256 is non-empty.
 type Store struct {
-	api            objectAPI
-	bucket         string
-	keyPrefix      string
-	maxObjectBytes int64
-	spoolThreshold int64
-	partSize       uint64
-	now            func() time.Time
-	createTemp     func(dir, pattern string) (spoolFile, error)
+	api                 objectAPI
+	bucket              string
+	keyPrefix           string
+	maxObjectBytes      int64
+	spoolThreshold      int64
+	partSize            uint64
+	defaultCacheControl string
+	idempotentDelete    bool
+	now                 func() time.Time
+	createTemp          func(dir, pattern string) (spoolFile, error)
 }
 
 var (
@@ -148,6 +206,14 @@ func newStoreWithAPI(api objectAPI, bucket string, opts ...Option) (*Store, erro
 // storage.ScopedStore.Promote enforces this store's configured limit.
 func (s *Store) MaxObjectBytes() int64 {
 	return s.maxObjectBytes
+}
+
+// DefaultCacheControl returns the configured default Cache-Control HTTP header
+// (or "" when unset). It satisfies storage.DefaultCacheControlProvider on
+// go-app-kit >= v0.19.0 so ScopedStore.Promote streaming fallbacks apply the
+// destination scope default instead of leaking source Cache-Control headers.
+func (s *Store) DefaultCacheControl() string {
+	return s.defaultCacheControl
 }
 
 func (s *Store) fullKey(key string) string {
@@ -199,7 +265,7 @@ func extractMetadata(raw map[string]string) map[string]string {
 // unverified or non-whole-object digest.
 func parseServerVerifiedSHA256(info minio.ObjectInfo) string {
 	raw := strings.TrimSpace(info.ChecksumSHA256)
-	if raw == "" {
+	if raw == "" || strings.Contains(raw, "-") {
 		return ""
 	}
 	decoded, err := base64.StdEncoding.DecodeString(raw)
@@ -209,8 +275,40 @@ func parseServerVerifiedSHA256(info minio.ObjectInfo) string {
 	return hex.EncodeToString(decoded)
 }
 
+type cacheControlReader interface {
+	CacheControlValue() string
+}
+
+type cacheControlWriter interface {
+	SetCacheControl(string)
+}
+
+func readInputCacheControl(in any) string {
+	if r, ok := in.(cacheControlReader); ok {
+		return r.CacheControlValue()
+	}
+	return ""
+}
+
+func applyMetaCacheControl(meta any, cacheControl string) {
+	if cacheControl == "" {
+		return
+	}
+	if w, ok := meta.(cacheControlWriter); ok {
+		w.SetCacheControl(cacheControl)
+	}
+}
+
+func extractCacheControl(info minio.ObjectInfo) string {
+	cc := strings.TrimSpace(info.Metadata.Get("Cache-Control"))
+	if cc == "" && info.Headers != nil {
+		cc = strings.TrimSpace(info.Headers.Get("Cache-Control"))
+	}
+	return cc
+}
+
 func objectInfoToMeta(callerKey string, info minio.ObjectInfo) storage.ObjectMeta {
-	return storage.ObjectMeta{
+	out := storage.ObjectMeta{
 		Key:         callerKey,
 		ContentType: info.ContentType,
 		SizeBytes:   info.Size,
@@ -218,6 +316,8 @@ func objectInfoToMeta(callerKey string, info minio.ObjectInfo) storage.ObjectMet
 		CreatedAt:   info.LastModified.UTC(),
 		Metadata:    extractMetadata(info.UserMetadata),
 	}
+	applyMetaCacheControl(&out, extractCacheControl(info))
+	return out
 }
 
 type preparedBody struct {
@@ -325,11 +425,35 @@ func (s *Store) spoolReader(body io.Reader) (preparedBody, error) {
 	}, nil
 }
 
-// Put validates the key, content type, and metadata, enforces maxObjectBytes,
-// computes SHA-256 without buffering seekable payloads (and spilling large
-// non-seekable streams to an owner-only 0600 temp file), and uploads the object
-// to the configured S3 bucket.
+// Put validates the key, content type, Cache-Control, and metadata, enforces maxObjectBytes,
+// computes SHA-256 without buffering seekable payloads (and spilling large non-seekable streams
+// to an owner-only 0600 temp file), and uploads the object to the configured S3 bucket.
 func (s *Store) Put(ctx context.Context, in storage.PutInput) (storage.ObjectMeta, error) {
+	return s.PutWithOptions(ctx, in, PutOptions{})
+}
+
+func resolvePutCacheControl(optsCC string, in any, defaultCC string) (string, error) {
+	cc, err := validateCacheControl(optsCC)
+	if err != nil {
+		return "", err
+	}
+	if cc != "" {
+		return cc, nil
+	}
+	cc, err = validateCacheControl(readInputCacheControl(in))
+	if err != nil {
+		return "", err
+	}
+	if cc != "" {
+		return cc, nil
+	}
+	return defaultCC, nil
+}
+
+// PutWithOptions uploads an object like Put while allowing an explicit PutOptions.CacheControl
+// override (falling back to in.CacheControl when linked with go-app-kit >= v0.19.0, and then
+// to WithDefaultCacheControl).
+func (s *Store) PutWithOptions(ctx context.Context, in storage.PutInput, opts PutOptions) (storage.ObjectMeta, error) {
 	if err := ctx.Err(); err != nil {
 		return storage.ObjectMeta{}, err
 	}
@@ -337,6 +461,10 @@ func (s *Store) Put(ctx context.Context, in storage.PutInput) (storage.ObjectMet
 		return storage.ObjectMeta{}, err
 	}
 	contentType, err := validateContentType(in.ContentType)
+	if err != nil {
+		return storage.ObjectMeta{}, err
+	}
+	cacheControl, err := resolvePutCacheControl(opts.CacheControl, in, s.defaultCacheControl)
 	if err != nil {
 		return storage.ObjectMeta{}, err
 	}
@@ -354,6 +482,7 @@ func (s *Store) Put(ctx context.Context, in storage.PutInput) (storage.ObjectMet
 	objectKey := s.fullKey(in.Key)
 	_, err = s.api.PutObject(ctx, s.bucket, objectKey, prep.reader, prep.size, minio.PutObjectOptions{
 		ContentType:  contentType,
+		CacheControl: cacheControl,
 		UserMetadata: cleanMeta,
 		PartSize:     s.partSize,
 	})
@@ -361,14 +490,16 @@ func (s *Store) Put(ctx context.Context, in storage.PutInput) (storage.ObjectMet
 		return storage.ObjectMeta{}, mapS3Error(err)
 	}
 
-	return storage.ObjectMeta{
+	out := storage.ObjectMeta{
 		Key:         in.Key,
 		ContentType: contentType,
 		SizeBytes:   prep.size,
 		SHA256Hex:   prep.shaHex,
 		CreatedAt:   s.now().UTC(),
 		Metadata:    cleanMeta,
-	}, nil
+	}
+	applyMetaCacheControl(&out, cacheControl)
+	return out, nil
 }
 
 // Get retrieves an object stream and metadata from S3. Missing objects return storage.ErrObjectNotFound.
@@ -408,9 +539,10 @@ func (s *Store) Head(ctx context.Context, key string) (storage.ObjectMeta, error
 	return objectInfoToMeta(key, info), nil
 }
 
-// Delete removes an object from S3. Because S3's DeleteObject API is idempotent and
-// succeeds on non-existent keys, Delete performs two round-trips (StatObject followed
-// by RemoveObject) so missing objects reliably return storage.ErrObjectNotFound.
+// Delete removes an object from S3. By default, Delete performs two round-trips
+// (StatObject followed by RemoveObject) so missing objects reliably return
+// storage.ErrObjectNotFound. Enable WithIdempotentDelete(true) for a single-RPC
+// idempotent RemoveObject without a preceding StatObject.
 func (s *Store) Delete(ctx context.Context, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -420,16 +552,75 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	}
 
 	objectKey := s.fullKey(key)
-	if _, err := s.api.StatObject(ctx, s.bucket, objectKey, minio.StatObjectOptions{}); err != nil {
-		return mapS3Error(err)
+	if !s.idempotentDelete {
+		if _, err := s.api.StatObject(ctx, s.bucket, objectKey, minio.StatObjectOptions{}); err != nil {
+			return mapS3Error(err)
+		}
 	}
-	return mapS3Error(s.api.RemoveObject(ctx, s.bucket, objectKey, minio.RemoveObjectOptions{}))
+	err := mapS3Error(s.api.RemoveObject(ctx, s.bucket, objectKey, minio.RemoveObjectOptions{}))
+	if s.idempotentDelete && errors.Is(err, storage.ErrObjectNotFound) {
+		return nil
+	}
+	return err
+}
+
+func sameObjectAPI(a, b objectAPI) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
+
+// CanCopyFrom reports whether this Store can execute a zero-RAM server-side S3 CopyObject
+// from src (true when src is a non-nil *Store backed by the same underlying S3 client).
+// Together with CopyFromStore, it satisfies storage.CrossBucketCopier on go-app-kit >= v0.19.0.
+func (s *Store) CanCopyFrom(src storage.Store) bool {
+	other, ok := src.(*Store)
+	if !ok || other == nil {
+		return false
+	}
+	return sameObjectAPI(s.api, other.api)
+}
+
+// CopyFromStore performs a zero-RAM server-side S3 CopyObject of srcKey from src into dstKey
+// on this Store (supporting cross-bucket and cross-prefix promotion on the same S3 client).
+// If this Store has WithDefaultCacheControl configured, it applies that Cache-Control header
+// via ReplaceMetadata while preserving source Content-Type and sanitized user metadata.
+func (s *Store) CopyFromStore(ctx context.Context, src storage.Store, srcKey, dstKey string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	other, ok := src.(*Store)
+	if !ok || other == nil || !sameObjectAPI(s.api, other.api) {
+		return ErrIncompatibleStore
+	}
+	if err := storage.ValidateKey(srcKey); err != nil {
+		return err
+	}
+	if err := storage.ValidateKey(dstKey); err != nil {
+		return err
+	}
+	srcFullKey := other.fullKey(srcKey)
+	if other.bucket == s.bucket && srcFullKey == s.fullKey(dstKey) {
+		return storage.ErrInvalidKey
+	}
+	return s.copyObject(ctx, other.bucket, srcFullKey, dstKey, CopyOptions{})
 }
 
 // Copy performs a zero-RAM server-side S3 CopyObject within the configured bucket.
 // Existing user metadata is preserved on the destination object.
 // Note that S3's single-request CopyObject API is capped at 5 GiB per object.
 func (s *Store) Copy(ctx context.Context, srcKey, dstKey string) error {
+	return s.CopyWithOptions(ctx, srcKey, dstKey, CopyOptions{})
+}
+
+// CopyWithOptions performs a zero-RAM server-side S3 CopyObject within the configured bucket
+// with optional Content-Type, Cache-Control, and user-metadata replacement.
+func (s *Store) CopyWithOptions(ctx context.Context, srcKey, dstKey string, opts CopyOptions) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -442,15 +633,101 @@ func (s *Store) Copy(ctx context.Context, srcKey, dstKey string) error {
 	if srcKey == dstKey {
 		return storage.ErrInvalidKey
 	}
+	return s.copyObject(ctx, s.bucket, s.fullKey(srcKey), dstKey, opts)
+}
+
+// CopyFrom performs a zero-RAM server-side S3 CopyObject from srcBucket/srcKey into dstKey
+// on this Store's bucket (applying this Store's key prefix to dstKey) with optional metadata
+// and Cache-Control replacement.
+func (s *Store) CopyFrom(ctx context.Context, srcBucket, srcKey, dstKey string, opts CopyOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	trimmedSrcBucket := strings.TrimSpace(srcBucket)
+	if trimmedSrcBucket == "" {
+		return ErrEmptyBucket
+	}
+	if err := storage.ValidateKey(srcKey); err != nil {
+		return err
+	}
+	if err := storage.ValidateKey(dstKey); err != nil {
+		return err
+	}
+	if trimmedSrcBucket == s.bucket && srcKey == s.fullKey(dstKey) {
+		return storage.ErrInvalidKey
+	}
+	return s.copyObject(ctx, trimmedSrcBucket, srcKey, dstKey, opts)
+}
+
+func (s *Store) copyObject(ctx context.Context, srcBucket, srcFullKey, dstKey string, opts CopyOptions) error {
+	contentType := ""
+	if opts.ContentType != "" {
+		ct, err := validateContentType(opts.ContentType)
+		if err != nil {
+			return err
+		}
+		contentType = ct
+	}
+	cacheControl, err := validateCacheControl(opts.CacheControl)
+	if err != nil {
+		return err
+	}
+	if cacheControl == "" && !opts.ReplaceMetadata {
+		cacheControl = s.defaultCacheControl
+	}
+	cleanMeta, err := sanitizeUserMetadata(opts.Metadata)
+	if err != nil {
+		return err
+	}
 
 	src := minio.CopySrcOptions{
-		Bucket: s.bucket,
-		Object: s.fullKey(srcKey),
+		Bucket: srcBucket,
+		Object: srcFullKey,
 	}
 	dst := minio.CopyDestOptions{
 		Bucket: s.bucket,
 		Object: s.fullKey(dstKey),
 	}
-	_, err := s.api.CopyObject(ctx, dst, src)
+
+	needsReplace := opts.ReplaceMetadata || contentType != "" || cacheControl != "" || len(cleanMeta) > 0
+	if needsReplace {
+		dst.ReplaceMetadata = true
+		dst.CacheControl = cacheControl
+		if err := s.populateReplacedCopyDest(ctx, srcBucket, srcFullKey, contentType, cleanMeta, opts.ReplaceMetadata, &dst); err != nil {
+			return err
+		}
+	}
+
+	_, err = s.api.CopyObject(ctx, dst, src)
 	return mapS3Error(err)
+}
+
+func (s *Store) populateReplacedCopyDest(
+	ctx context.Context,
+	srcBucket, srcFullKey, contentType string,
+	cleanMeta map[string]string,
+	replaceAll bool,
+	dst *minio.CopyDestOptions,
+) error {
+	srcInfo, err := s.api.StatObject(ctx, srcBucket, srcFullKey, minio.StatObjectOptions{})
+	if err != nil {
+		return mapS3Error(err)
+	}
+	if contentType == "" {
+		contentType = srcInfo.ContentType
+	}
+	if !replaceAll && dst.CacheControl == "" {
+		dst.CacheControl = extractCacheControl(srcInfo)
+	}
+	srcMeta := extractMetadata(srcInfo.UserMetadata)
+	finalMeta := make(map[string]string, len(srcMeta)+len(cleanMeta))
+	if !replaceAll {
+		maps.Copy(finalMeta, srcMeta)
+	}
+	maps.Copy(finalMeta, cleanMeta)
+	dst.ContentType = contentType
+	if len(finalMeta) > 0 {
+		dst.UserMetadata = finalMeta
+	}
+	return nil
 }

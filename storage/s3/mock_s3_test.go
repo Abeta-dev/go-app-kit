@@ -4,6 +4,8 @@ package s3
 
 import (
 	"crypto/md5" //nolint:gosec // S3 ETag simulation uses MD5 per S3 API contract
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 type mockObject struct {
 	data           []byte
 	contentType    string
+	cacheControl   string
 	userMetadata   map[string]string
 	checksumSHA256 string
 	etag           string
@@ -31,19 +34,25 @@ type mockMultipartUpload struct {
 	bucket       string
 	key          string
 	contentType  string
+	cacheControl string
 	userMetadata map[string]string
 	parts        map[int][]byte
 }
 
 type mockS3Server struct {
-	mu             sync.RWMutex
-	objects        map[string]mockObject
-	uploads        map[string]*mockMultipartUpload
-	missingBuckets map[string]bool
-	nextUploadID   int
-	multipartCount int
-	lastPutHeaders http.Header
-	server         *httptest.Server
+	mu                 sync.RWMutex
+	objects            map[string]mockObject
+	uploads            map[string]*mockMultipartUpload
+	missingBuckets     map[string]bool
+	autoChecksumSHA256 bool
+	nextUploadID       int
+	multipartCount     int
+	getCount           int
+	headCount          int
+	deleteCount        int
+	copyCount          int
+	lastPutHeaders     http.Header
+	server             *httptest.Server
 }
 
 func newMockS3Server() *mockS3Server {
@@ -183,6 +192,7 @@ func (m *mockS3Server) handlePost(w http.ResponseWriter, r *http.Request, bucket
 			bucket:       bucket,
 			key:          key,
 			contentType:  r.Header.Get("Content-Type"),
+			cacheControl: r.Header.Get("Cache-Control"),
 			userMetadata: extractRequestUserMeta(r.Header),
 			parts:        make(map[int][]byte),
 		}
@@ -222,6 +232,7 @@ func (m *mockS3Server) handlePost(w http.ResponseWriter, r *http.Request, bucket
 	m.objects[full] = mockObject{
 		data:         assembled,
 		contentType:  up.contentType,
+		cacheControl: up.cacheControl,
 		userMetadata: up.userMetadata,
 		etag:         etag,
 		lastModified: time.Now().UTC(),
@@ -251,11 +262,19 @@ func (m *mockS3Server) handlePut(w http.ResponseWriter, r *http.Request, full st
 		cp := mockObject{
 			data:           append([]byte(nil), obj.data...),
 			contentType:    obj.contentType,
+			cacheControl:   obj.cacheControl,
 			userMetadata:   maps.Clone(obj.userMetadata),
 			checksumSHA256: obj.checksumSHA256,
 			etag:           obj.etag,
 			lastModified:   time.Now().UTC(),
 		}
+		if strings.EqualFold(r.Header.Get("X-Amz-Metadata-Directive"), "REPLACE") {
+			cp.contentType = r.Header.Get("Content-Type")
+			cp.cacheControl = r.Header.Get("Cache-Control")
+			cp.userMetadata = extractRequestUserMeta(r.Header)
+		}
+		m.copyCount++
+		m.lastPutHeaders = r.Header.Clone()
 		m.objects[full] = cp
 		m.mu.Unlock()
 
@@ -289,12 +308,19 @@ func (m *mockS3Server) handlePut(w http.ResponseWriter, r *http.Request, full st
 	userMeta := extractRequestUserMeta(r.Header)
 	m.mu.Lock()
 	m.lastPutHeaders = r.Header.Clone()
+	checksumSHA256 := ""
+	if m.autoChecksumSHA256 {
+		s256 := sha256.Sum256(data)
+		checksumSHA256 = base64.StdEncoding.EncodeToString(s256[:])
+	}
 	m.objects[full] = mockObject{
-		data:         data,
-		contentType:  r.Header.Get("Content-Type"),
-		userMetadata: userMeta,
-		etag:         etag,
-		lastModified: time.Now().UTC(),
+		data:           data,
+		contentType:    r.Header.Get("Content-Type"),
+		cacheControl:   r.Header.Get("Cache-Control"),
+		userMetadata:   userMeta,
+		checksumSHA256: checksumSHA256,
+		etag:           etag,
+		lastModified:   time.Now().UTC(),
 	}
 	m.mu.Unlock()
 	w.Header().Set("ETag", `"`+etag+`"`)
@@ -302,14 +328,22 @@ func (m *mockS3Server) handlePut(w http.ResponseWriter, r *http.Request, full st
 }
 
 func (m *mockS3Server) handleGetOrHead(w http.ResponseWriter, r *http.Request, full string) {
-	m.mu.RLock()
+	m.mu.Lock()
+	if r.Method == http.MethodGet {
+		m.getCount++
+	} else {
+		m.headCount++
+	}
 	obj, ok := m.objects[full]
-	m.mu.RUnlock()
+	m.mu.Unlock()
 	if !ok {
 		writeS3Error(w, http.StatusNotFound, "NoSuchKey", "The specified key does not exist.")
 		return
 	}
 	w.Header().Set("Content-Type", obj.contentType)
+	if obj.cacheControl != "" {
+		w.Header().Set("Cache-Control", obj.cacheControl)
+	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(obj.data)))
 	w.Header().Set("ETag", `"`+obj.etag+`"`)
 	w.Header().Set("Last-Modified", obj.lastModified.Format(http.TimeFormat))
@@ -327,6 +361,7 @@ func (m *mockS3Server) handleGetOrHead(w http.ResponseWriter, r *http.Request, f
 
 func (m *mockS3Server) handleDelete(w http.ResponseWriter, full string, q url.Values) {
 	m.mu.Lock()
+	m.deleteCount++
 	if uploadID := q.Get("uploadId"); uploadID != "" {
 		delete(m.uploads, uploadID)
 	} else {

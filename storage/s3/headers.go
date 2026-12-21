@@ -12,6 +12,8 @@ import (
 	"github.com/abeta-dev/go-app-kit/storage"
 )
 
+const maxCacheControlBytes = 1024
+
 // forbiddenMetadataHeaders blocks standard HTTP and S3 control headers that minio-go
 // promotes out of UserMetadata into top-level HTTP request headers.
 var forbiddenMetadataHeaders = map[string]struct{}{
@@ -35,9 +37,7 @@ var forbiddenMetadataHeaders = map[string]struct{}{
 }
 
 func isUnsafeHeaderRune(r rune) bool {
-	return unicode.IsControl(r) ||
-		(r >= 0x202a && r <= 0x202e) ||
-		(r >= 0x2066 && r <= 0x2069)
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }
 
 func hasUnsafeHeaderRune(s string) bool {
@@ -53,6 +53,18 @@ func validateContentType(raw string) (string, error) {
 		return "", storage.ErrEmptyContentType
 	}
 	return trimmed, nil
+}
+
+func validateCacheControl(raw string) (string, error) {
+	if len(raw) > maxCacheControlBytes {
+		return "", ErrInvalidCacheControl
+	}
+	for i := range len(raw) {
+		if raw[i] < 0x20 || raw[i] > 0x7e {
+			return "", ErrInvalidCacheControl
+		}
+	}
+	return strings.TrimSpace(raw), nil
 }
 
 // isHTTPToken reports whether s is a non-empty RFC 7230 HTTP token (tchar+).

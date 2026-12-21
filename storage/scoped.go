@@ -308,15 +308,15 @@ func cleanupDestination(ctx context.Context, store Store, dstKey string) error {
 	return store.Delete(cleanupCtx, dstKey)
 }
 
-func verifyCopiedDestination(ctx context.Context, store Store, dstKey, dstSHA256Hex, expected string) (handled bool, err error) {
+func verifyCopiedDestination(ctx context.Context, dstStore Store, dstKey, dstSHA256Hex, expected string) (handled bool, err error) {
 	if dstSHA256Hex == "" {
-		if delErr := cleanupDestination(ctx, store, dstKey); delErr != nil {
+		if delErr := cleanupDestination(ctx, dstStore, dstKey); delErr != nil {
 			return true, fmt.Errorf("storage: cleanup unverified destination after copy: %w", delErr)
 		}
 		return false, nil
 	}
 	if !hmac.Equal([]byte(strings.ToLower(dstSHA256Hex)), []byte(expected)) {
-		if delErr := cleanupDestination(ctx, store, dstKey); delErr != nil {
+		if delErr := cleanupDestination(ctx, dstStore, dstKey); delErr != nil {
 			return true, errors.Join(ErrChecksumMismatch, fmt.Errorf("storage: cleanup mismatched destination after copy: %w", delErr))
 		}
 		return true, ErrChecksumMismatch
@@ -324,70 +324,125 @@ func verifyCopiedDestination(ctx context.Context, store Store, dstKey, dstSHA256
 	return true, nil
 }
 
-func verifyCopiedHead(ctx context.Context, store Store, dstKey, expectedSHA256, expected string) (info ObjectInfo, handled bool, err error) {
-	dstMeta, err := store.Head(ctx, dstKey)
+func verifyCopiedHead(ctx context.Context, dstStore Store, dstKey, expectedSHA256, expected string) (info ObjectInfo, handled bool, err error) {
+	dstMeta, err := dstStore.Head(ctx, dstKey)
 	if err != nil {
 		if expectedSHA256 != "" {
-			if delErr := cleanupDestination(ctx, store, dstKey); delErr != nil && !errors.Is(delErr, ErrObjectNotFound) {
+			if delErr := cleanupDestination(ctx, dstStore, dstKey); delErr != nil && !errors.Is(delErr, ErrObjectNotFound) {
 				return ObjectInfo{}, true, errors.Join(err, fmt.Errorf("storage: cleanup unverified destination after head error: %w", delErr))
 			}
 		}
 		return ObjectInfo{}, true, err
 	}
 	if expectedSHA256 != "" {
-		if okHandled, verifyErr := verifyCopiedDestination(ctx, store, dstKey, dstMeta.SHA256Hex, expected); !okHandled || verifyErr != nil {
+		if okHandled, verifyErr := verifyCopiedDestination(ctx, dstStore, dstKey, dstMeta.SHA256Hex, expected); !okHandled || verifyErr != nil {
 			return ObjectInfo{}, okHandled, verifyErr
 		}
 	}
 	return dstMeta, true, nil
 }
 
-func (s *ScopedStore) tryPromoteViaCopier(ctx context.Context, store Store, copier Copier, srcKey, dstKey, expectedSHA256 string) (info ObjectInfo, handled bool, err error) {
-	if expectedSHA256 != "" && !supportsVerifiedSHA256(store) {
-		return ObjectInfo{}, false, nil
+func verifyPreCopyDigest(
+	ctx context.Context,
+	srcStore, dstStore Store,
+	srcMeta ObjectMeta,
+	dstKey, expectedSHA256 string,
+) (expected string, canCopy bool, err error) {
+	if !supportsVerifiedSHA256(srcStore) || !supportsVerifiedSHA256(dstStore) {
+		return "", false, nil
 	}
-	srcMeta, err := store.Head(ctx, srcKey)
+	if srcMeta.SHA256Hex == "" {
+		return "", false, nil
+	}
+	expected = strings.ToLower(strings.TrimSpace(expectedSHA256))
+	if !hmac.Equal([]byte(strings.ToLower(srcMeta.SHA256Hex)), []byte(expected)) {
+		return "", false, ErrChecksumMismatch
+	}
+	// Never risk overwriting or deleting a pre-existing destination before verifying
+	// the payload digest; fall back to hash-before-write streaming verification.
+	_, dstErr := dstStore.Head(ctx, dstKey)
+	if dstErr == nil {
+		return "", false, nil
+	}
+	if !errors.Is(dstErr, ErrObjectNotFound) {
+		return "", false, dstErr
+	}
+	return expected, true, nil
+}
+
+func (s *ScopedStore) tryPromoteServerSide(
+	ctx context.Context,
+	srcStore, dstStore Store,
+	copyFn func(context.Context) error,
+	srcKey, dstKey, expectedSHA256 string,
+) (info ObjectInfo, handled bool, err error) {
+	srcMeta, err := srcStore.Head(ctx, srcKey)
 	if err != nil {
 		return ObjectInfo{}, true, err
 	}
-	if maxBytes := inferStoreMaxObjectBytes(store); srcMeta.SizeBytes > maxBytes {
+	if srcMeta.SizeBytes < 0 {
+		return ObjectInfo{}, false, nil
+	}
+	if maxBytes := inferStoreMaxObjectBytes(dstStore); srcMeta.SizeBytes > maxBytes {
 		return ObjectInfo{}, true, ErrObjectTooLarge
 	}
 	var expected string
 	if expectedSHA256 != "" {
-		if srcMeta.SHA256Hex == "" {
-			return ObjectInfo{}, false, nil
+		var canCopy bool
+		expected, canCopy, err = verifyPreCopyDigest(ctx, srcStore, dstStore, srcMeta, dstKey, expectedSHA256)
+		if err != nil {
+			return ObjectInfo{}, true, err
 		}
-		expected = strings.ToLower(strings.TrimSpace(expectedSHA256))
-		if !hmac.Equal([]byte(strings.ToLower(srcMeta.SHA256Hex)), []byte(expected)) {
-			return ObjectInfo{}, true, ErrChecksumMismatch
-		}
-		// Never risk overwriting or deleting a pre-existing destination before verifying
-		// the payload digest; fall back to hash-before-write streaming verification.
-		if _, dstErr := store.Head(ctx, dstKey); !errors.Is(dstErr, ErrObjectNotFound) {
+		if !canCopy {
 			return ObjectInfo{}, false, nil
 		}
 	}
 
-	if err := copier.Copy(ctx, srcKey, dstKey); err != nil {
+	if err := copyFn(ctx); err != nil {
 		return ObjectInfo{}, true, err
 	}
-	dstMeta, okHandled, verifyErr := verifyCopiedHead(ctx, store, dstKey, expectedSHA256, expected)
+	dstMeta, okHandled, verifyErr := verifyCopiedHead(ctx, dstStore, dstKey, expectedSHA256, expected)
 	if !okHandled || verifyErr != nil {
 		return ObjectInfo{}, okHandled, verifyErr
 	}
-	if err := store.Delete(ctx, srcKey); err != nil {
+	if err := srcStore.Delete(ctx, srcKey); err != nil {
 		return dstMeta, true, err
 	}
 	return dstMeta, true, nil
+}
+
+func selectServerSideCopy(srcStore, dstStore Store, srcKey, dstKey string) func(context.Context) error {
+	if sameStore(srcStore, dstStore) {
+		if copier, ok := srcStore.(Copier); ok {
+			return func(c context.Context) error { return copier.Copy(c, srcKey, dstKey) }
+		}
+		return nil
+	}
+	if cbc, ok := dstStore.(CrossBucketCopier); ok && cbc.CanCopyFrom(srcStore) {
+		return func(c context.Context) error { return cbc.CopyFromStore(c, srcStore, srcKey, dstKey) }
+	}
+	return nil
+}
+
+func resolvePromoteCacheControl(srcStore, dstStore Store, srcCacheControl string) string {
+	if !sameStore(srcStore, dstStore) {
+		if provider, ok := dstStore.(DefaultCacheControlProvider); ok && provider.DefaultCacheControl() != "" {
+			return ""
+		}
+	}
+	return srcCacheControl
 }
 
 // Promote safely promotes a staged object at srcKey to dstKey (within or across scopes).
 // Both keys are validated via ValidateKey and scope prefix rules; if expectedSHA256 is non-empty,
 // the payload's actual SHA-256 hex digest is verified in constant time before writing to dstKey
 // (returning ErrChecksumMismatch on mismatch). When srcKey and dstKey share the same backing
-// Store implementing Copier, Promote performs a zero-RAM server-side copy; otherwise it falls
-// back to bounded streaming copy. Once dstKey is durably written, srcKey is deleted.
+// Store implementing Copier, or when the destination Store implements CrossBucketCopier and
+// reports CanCopyFrom(srcStore), Promote enforces MaxObjectBytes via Head and performs a
+// zero-RAM server-side copy (gating expectedSHA256 trust behind VerifiedSHA256Store so mutable
+// client-supplied metadata like S3 x-amz-meta-sha256 can never bypass digest verification);
+// otherwise it falls back to bounded streaming copy (respecting destination DefaultCacheControlProvider
+// across distinct stores). Once dstKey is durably written, srcKey is deleted.
 func (s *ScopedStore) Promote(ctx context.Context, srcKey, dstKey, expectedSHA256 string) (ObjectInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return ObjectInfo{}, err
@@ -405,12 +460,10 @@ func (s *ScopedStore) Promote(ctx context.Context, srcKey, dstKey, expectedSHA25
 		return ObjectInfo{}, ErrInvalidKey
 	}
 
-	if sameStore(srcStore, dstStore) {
-		if copier, ok := srcStore.(Copier); ok {
-			info, handled, copyErr := s.tryPromoteViaCopier(ctx, srcStore, copier, srcKey, dstKey, expectedSHA256)
-			if handled {
-				return info, copyErr
-			}
+	if copyFn := selectServerSideCopy(srcStore, dstStore, srcKey, dstKey); copyFn != nil {
+		info, handled, copyErr := s.tryPromoteServerSide(ctx, srcStore, dstStore, copyFn, srcKey, dstKey, expectedSHA256)
+		if handled {
+			return info, copyErr
 		}
 	}
 
@@ -438,10 +491,11 @@ func (s *ScopedStore) Promote(ctx context.Context, srcKey, dstKey, expectedSHA25
 	}
 
 	dstMeta, err := dstStore.Put(ctx, PutInput{
-		Key:         dstKey,
-		ContentType: srcMeta.ContentType,
-		Body:        bytes.NewReader(data),
-		Metadata:    srcMeta.Metadata,
+		Key:          dstKey,
+		ContentType:  srcMeta.ContentType,
+		CacheControl: resolvePromoteCacheControl(srcStore, dstStore, srcMeta.CacheControl),
+		Body:         bytes.NewReader(data),
+		Metadata:     srcMeta.Metadata,
 	})
 	if err != nil {
 		return ObjectInfo{}, err
@@ -524,9 +578,7 @@ func buildContentDisposition(filename string, attachment bool) string {
 }
 
 func isUnsafeHeaderRune(r rune) bool {
-	return unicode.IsControl(r) ||
-		(r >= 0x202a && r <= 0x202e) ||
-		(r >= 0x2066 && r <= 0x2069)
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
 }
 
 func sanitizeDispositionFilename(raw string) string {

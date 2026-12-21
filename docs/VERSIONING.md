@@ -1,14 +1,14 @@
 # Versioning Policy, Leaf-Import Isolation & Deprecation Contract
 
-This document defines the Semantic Versioning contract, the 12-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.18.0`, toolchain baseline: `Go 1.26.0`).
+This document defines the Semantic Versioning contract, the 12-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.19.0`, toolchain baseline: `Go 1.26.0`).
 
 ---
 
-## 1. Semantic Versioning Contract (`v0.18.0`)
+## 1. Semantic Versioning Contract (`v0.19.0`)
 
 `go-app-kit` adheres to [Semantic Versioning 2.0.0](https://semver.org/):
 
-- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.18.0` (built on `github.com/abeta-dev/go-libs` `v0.15.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.11.0`).
+- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.19.0` (built on `github.com/abeta-dev/go-libs` `v0.17.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.12.0`).
 - **Minor Releases (`v0.X.0`)**: Introduce new enterprise application capabilities, package enhancements, or scheduled removals of deprecated symbols whose `N + 2` minor-release deprecation window has elapsed.
 - **Patch Releases (`v0.x.Y`)**: Strictly reserved for backward-compatible bug fixes, security hardening, and performance optimizations. Zero breaking API changes or symbol removals are permitted in patch releases.
 - **Changelog Symbol Parity**: Enforced automatically on every commit by `./scripts/verify_changelog_symbols.sh` and `./scripts/check_version.sh`.
@@ -64,7 +64,7 @@ Every core package in `go-app-kit` is designed as an independent, self-contained
 | **`notifications`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Multi-channel broker (`Send`, `SendWithFallback`, `SendAsync`), pure-stdlib RFC 8291/8292 Web Push (`NewWebPushSender`), FCM HTTP v1 (`NewFCMSender`), direct APNs HTTP/2 `.p8` (`NewAPNSSender`), `PushDispatcher`, recipient-timezone `QuietHours` (`IsQuietIn`/`NextAllowedTimeIn`), 24h cascade router, SMTP, Brevo v3, Resend HTTP API (`ResendTag`, `SendWithResult`, PII-free `*ProviderError`), WhatsApp Cloud API, Indian DLT SMS, Slack, and HMAC-SHA256 + Standard Webhooks / Svix verification (`StandardWebhookVerifier`). |
 | **`outbox`** (+ `outbox/pgstore`) | **Stable** | **100.0%** | `0` | Core `outbox`: Zero `pgx`, zero `gin`, zero `go-fintech-india` (`outbox/pgstore`: zero `gin`, zero `go-fintech-india`) | Driver-agnostic transactional outbox (`RelayStore`, `Enqueuer`, `Rescheduler`, `MemoryStore`, `NormalizeEvent`, `DeferUntil`, `DedupeKey`, `Relay`) and PostgreSQL `outbox/pgstore` (`SELECT FOR UPDATE SKIP LOCKED`, UUID `lease_token` fencing, full-jitter exponential backoff). |
 | **`pdf`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Pluggable `Renderer` (`NewChromiumRenderer` headless Chromium with loopback SSRF guard, `NewPureGoRenderer` zero-dep PDF 1.4 with `RenderLines` & page numbers, legacy `NewWkhtmlRenderer`), bounded concurrency semaphore, and embedded GST Tax Invoice & Receipt templates. |
-| **`storage`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Zero-leak object storage (`Store`, `Copier`, `NewLocalStore` atomic 0600 filesystem, `NewMemoryStore`, dual-scope `NewScopedStore` + zero-RAM `Promote`, `ValidateKey`), SHA-256 content digests, bounded size limits, and attachment-safe HMAC-SHA256 presigned URLs returning `ErrInvalidSignature` on invalid signatures. |
+| **`storage`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Zero-leak object storage (`Store`, `CacheControl`, `Copier`, `OptionCopier`, `CrossBucketCopier`, `NewLocalStore` atomic 0600 filesystem, `NewMemoryStore`, dual-scope `NewScopedStore` + zero-RAM same-store/cross-bucket `Promote`, `ValidateKey`), SHA-256 content digests, bounded size limits, and attachment-safe HMAC-SHA256 presigned URLs returning `ErrInvalidSignature` on invalid signatures. |
 | **`scheduler`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Distributed & local OS flock/PID lease-fenced periodic job scheduler (`Scheduler`, `LeaseStore`, `LeaseRenewer`, `WithJitter`, `WithLeaseRenewInterval`, `WithReleaseOnComplete`, `NewFileLeaseStore`, `NewMemoryLeaseStore`) with panic recovery and graceful in-flight draining. |
 | **`expirywatch`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Zero-dependency document, certificate, and license expiry evaluator (`Evaluate`, `Item`, `Report`, `Alert`, `Status`, `CompliancePct`). |
 | **`consent`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Broadcast acknowledgement, DPDP/GDPR digital consent receipts (`NewReceipt`, `HashIP`, `Summarize`, `Decision`, `ValidateDecision`), and append-only ledger folding (`FoldLedger`, `IsPurposeAllowed`). |

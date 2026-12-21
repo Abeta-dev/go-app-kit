@@ -2,8 +2,11 @@ package mongo
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -19,6 +22,30 @@ const (
 	// DefaultAuditListLimit bounds ListByTenant and ListByTenantAfter when limit <= 0
 	// or exceeds this ceiling, preventing unbounded memory allocation on large tenants.
 	DefaultAuditListLimit int64 = 10000
+	// DefaultAuditAppendAttempts is the default retry budget used by AppendWithRetry
+	// when maxAttempts <= 0.
+	DefaultAuditAppendAttempts = 5
+	// MaxAuditAppendAttempts is the upper retry budget cap enforced by AppendWithRetry
+	// to prevent unbounded spin loops under sustained contention.
+	MaxAuditAppendAttempts = 32
+
+	auditRetryBaseBackoff        = 2 * time.Millisecond
+	auditRetryMaxBackoff         = 50 * time.Millisecond
+	maxUUIDv7Millis       uint64 = (1 << 48) - 1
+)
+
+var (
+	// ErrAuditConflictExhausted is returned by AppendWithRetry when all attempts fail due
+	// to concurrent (tenant_id, prev_hash) unique-index contention.
+	ErrAuditConflictExhausted = errors.New("mongo: audit chain append conflict retries exhausted")
+	// ErrNilBuildFunc is returned by AppendWithRetry when buildFn is nil.
+	ErrNilBuildFunc = errors.New("mongo: audit event builder function is required")
+	// ErrTenantMismatch is returned by AppendWithRetry when the event produced by buildFn
+	// has a different TenantID than the target tenantID whose chain tail was loaded.
+	ErrTenantMismatch = errors.New("mongo: audit event tenant_id does not match target tenant")
+	// ErrInvalidHashedEvent is returned when a pre-hashed audit event (Hash != "") omits
+	// ID or CreatedAt, since mutating those fields after hashing would invalidate the digest.
+	ErrInvalidHashedEvent = errors.New("mongo: pre-hashed audit event must specify ID and CreatedAt")
 )
 
 // AuditStore is a MongoDB-backed audit.Store. It depends strictly on the narrow
@@ -32,7 +59,9 @@ const (
 // events rejects concurrent multi-replica chain forks fast instead of silently
 // corrupting the ledger.
 type AuditStore struct {
-	c appendReader
+	c          appendReader
+	newOrderID func() uuid.UUID
+	randInt64N func(int64) int64
 }
 
 var _ audit.Store = (*AuditStore)(nil)
@@ -46,7 +75,13 @@ func NewAuditStore(coll *mdb.Collection) (*AuditStore, error) {
 	return newAuditStore(c), nil
 }
 
-func newAuditStore(c appendReader) *AuditStore { return &AuditStore{c: c} }
+func newAuditStore(c appendReader) *AuditStore {
+	return &AuditStore{
+		c:          c,
+		newOrderID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) },
+		randInt64N: rand.Int64N,
+	}
+}
 
 func auditIndexSpecs() []indexSpec {
 	return []indexSpec{
@@ -82,52 +117,166 @@ type auditDoc struct {
 	Event       string `bson:"event"`
 }
 
-// Append persists event. Missing IDs default to a monotonic UUIDv7 and zero CreatedAt
-// defaults to UTC microsecond-precision current time.
-func (s *AuditStore) Append(ctx context.Context, event audit.Event) error {
-	if err := ctx.Err(); err != nil {
-		return err
+func nextOrderID(cand uuid.UUID, prevOrderID string) string {
+	candStr := cand.String()
+	if prevOrderID == "" || candStr > prevOrderID {
+		return candStr
 	}
-	if event.ID == uuid.Nil {
-		event.ID = uuid.Must(uuid.NewV7())
+	if prev, err := uuid.Parse(prevOrderID); err == nil {
+		var buf [8]byte
+		copy(buf[2:8], prev[0:6])
+		ms := binary.BigEndian.Uint64(buf[:])
+		if ms < maxUUIDv7Millis {
+			binary.BigEndian.PutUint64(buf[:], ms+1)
+			copy(cand[0:6], buf[2:8])
+			if bumped := cand.String(); bumped > prevOrderID {
+				return bumped
+			}
+		}
 	}
-	if event.CreatedAt.IsZero() {
-		event.CreatedAt = time.Now().UTC()
-	}
-	event.CreatedAt = event.CreatedAt.UTC().Truncate(time.Microsecond)
+	return prevOrderID + "-1"
+}
 
+func clampAuditAttempts(maxAttempts int) int {
+	if maxAttempts <= 0 {
+		return DefaultAuditAppendAttempts
+	}
+	if maxAttempts > MaxAuditAppendAttempts {
+		return MaxAuditAppendAttempts
+	}
+	return maxAttempts
+}
+
+func auditRetryDelay(attempt int, randInt64N func(int64) int64) time.Duration {
+	shift := min(attempt, 5)
+	capDelay := min(auditRetryBaseBackoff<<shift, auditRetryMaxBackoff)
+	return time.Duration(randInt64N(int64(capDelay) + 1))
+}
+
+func waitAuditRetry(ctx context.Context, delay time.Duration) error {
+	if delay <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// Append persists event. For unhashed events, missing IDs default to a monotonic UUIDv7
+// and zero CreatedAt defaults to UTC microsecond-precision current time. Pre-hashed events
+// (Hash != "") must supply non-nil ID and non-zero CreatedAt (ErrInvalidHashedEvent) so
+// stored hashes are never invalidated by post-hash defaults.
+func (s *AuditStore) Append(ctx context.Context, event audit.Event) error {
+	_, err := s.appendEvent(ctx, event, "")
+	return err
+}
+
+func (s *AuditStore) appendEvent(ctx context.Context, event audit.Event, prevOrderID string) (audit.Event, error) {
+	if err := ctx.Err(); err != nil {
+		return audit.Event{}, err
+	}
 	prev, hash := audit.ResolveEventHashes(event)
+	if hash != "" {
+		if event.ID == uuid.Nil || event.CreatedAt.IsZero() {
+			return audit.Event{}, ErrInvalidHashedEvent
+		}
+	} else {
+		if event.ID == uuid.Nil {
+			event.ID = uuid.Must(uuid.NewV7())
+		}
+		if event.CreatedAt.IsZero() {
+			event.CreatedAt = time.Now().UTC()
+		}
+		event.CreatedAt = event.CreatedAt.UTC().Truncate(time.Microsecond)
+	}
+
 	tenant := strings.TrimSpace(event.TenantID)
 	if hash == "" {
 		event.TenantID = tenant
 	}
 	raw, err := json.Marshal(event)
 	if err != nil {
-		return fmt.Errorf("mongo: failed to encode audit event: %w", err)
+		return audit.Event{}, fmt.Errorf("mongo: failed to encode audit event: %w", err)
 	}
 	doc := auditDoc{
 		ID:          event.ID.String(),
-		OrderID:     uuid.Must(uuid.NewV7()).String(),
+		OrderID:     nextOrderID(s.newOrderID(), prevOrderID),
 		TenantID:    tenant,
 		EntityType:  event.EntityType,
 		EntityID:    event.EntityID,
 		Action:      event.Action,
 		ActorID:     event.Actor.ID,
-		CreatedAtUs: event.CreatedAt.UnixMicro(),
+		CreatedAtUs: event.CreatedAt.UTC().UnixMicro(),
 		PrevHash:    prev,
 		Hash:        hash,
 		Event:       string(raw),
 	}
 	if err := s.c.insertOne(ctx, doc); err != nil {
-		return fmt.Errorf("mongo: failed to append audit event: %w", err)
+		return audit.Event{}, fmt.Errorf("mongo: failed to append audit event: %w", err)
 	}
-	return nil
+	return event, nil
 }
 
-// LastHash returns the most recently appended non-empty hash for tenantID, or "" when none exists.
-func (s *AuditStore) LastHash(ctx context.Context, tenantID string) (string, error) {
+// AppendWithRetry reloads the tenant's chain tail (prevHash and prevOrderID), calls
+// buildFn(prevHash) to construct and hash the next audit.Event, verifies TenantID parity
+// fail-closed (ErrTenantMismatch), clamps the new OrderID strictly past prevOrderID (immune
+// to cross-replica wall-clock skew), and appends it. When concurrent replicas contend on
+// the partial unique (tenant_id, prev_hash) fork-protection index (E11000), AppendWithRetry
+// waits a context-aware jittered backoff and retries up to maxAttempts times (defaulting to
+// DefaultAuditAppendAttempts when <= 0 and capped at MaxAuditAppendAttempts).
+func (s *AuditStore) AppendWithRetry(
+	ctx context.Context,
+	tenantID string,
+	maxAttempts int,
+	buildFn func(prevHash string) (audit.Event, error),
+) (audit.Event, error) {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return audit.Event{}, err
+	}
+	if buildFn == nil {
+		return audit.Event{}, ErrNilBuildFunc
+	}
+	attempts := clampAuditAttempts(maxAttempts)
+	targetTenant := strings.TrimSpace(tenantID)
+
+	var lastErr error
+	for attempt := range attempts {
+		prevHash, prevOrderID, err := s.lastTail(ctx, targetTenant)
+		if err != nil {
+			return audit.Event{}, err
+		}
+		ev, err := buildFn(prevHash)
+		if err != nil {
+			return audit.Event{}, err
+		}
+		if strings.TrimSpace(ev.TenantID) != targetTenant {
+			return audit.Event{}, ErrTenantMismatch
+		}
+		stored, err := s.appendEvent(ctx, ev, prevOrderID)
+		if err == nil {
+			return stored, nil
+		}
+		if !IsDuplicateKey(err) {
+			return audit.Event{}, err
+		}
+		lastErr = err
+		if attempt+1 < attempts {
+			if waitErr := waitAuditRetry(ctx, auditRetryDelay(attempt, s.randInt64N)); waitErr != nil {
+				return audit.Event{}, waitErr
+			}
+		}
+	}
+	return audit.Event{}, fmt.Errorf("%w: %w", ErrAuditConflictExhausted, lastErr)
+}
+
+func (s *AuditStore) lastTail(ctx context.Context, tenantID string) (hash, orderID string, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", err
 	}
 	tenant := strings.TrimSpace(tenantID)
 	var doc auditDoc
@@ -139,12 +288,18 @@ func (s *AuditStore) LastHash(ctx context.Context, tenantID string) (string, err
 		bson.D{{Key: "order_id", Value: -1}},
 		&doc)
 	if err != nil {
-		return "", fmt.Errorf("mongo: failed to query tail hash: %w", err)
+		return "", "", fmt.Errorf("mongo: failed to query tail hash: %w", err)
 	}
 	if !found {
-		return "", nil
+		return "", "", nil
 	}
-	return doc.Hash, nil
+	return doc.Hash, doc.OrderID, nil
+}
+
+// LastHash returns the most recently appended non-empty hash for tenantID, or "" when none exists.
+func (s *AuditStore) LastHash(ctx context.Context, tenantID string) (string, error) {
+	hash, _, err := s.lastTail(ctx, tenantID)
+	return hash, err
 }
 
 func clampAuditLimit(limit int64) int64 {

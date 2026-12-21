@@ -121,8 +121,8 @@
       ],
       "rules": [
         "100.0% statement coverage across storage, storage/storagetest, and optional storage/s3 submodule (offline and CI)",
-        "Optional storage/s3 submodule (own go.mod, minio-go/v7): root module must never require minio-go (scripts/check_submodules.sh), fail-closed InsecureHTTP default, strict metadata/header sanitization blocking x-amz-*/sha256 injection",
-        "Strict object key hygiene (ValidateKey rejecting .., leading/trailing slashes, backslashes, ASCII control chars, and ?/# delimiters), optional Copier zero-RAM same-store promotion, and dual-scope ScopedStore isolation + bounded checksum-verified Promote",
+        "Optional storage/s3 submodule (own go.mod, minio-go/v7): root module must never require minio-go (scripts/check_submodules.sh), fail-closed InsecureHTTP default, CacheControl validation, browser-safe PresignPutWithOptions, CrossBucketCopier zero-RAM promotion, opt-in 1-RPC WithIdempotentDelete, strict metadata/header sanitization blocking x-amz-*/sha256 injection",
+        "Strict object key hygiene (ValidateKey rejecting .., leading/trailing slashes, backslashes, ASCII control chars, and ?/# delimiters), CacheControl validation (ErrInvalidCacheControl), optional Copier/OptionCopier/CrossBucketCopier zero-RAM promotion, and dual-scope ScopedStore isolation + bounded checksum-verified Promote",
         "LocalStore atomic temp-file + fsync + os.Rename writes and streaming Copy with 0600 file / 0700 dir permissions and bounded io.LimitReader size guards",
         "Constant-time attachment-safe HMAC-SHA256 presigned GET/PUT URL generation and verification returning ErrInvalidSignature on invalid signatures (PresignGet, PresignPut, PresignGetWithOptions, VerifyPresignedURL)"
       ]
@@ -252,9 +252,9 @@
         "mongo"
       ],
       "rules": [
-        "Separate Go module (mongo/go.mod, mongo-driver/v2): the root module must never require the MongoDB driver (scripts/check_submodules.sh)",
+        "Separate Go module (mongo/go.mod, mongo-driver/v2, zero pgx/v5): the root module must never require the MongoDB driver (scripts/check_submodules.sh)",
         "100.0% statement coverage of the mongo module measured with -tags=integration against a live MongoDB (MONGO_TEST_URL); unit tests use the collection seam fakes",
-        "Atomic multi-replica semantics: scheduler lease upsert/renew/release, outbox findOneAndUpdate leasing with UUID fencing + PENDING dedupe coalescing, append-only audit chain tail, idempotency two-phase locks, feature-flag stores"
+        "Atomic multi-replica semantics: scheduler lease upsert/renew/release, outbox findOneAndUpdate leasing with UUID fencing + PENDING dedupe coalescing + EnqueueCoalesceAppend + CancelPendingBy* + OldestDuePendingAt, append-only audit chain tail with AppendWithRetry, IsDuplicateKey/IsNotFound helpers, idempotency two-phase locks, feature-flag stores"
       ]
     },
     {
@@ -290,7 +290,7 @@
       "rules": [
         "100.0% statement coverage across examples/invoice_service, all 12 core packages, and adapter subpackages (./scripts/check_coverage.sh)",
         "Bash 3.2 static compatibility across all scripts/*.sh (./scripts/test_bash_compat.sh)",
-        "Version, symbol inventory, and dependency truth gates (go-libs v0.15.0, go-fintech-india v0.11.0, zero replace directives in go.mod)",
+        "Version, symbol inventory, and dependency truth gates (go-libs v0.17.0, go-fintech-india v0.12.0, zero replace directives in go.mod)",
         "SHA-pinned GitHub Actions with least-privilege permissions, Node 24 runtime enforcement, and fork-safe GitHub Agents (.github/copilot-instructions.md, .github/instructions/, .github/agents/, copilot-setup-steps.yml, ai-pr-review.yml, issue-triage.yml)"
       ]
     }

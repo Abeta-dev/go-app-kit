@@ -6,22 +6,20 @@ package storage
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"math"
-	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-const defaultMaxObjectBytes int64 = 64 * 1024 * 1024 // 64 MiB
+const (
+	defaultMaxObjectBytes int64 = 64 * 1024 * 1024 // 64 MiB
+	maxCacheControlBytes        = 1024
+)
 
 var (
 	// ErrInvalidKey is returned when an object key is empty, starts or ends with a slash,
@@ -42,24 +40,49 @@ var (
 	// ErrInvalidSignature is returned when a presigned URL fails constant-time HMAC signature verification,
 	// contains malformed or duplicated signed query parameters, or contains unsafe control characters.
 	ErrInvalidSignature = errors.New("storage: invalid presigned URL signature")
+	// ErrInvalidCacheControl is returned when a CacheControl header value exceeds 1024 bytes
+	// or contains bytes outside RFC 9111 printable US-ASCII (0x20..0x7e).
+	ErrInvalidCacheControl = errors.New("storage: invalid cache-control header")
 )
 
 // ObjectMeta describes the immutable metadata and SHA-256 content digest of a stored object.
 type ObjectMeta struct {
-	Key         string
-	ContentType string
-	SizeBytes   int64
-	SHA256Hex   string
-	CreatedAt   time.Time
-	Metadata    map[string]string
+	Key          string
+	ContentType  string
+	CacheControl string
+	SizeBytes    int64
+	SHA256Hex    string
+	CreatedAt    time.Time
+	Metadata     map[string]string
+}
+
+// SetCacheControl sets m.CacheControl. Optional adapter submodules compiled against
+// earlier root releases may invoke this via structural interface assertion.
+func (m *ObjectMeta) SetCacheControl(cacheControl string) {
+	m.CacheControl = cacheControl
 }
 
 // PutInput encapsulates the parameters for storing an object.
 type PutInput struct {
-	Key         string
-	ContentType string
-	Body        io.Reader
-	Metadata    map[string]string
+	Key          string
+	ContentType  string
+	CacheControl string
+	Body         io.Reader
+	Metadata     map[string]string
+}
+
+// CacheControlValue returns in.CacheControl. Optional adapter submodules compiled against
+// earlier root releases may read this via structural interface assertion.
+func (in PutInput) CacheControlValue() string {
+	return in.CacheControl
+}
+
+// CopyOptions configures optional HTTP header and user-metadata replacement on copy operations.
+type CopyOptions struct {
+	ContentType     string
+	CacheControl    string
+	Metadata        map[string]string
+	ReplaceMetadata bool
 }
 
 // PresignedURL represents a time-bounded, HMAC-SHA256-authenticated object download or upload URL.
@@ -88,16 +111,45 @@ type Copier interface {
 	Copy(ctx context.Context, srcKey, dstKey string) error
 }
 
-// VerifiedSHA256Store is an optional capability interface implemented by Store backends
-// whose Head metadata returns a cryptographically store-computed SHA-256 digest that
-// cannot be forged by untrusted clients (for example, in-process MemoryStore and LocalStore).
+// OptionCopier is an optional capability interface implemented by Store backends
+// that support copying an object while overriding Content-Type, Cache-Control,
+// or user metadata.
+type OptionCopier interface {
+	CopyWithOptions(ctx context.Context, srcKey, dstKey string, opts CopyOptions) error
+}
+
+// CrossBucketCopier is an optional capability interface implemented by Store backends
+// (such as storage/s3.Store) that support zero-RAM server-side copying from a distinct
+// compatible source Store (for example, promoting from a private staging bucket into a
+// public bucket on the same S3 client).
 //
-// When ScopedStore.Promote is called with a non-empty expectedSHA256, it only uses the
-// zero-RAM Copier fast path when the backing Store implements VerifiedSHA256Store and
-// VerifiedSHA256() returns true; all other Copier backends fall back to streaming
-// Get -> SHA-256 verification -> Put so unverified bytes can never be promoted.
+// CanCopyFrom reports whether the receiver can execute a server-side copy from src
+// without buffering payload bytes in memory. CopyFromStore performs the copy.
+type CrossBucketCopier interface {
+	CanCopyFrom(src Store) bool
+	CopyFromStore(ctx context.Context, src Store, srcKey, dstKey string) error
+}
+
+// VerifiedSHA256Store is an optional capability interface implemented by Store backends
+// whose Head().SHA256Hex is server-computed or cryptographically verified against stored
+// payload bytes (never mutable client-supplied metadata such as S3 x-amz-meta-sha256).
+//
+// ScopedStore.Promote only trusts Head().SHA256Hex on the zero-RAM server-side copy path
+// when expectedSHA256 is non-empty if both source and destination stores implement
+// VerifiedSHA256Store and report VerifiedSHA256() == true; otherwise Promote
+// falls back to bounded streaming SHA-256 verification over the actual payload bytes.
 type VerifiedSHA256Store interface {
 	VerifiedSHA256() bool
+}
+
+// DefaultCacheControlProvider is an optional capability interface implemented by Store
+// backends (such as storage/s3.Store) that configure a scope-level default Cache-Control
+// HTTP header. When ScopedStore.Promote falls back to streaming across distinct stores
+// and the destination store reports a non-empty DefaultCacheControl(), Promote leaves
+// PutInput.CacheControl empty so the destination scope default applies instead of leaking
+// the source store's Cache-Control header.
+type DefaultCacheControlProvider interface {
+	DefaultCacheControl() string
 }
 
 // ValidateKey enforces strict object key hygiene, rejecting empty keys,
@@ -126,6 +178,97 @@ func hasControlChar(s string) bool {
 		}
 	}
 	return false
+}
+
+func validateCacheControl(raw string) (string, error) {
+	if len(raw) > maxCacheControlBytes {
+		return "", ErrInvalidCacheControl
+	}
+	for i := range len(raw) {
+		if raw[i] < 0x20 || raw[i] > 0x7e {
+			return "", ErrInvalidCacheControl
+		}
+	}
+	return strings.TrimSpace(raw), nil
+}
+
+func validateCopyKeys(ctx context.Context, srcKey, dstKey string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := ValidateKey(srcKey); err != nil {
+		return err
+	}
+	if err := ValidateKey(dstKey); err != nil {
+		return err
+	}
+	if srcKey == dstKey {
+		return ErrInvalidKey
+	}
+	return nil
+}
+
+func resolveCopyMeta(srcMeta ObjectMeta, opts CopyOptions) (contentType, cacheControl string, metadata map[string]string, err error) {
+	contentType = srcMeta.ContentType
+	if opts.ContentType != "" {
+		trimmed := strings.TrimSpace(opts.ContentType)
+		if trimmed == "" || strings.IndexFunc(opts.ContentType, isUnsafeHeaderRune) >= 0 {
+			return "", "", nil, ErrEmptyContentType
+		}
+		contentType = trimmed
+	}
+
+	cacheControl = srcMeta.CacheControl
+	if opts.ReplaceMetadata {
+		cacheControl = ""
+	}
+	if opts.CacheControl != "" {
+		cc, ccErr := validateCacheControl(opts.CacheControl)
+		if ccErr != nil {
+			return "", "", nil, ccErr
+		}
+		if cc != "" {
+			cacheControl = cc
+		}
+	}
+
+	switch {
+	case opts.ReplaceMetadata:
+		metadata = cloneMetadata(opts.Metadata)
+	case len(opts.Metadata) > 0:
+		merged := cloneMetadata(srcMeta.Metadata)
+		if merged == nil {
+			merged = make(map[string]string, len(opts.Metadata))
+		}
+		for k, v := range opts.Metadata {
+			merged[k] = v
+		}
+		metadata = merged
+	default:
+		metadata = cloneMetadata(srcMeta.Metadata)
+	}
+	return contentType, cacheControl, metadata, nil
+}
+
+func validatePutInput(ctx context.Context, in PutInput) (contentType, cacheControl string, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+	if err := ValidateKey(in.Key); err != nil {
+		return "", "", err
+	}
+	if strings.IndexFunc(in.ContentType, isUnsafeHeaderRune) >= 0 {
+		return "", "", ErrEmptyContentType
+	}
+	contentType = strings.TrimSpace(in.ContentType)
+	if contentType == "" {
+		return "", "", ErrEmptyContentType
+	}
+	cacheControl, err = validateCacheControl(in.CacheControl)
+	if err != nil {
+		return "", "", err
+	}
+	return contentType, cacheControl, nil
 }
 
 // Option configures a MemoryStore instance.
@@ -218,15 +361,9 @@ func (s *MemoryStore) MaxObjectBytes() int64 {
 // Put validates the key and content type, streams the body up to maxObjectBytes,
 // computes the SHA-256 hex digest, and stores an immutable copy in memory.
 func (s *MemoryStore) Put(ctx context.Context, in PutInput) (ObjectMeta, error) {
-	if err := ctx.Err(); err != nil {
+	contentType, cacheControl, err := validatePutInput(ctx, in)
+	if err != nil {
 		return ObjectMeta{}, err
-	}
-	if err := ValidateKey(in.Key); err != nil {
-		return ObjectMeta{}, err
-	}
-	contentType := strings.TrimSpace(in.ContentType)
-	if contentType == "" || hasControlChar(contentType) {
-		return ObjectMeta{}, ErrEmptyContentType
 	}
 
 	var data []byte
@@ -244,12 +381,13 @@ func (s *MemoryStore) Put(ctx context.Context, in PutInput) (ObjectMeta, error) 
 
 	sum := sha256.Sum256(data)
 	meta := ObjectMeta{
-		Key:         in.Key,
-		ContentType: contentType,
-		SizeBytes:   int64(len(data)),
-		SHA256Hex:   hex.EncodeToString(sum[:]),
-		CreatedAt:   s.now().UTC(),
-		Metadata:    cloneMetadata(in.Metadata),
+		Key:          in.Key,
+		ContentType:  contentType,
+		CacheControl: cacheControl,
+		SizeBytes:    int64(len(data)),
+		SHA256Hex:    hex.EncodeToString(sum[:]),
+		CreatedAt:    s.now().UTC(),
+		Metadata:     cloneMetadata(in.Metadata),
 	}
 
 	s.mu.Lock()
@@ -325,28 +463,26 @@ func (s *MemoryStore) Delete(ctx context.Context, key string) error {
 
 var (
 	_ Copier              = (*MemoryStore)(nil)
+	_ OptionCopier        = (*MemoryStore)(nil)
 	_ VerifiedSHA256Store = (*MemoryStore)(nil)
 )
 
-// VerifiedSHA256 reports true because MemoryStore computes SHA-256 internally on Put
-// and never accepts client-supplied checksum metadata.
+// VerifiedSHA256 reports true because MemoryStore computes SHA-256 directly
+// over stored payload bytes on Put and never exposes mutable client-supplied digests.
 func (s *MemoryStore) VerifiedSHA256() bool {
 	return true
 }
 
 // Copy duplicates an object within the in-memory store from srcKey to dstKey.
 func (s *MemoryStore) Copy(ctx context.Context, srcKey, dstKey string) error {
-	if err := ctx.Err(); err != nil {
+	return s.CopyWithOptions(ctx, srcKey, dstKey, CopyOptions{})
+}
+
+// CopyWithOptions duplicates an object within the in-memory store while applying
+// optional Content-Type, Cache-Control, and metadata replacement rules.
+func (s *MemoryStore) CopyWithOptions(ctx context.Context, srcKey, dstKey string, opts CopyOptions) error {
+	if err := validateCopyKeys(ctx, srcKey, dstKey); err != nil {
 		return err
-	}
-	if err := ValidateKey(srcKey); err != nil {
-		return err
-	}
-	if err := ValidateKey(dstKey); err != nil {
-		return err
-	}
-	if srcKey == dstKey {
-		return ErrInvalidKey
 	}
 
 	s.mu.Lock()
@@ -356,8 +492,15 @@ func (s *MemoryStore) Copy(ctx context.Context, srcKey, dstKey string) error {
 	if !ok {
 		return ErrObjectNotFound
 	}
+	contentType, cacheControl, metadata, err := resolveCopyMeta(obj.meta, opts)
+	if err != nil {
+		return err
+	}
 	dstMeta := cloneObjectMeta(obj.meta)
 	dstMeta.Key = dstKey
+	dstMeta.ContentType = contentType
+	dstMeta.CacheControl = cacheControl
+	dstMeta.Metadata = metadata
 	dstMeta.CreatedAt = s.now().UTC()
 	s.objects[dstKey] = storedObject{
 		meta: dstMeta,
@@ -380,220 +523,6 @@ func (s *MemoryStore) PresignPut(ctx context.Context, key, contentType string, t
 // optional response header overrides, and constant-time HMAC-SHA256 signature of a presigned URL.
 func (s *MemoryStore) VerifyPresignedURL(rawURL, method string, now time.Time) error {
 	return verifyPresignedURL(s.baseURL, s.signingSecret, rawURL, method, now)
-}
-
-// VerifyPresignedURL validates a presigned URL against baseURL and secret,
-// checking origin prefix, key hygiene, expiration timestamp, optional signed
-// response-content-disposition / response-content-type overrides, and constant-time
-// HMAC-SHA256 signature authenticity.
-func VerifyPresignedURL(baseURL string, secret []byte, rawURL, method string, now time.Time) error {
-	validatedBaseURL, err := validateBaseURL(baseURL)
-	if err != nil {
-		return err
-	}
-	return verifyPresignedURL(validatedBaseURL, secret, rawURL, method, now)
-}
-
-func presignGet(ctx context.Context, baseURL string, secret []byte, nowFn func() time.Time, key string, ttl time.Duration) (PresignedURL, error) {
-	if err := ctx.Err(); err != nil {
-		return PresignedURL{}, err
-	}
-	if err := ValidateKey(key); err != nil {
-		return PresignedURL{}, err
-	}
-	if ttl <= 0 {
-		return PresignedURL{}, ErrInvalidExpiry
-	}
-	if len(secret) == 0 {
-		return PresignedURL{}, ErrEmptySigningSecret
-	}
-
-	expiresAt := nowFn().UTC().Add(ttl)
-	expiresUnix := strconv.FormatInt(expiresAt.Unix(), 10)
-	sig := computeHMACSignature(secret, http.MethodGet, key, "", expiresUnix)
-
-	q := url.Values{}
-	q.Set("expires", expiresUnix)
-	q.Set("sig", sig)
-
-	return PresignedURL{
-		URL:       fmt.Sprintf("%s/%s?%s", baseURL, escapeKeyPath(key), q.Encode()),
-		Method:    http.MethodGet,
-		ExpiresAt: expiresAt,
-		Signature: sig,
-	}, nil
-}
-
-func presignPut(ctx context.Context, baseURL string, secret []byte, nowFn func() time.Time, key, contentType string, ttl time.Duration) (PresignedURL, error) {
-	if err := ctx.Err(); err != nil {
-		return PresignedURL{}, err
-	}
-	if err := ValidateKey(key); err != nil {
-		return PresignedURL{}, err
-	}
-	trimmedCT := strings.TrimSpace(contentType)
-	if trimmedCT == "" || hasControlChar(trimmedCT) {
-		return PresignedURL{}, ErrEmptyContentType
-	}
-	if ttl <= 0 {
-		return PresignedURL{}, ErrInvalidExpiry
-	}
-	if len(secret) == 0 {
-		return PresignedURL{}, ErrEmptySigningSecret
-	}
-
-	expiresAt := nowFn().UTC().Add(ttl)
-	expiresUnix := strconv.FormatInt(expiresAt.Unix(), 10)
-	sig := computeHMACSignature(secret, http.MethodPut, key, trimmedCT, expiresUnix)
-
-	q := url.Values{}
-	q.Set("content_type", trimmedCT)
-	q.Set("expires", expiresUnix)
-	q.Set("sig", sig)
-
-	return PresignedURL{
-		URL:       fmt.Sprintf("%s/%s?%s", baseURL, escapeKeyPath(key), q.Encode()),
-		Method:    http.MethodPut,
-		ExpiresAt: expiresAt,
-		Signature: sig,
-	}, nil
-}
-
-func parsePresignedRequest(baseURL, rawURL string) (string, url.Values, error) {
-	prefix := baseURL + "/"
-	if !strings.HasPrefix(rawURL, prefix) {
-		return "", nil, ErrInvalidBaseURL
-	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return "", nil, ErrInvalidBaseURL
-	}
-
-	rest := strings.TrimPrefix(rawURL, prefix)
-	keyRaw, _, _ := strings.Cut(rest, "?")
-	keyPart, err := unescapeKeyPath(keyRaw)
-	if err != nil {
-		return "", nil, err
-	}
-	if err := ValidateKey(keyPart); err != nil {
-		return "", nil, err
-	}
-
-	query, err := url.ParseQuery(parsed.RawQuery)
-	if err != nil || hasDuplicateSignedParams(query) {
-		return "", nil, ErrInvalidSignature
-	}
-	return keyPart, query, nil
-}
-
-func unescapeKeyPath(raw string) (string, error) {
-	segments := strings.Split(raw, "/")
-	for i, seg := range segments {
-		unescaped, err := url.PathUnescape(seg)
-		if err != nil || strings.Contains(unescaped, "/") {
-			return "", ErrInvalidKey
-		}
-		segments[i] = unescaped
-	}
-	return strings.Join(segments, "/"), nil
-}
-
-func verifyPresignedURL(baseURL string, secret []byte, rawURL, method string, now time.Time) error {
-	if len(secret) == 0 {
-		return ErrEmptySigningSecret
-	}
-	keyPart, query, err := parsePresignedRequest(baseURL, rawURL)
-	if err != nil {
-		return err
-	}
-
-	expiresStr := query.Get("expires")
-	sig := query.Get("sig")
-	if expiresStr == "" || sig == "" {
-		return ErrInvalidExpiry
-	}
-
-	expiresUnix, err := strconv.ParseInt(expiresStr, 10, 64)
-	if err != nil || now.UTC().Unix() > expiresUnix {
-		return ErrInvalidExpiry
-	}
-
-	contentType := query.Get("content_type")
-	if method == http.MethodPut && strings.TrimSpace(contentType) == "" {
-		return ErrEmptyContentType
-	}
-
-	responseDisposition := query.Get("response-content-disposition")
-	responseContentType := query.Get("response-content-type")
-	if hasUnsafeQueryValue(method, contentType, responseDisposition, responseContentType) {
-		return ErrInvalidSignature
-	}
-
-	expectedSig := computeHMACSignatureWithResponseOpts(
-		secret,
-		method,
-		keyPart,
-		contentType,
-		expiresStr,
-		responseDisposition,
-		responseContentType,
-	)
-	if !hmac.Equal([]byte(sig), []byte(expectedSig)) {
-		return ErrInvalidSignature
-	}
-	return nil
-}
-
-func hasDuplicateSignedParams(query url.Values) bool {
-	for _, name := range []string{
-		"expires",
-		"sig",
-		"content_type",
-		"response-content-disposition",
-		"response-content-type",
-	} {
-		if len(query[name]) > 1 {
-			return true
-		}
-	}
-	return false
-}
-
-func hasUnsafeQueryValue(vals ...string) bool {
-	for _, v := range vals {
-		if hasControlChar(v) {
-			return true
-		}
-	}
-	return false
-}
-
-func computeHMACSignature(secret []byte, method, key, contentType, expiresUnix string) string {
-	return computeHMACSignatureWithResponseOpts(secret, method, key, contentType, expiresUnix, "", "")
-}
-
-func computeHMACSignatureWithResponseOpts(
-	secret []byte,
-	method, key, contentType, expiresUnix, responseDisposition, responseContentType string,
-) string {
-	mac := hmac.New(sha256.New, secret)
-	_, _ = io.WriteString(mac, method+"\n"+key+"\n"+contentType+"\n"+expiresUnix)
-	if responseDisposition != "" || responseContentType != "" {
-		_, _ = io.WriteString(mac, "\n"+responseDisposition+"\n"+responseContentType)
-	}
-	return hex.EncodeToString(mac.Sum(nil))
-}
-
-func validateBaseURL(baseURL string) (string, error) {
-	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if hasControlChar(trimmed) {
-		return "", ErrInvalidBaseURL
-	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return "", ErrInvalidBaseURL
-	}
-	return trimmed, nil
 }
 
 func cloneMetadata(src map[string]string) map[string]string {
