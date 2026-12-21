@@ -1,0 +1,1055 @@
+// SPDX-License-Identifier: MIT
+
+package s3
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/abeta-dev/go-app-kit/storage"
+	"github.com/minio/minio-go/v7"
+)
+
+func newTestClient(t *testing.T, srv *mockS3Server) *minio.Client {
+	t.Helper()
+	client, err := NewClient(ClientConfig{
+		Endpoint:        srv.endpoint(),
+		AccessKeyID:     "test-access-key",
+		SecretAccessKey: "test-secret-key",
+		Region:          "us-east-1",
+		InsecureHTTP:    true,
+		BucketLookup:    minio.BucketLookupPath,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	return client
+}
+
+func TestNewClient_FailClosedTLS_And_EndpointValidation(t *testing.T) {
+	t.Parallel()
+
+	// Fail-closed TLS default: zero-value InsecureHTTP=false uses HTTPS.
+	tlsClient, err := NewClient(ClientConfig{
+		Endpoint:        "s3.amazonaws.com",
+		AccessKeyID:     "ak",
+		SecretAccessKey: "sk",
+		Region:          "us-east-1",
+	})
+	if err != nil {
+		t.Fatalf("NewClient HTTPS default failed: %v", err)
+	}
+	if got := tlsClient.EndpointURL().Scheme; got != "https" {
+		t.Fatalf("expected fail-closed https scheme by default, got %q", got)
+	}
+
+	// Explicit InsecureHTTP=true uses HTTP, IPv6 host:port supported.
+	httpClient, err := NewClient(ClientConfig{
+		Endpoint:        "[::1]:9000",
+		AccessKeyID:     "ak",
+		SecretAccessKey: "sk",
+		Region:          "us-east-1",
+		InsecureHTTP:    true,
+	})
+	if err != nil {
+		t.Fatalf("NewClient HTTP IPv6 failed: %v", err)
+	}
+	if got := httpClient.EndpointURL().Scheme; got != "http" {
+		t.Fatalf("expected http scheme when InsecureHTTP=true, got %q", got)
+	}
+
+	// Strict endpoint validation rejects empty, schemes, paths, userinfo, whitespace, controls, bad ports.
+	badEndpoints := []string{
+		"",
+		"   ",
+		"https://s3.amazonaws.com",
+		"http://localhost:9000",
+		"s3.amazonaws.com/bucket",
+		"s3.amazonaws.com?region=us",
+		"s3.amazonaws.com#frag",
+		"user:pass@s3.amazonaws.com",
+		`s3.amazonaws.com\bucket`,
+		"bad host:9000",
+		"s3.amazonaws.com\r\n",
+		"s3.amazonaws.com\u202e",
+		":9000",
+		"localhost:0",
+		"localhost:65536",
+		"localhost:abc",
+		"[::1",
+	}
+	for _, ep := range badEndpoints {
+		if _, err := NewClient(ClientConfig{
+			Endpoint:        ep,
+			AccessKeyID:     "ak",
+			SecretAccessKey: "sk",
+		}); !errors.Is(err, ErrInvalidEndpoint) {
+			t.Fatalf("endpoint %q: expected ErrInvalidEndpoint, got %v", ep, err)
+		}
+	}
+
+	if _, err := NewClient(ClientConfig{Endpoint: "localhost:9000"}); !errors.Is(err, ErrEmptyCredentials) {
+		t.Fatalf("expected ErrEmptyCredentials, got %v", err)
+	}
+	if _, err := NewStore(nil, "bucket"); !errors.Is(err, ErrNilClient) {
+		t.Fatalf("expected ErrNilClient, got %v", err)
+	}
+
+	srv := newMockS3Server()
+	defer srv.close()
+	client := newTestClient(t, srv)
+
+	if _, err := NewStore(client, "  "); !errors.Is(err, ErrEmptyBucket) {
+		t.Fatalf("expected ErrEmptyBucket, got %v", err)
+	}
+	if _, err := NewStore(client, "bucket", WithMaxObjectBytes(0)); !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge, got %v", err)
+	}
+	if _, err := NewStore(client, "bucket", WithKeyPrefix("../bad")); !errors.Is(err, ErrInvalidKeyPrefix) {
+		t.Fatalf("expected ErrInvalidKeyPrefix, got %v", err)
+	}
+	if _, err := NewScopedStore(nil, ScopedConfig{}); !errors.Is(err, ErrNilClient) {
+		t.Fatalf("expected ErrNilClient for NewScopedStore, got %v", err)
+	}
+
+	fixedNow := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	st, err := NewStore(client, "bucket",
+		nil,
+		WithMaxObjectBytes(1024),
+		WithKeyPrefix("tenants/acme/"),
+		WithClock(nil),
+		WithClock(func() time.Time { return fixedNow }),
+	)
+	if err != nil || st == nil {
+		t.Fatalf("expected valid Store, got err=%v", err)
+	}
+	if st.MaxObjectBytes() != 1024 {
+		t.Fatalf("expected MaxObjectBytes()=1024, got %d", st.MaxObjectBytes())
+	}
+}
+
+func TestStore_Security_MetadataSanitization_PoC(t *testing.T) {
+	t.Parallel()
+	srv := newMockS3Server()
+	defer srv.close()
+	client := newTestClient(t, srv)
+	st, err := NewStore(client, "private-bucket")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	ctx := context.Background()
+
+	// PoC 1: ACL escalation & header injection & SHA-256 poisoning attempts MUST fail closed.
+	blockedMetaCases := []struct {
+		name string
+		meta map[string]string
+	}{
+		{"x-amz-acl public-read", map[string]string{"x-amz-acl": "public-read"}},
+		{"X-Amz-Acl mixed case", map[string]string{"X-Amz-Acl": "public-read"}},
+		{"x-amz-grant-read", map[string]string{"x-amz-grant-read": "uri=http://acs.amazonaws.com/groups/global/AllUsers"}},
+		{"x-amz-meta-sha256", map[string]string{"x-amz-meta-sha256": "0000000000000000"}},
+		{"uppercase SHA256", map[string]string{"SHA256": "deadbeef"}},
+		{"lowercase sha256", map[string]string{"sha256": "deadbeef"}},
+		{"x-minio header", map[string]string{"X-Minio-Internal": "1"}},
+		{"standard Content-Type", map[string]string{"Content-Type": "text/html"}},
+		{"standard Content-Disposition", map[string]string{"content-disposition": "inline"}},
+		{"standard Authorization", map[string]string{"Authorization": "Bearer leak"}},
+		{"case-insensitive duplicate", map[string]string{"Owner": "alice", "owner": "bob"}},
+		{"empty key", map[string]string{"": "val"}},
+		{"space in key", map[string]string{"bad key": "val"}},
+		{"colon in key", map[string]string{"bad:key": "val"}},
+		{"non-ASCII key", map[string]string{"ümlaut": "val"}},
+		{"CRLF in value", map[string]string{"owner": "alice\r\nX-Amz-Acl: public-read"}},
+		{"Unicode C1 control in value", map[string]string{"owner": "alice\u0085"}},
+		{"Unicode BiDi override in value", map[string]string{"owner": "alice\u202e"}},
+	}
+
+	for _, tc := range blockedMetaCases {
+		_, err := st.Put(ctx, storage.PutInput{
+			Key:         "secrets/file.pdf",
+			ContentType: "application/pdf",
+			Body:        strings.NewReader("classified"),
+			Metadata:    tc.meta,
+		})
+		if !errors.Is(err, ErrInvalidMetadata) {
+			t.Fatalf("%s: expected ErrInvalidMetadata, got %v", tc.name, err)
+		}
+	}
+
+	// Confirm mock S3 received zero Put requests from blocked attempts.
+	srv.mu.RLock()
+	if srv.lastPutHeaders != nil {
+		srv.mu.RUnlock()
+		t.Fatalf("blocked Put unexpectedly hit S3 server")
+	}
+	srv.mu.RUnlock()
+
+	// Valid metadata normalizes keys to lowercase identically across Put, Head, and Get
+	// and never leaks internal sha256 into ObjectMeta.Metadata.
+	payload := []byte("legit-document")
+	sum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	inMeta := map[string]string{"Owner-ID": "org-7", "Tag_V1.0": "finance"}
+	putMeta, err := st.Put(ctx, storage.PutInput{
+		Key:         "docs/legit.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader(payload),
+		Metadata:    inMeta,
+	})
+	if err != nil {
+		t.Fatalf("valid Put failed: %v", err)
+	}
+	inMeta["Owner-ID"] = "mutated"
+	if putMeta.Metadata["owner-id"] != "org-7" || putMeta.Metadata["tag_v1.0"] != "finance" || len(putMeta.Metadata) != 2 {
+		t.Fatalf("Put metadata not normalized cleanly: %+v", putMeta.Metadata)
+	}
+	if _, leaked := putMeta.Metadata["sha256"]; leaked {
+		t.Fatalf("internal sha256 must not appear in Put ObjectMeta.Metadata")
+	}
+	if putMeta.SHA256Hex != wantSHA {
+		t.Fatalf("unexpected Put SHA256Hex: got %q want %q", putMeta.SHA256Hex, wantSHA)
+	}
+
+	srv.mu.RLock()
+	if acl := srv.lastPutHeaders.Get("X-Amz-Acl"); acl != "" {
+		srv.mu.RUnlock()
+		t.Fatalf("unexpected X-Amz-Acl header sent: %q", acl)
+	}
+	srv.mu.RUnlock()
+
+	headMeta, err := st.Head(ctx, "docs/legit.pdf")
+	if err != nil {
+		t.Fatalf("Head failed: %v", err)
+	}
+	if headMeta.SHA256Hex != wantSHA || headMeta.Metadata["owner-id"] != "org-7" || headMeta.Metadata["tag_v1.0"] != "finance" {
+		t.Fatalf("Head metadata mismatch: %+v", headMeta)
+	}
+}
+
+func TestStore_NoSuchBucket_NotMaskedAsErrObjectNotFound_PoC(t *testing.T) {
+	t.Parallel()
+	srv := newMockS3Server()
+	defer srv.close()
+	srv.setMissingBucket("ghost-bucket")
+	client := newTestClient(t, srv)
+
+	st, err := NewStore(client, "ghost-bucket")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	ctx := context.Background()
+
+	// Unit tests for mapS3Error exact code classification
+	for _, nonMissing := range []minio.ErrorResponse{
+		{StatusCode: http.StatusNotFound, Code: "NoSuchBucket", Message: "bucket missing"},
+		{StatusCode: http.StatusNotFound, Code: "NoSuchUpload", Message: "upload missing"},
+		{StatusCode: http.StatusNotFound, Code: "NoSuchVersion", Message: "version missing"},
+		{StatusCode: http.StatusForbidden, Code: "AccessDenied", Message: "denied"},
+	} {
+		if got := mapS3Error(nonMissing); errors.Is(got, storage.ErrObjectNotFound) {
+			t.Fatalf("mapS3Error(%s) must NOT return ErrObjectNotFound", nonMissing.Code)
+		}
+	}
+	for _, missing := range []minio.ErrorResponse{
+		{StatusCode: http.StatusNotFound, Code: "NoSuchKey"},
+		{StatusCode: http.StatusNotFound, Code: "NotFound"},
+		{StatusCode: http.StatusNotFound, Code: "NoSuchObject"},
+		{StatusCode: http.StatusNotFound, Code: ""},
+	} {
+		if got := mapS3Error(missing); !errors.Is(got, storage.ErrObjectNotFound) {
+			t.Fatalf("mapS3Error(%q, %d) expected ErrObjectNotFound, got %v", missing.Code, missing.StatusCode, got)
+		}
+	}
+
+	// End-to-end live mock S3 NoSuchBucket check across Put (XML body), Copy (XML body), Head, Get, and Delete.
+	if _, err := st.Put(ctx, storage.PutInput{
+		Key:         "any/key.txt",
+		ContentType: "text/plain",
+		Body:        strings.NewReader("payload"),
+	}); err == nil || errors.Is(err, storage.ErrObjectNotFound) {
+		t.Fatalf("Put on missing bucket must return non-ErrObjectNotFound error, got %v", err)
+	}
+	if err := st.Copy(ctx, "any/src.txt", "any/dst.txt"); err == nil || errors.Is(err, storage.ErrObjectNotFound) {
+		t.Fatalf("Copy on missing bucket must return non-ErrObjectNotFound error, got %v", err)
+	}
+	if _, err := st.Head(ctx, "any/key.txt"); err == nil || errors.Is(err, storage.ErrObjectNotFound) {
+		t.Fatalf("Head on missing bucket must return non-ErrObjectNotFound error, got %v", err)
+	}
+	if _, _, err := st.Get(ctx, "any/key.txt"); err == nil || errors.Is(err, storage.ErrObjectNotFound) {
+		t.Fatalf("Get on missing bucket must return non-ErrObjectNotFound error, got %v", err)
+	}
+	if err := st.Delete(ctx, "any/key.txt"); err == nil || errors.Is(err, storage.ErrObjectNotFound) {
+		t.Fatalf("Delete on missing bucket must return non-ErrObjectNotFound error, got %v", err)
+	}
+}
+
+type nonSeekReader struct {
+	r io.Reader
+}
+
+func (n nonSeekReader) Read(p []byte) (int, error) { return n.r.Read(p) }
+
+type brokenSeeker struct {
+	io.Reader
+	failFirstSeek  bool
+	failSecondSeek bool
+	seeks          int
+}
+
+func (b *brokenSeeker) Seek(int64, int) (int64, error) {
+	b.seeks++
+	if b.seeks == 1 && b.failFirstSeek {
+		return 0, errors.New("seek current failed")
+	}
+	if b.seeks == 2 && b.failSecondSeek {
+		return 0, errors.New("seek rewind failed")
+	}
+	return 0, nil
+}
+
+type failingSpoolFile struct {
+	writeErr error
+	seekErr  error
+	buf      bytes.Buffer
+}
+
+func (f *failingSpoolFile) Read(p []byte) (int, error) { return f.buf.Read(p) }
+func (f *failingSpoolFile) Write(p []byte) (int, error) {
+	if f.writeErr != nil {
+		return 0, f.writeErr
+	}
+	return f.buf.Write(p)
+}
+func (f *failingSpoolFile) Seek(int64, int) (int64, error) {
+	if f.seekErr != nil {
+		return 0, f.seekErr
+	}
+	return 0, nil
+}
+func (f *failingSpoolFile) Close() error { return nil }
+func (f *failingSpoolFile) Name() string { return "" }
+
+func TestStore_Put_StreamingSeekable_And_SpillToTempFile(t *testing.T) {
+	t.Parallel()
+	srv := newMockS3Server()
+	defer srv.close()
+	client := newTestClient(t, srv)
+	ctx := context.Background()
+
+	st, err := NewStore(client, "stream-bucket", WithMaxObjectBytes(128))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	st.spoolThreshold = 16
+
+	// 1. Seekable fast path with non-zero starting offset (zero heap buffering).
+	rs := bytes.NewReader([]byte("PREFIX:seekable-body-payload"))
+	if _, err := rs.Seek(7, io.SeekStart); err != nil {
+		t.Fatalf("Seek: %v", err)
+	}
+	wantPayload := []byte("seekable-body-payload")
+	wantSum := sha256.Sum256(wantPayload)
+	wantHex := hex.EncodeToString(wantSum[:])
+
+	meta, err := st.Put(ctx, storage.PutInput{
+		Key:         "stream/seekable.txt",
+		ContentType: "text/plain",
+		Body:        rs,
+	})
+	if err != nil || meta.SizeBytes != int64(len(wantPayload)) || meta.SHA256Hex != wantHex {
+		t.Fatalf("seekable Put failed: meta=%+v err=%v", meta, err)
+	}
+	rc, _, err := st.Get(ctx, "stream/seekable.txt")
+	if err != nil {
+		t.Fatalf("Get seekable: %v", err)
+	}
+	gotBytes, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if !bytes.Equal(gotBytes, wantPayload) {
+		t.Fatalf("seekable round-trip mismatch: got %q want %q", gotBytes, wantPayload)
+	}
+
+	// 2. Non-seekable small payload stays in memory (<= spoolThreshold).
+	smallBody := []byte("small-mem-body")
+	metaSmall, err := st.Put(ctx, storage.PutInput{
+		Key:         "stream/small.txt",
+		ContentType: "text/plain",
+		Body:        nonSeekReader{r: bytes.NewReader(smallBody)},
+	})
+	if err != nil || metaSmall.SizeBytes != int64(len(smallBody)) {
+		t.Fatalf("small non-seekable Put failed: meta=%+v err=%v", metaSmall, err)
+	}
+
+	// 3. Non-seekable payload > spoolThreshold spills transparently to a 0600 temp file and cleans it up.
+	var createdTempPath string
+	var createdTempMode os.FileMode
+	st.createTemp = func(dir, pattern string) (spoolFile, error) {
+		f, err := os.CreateTemp(dir, pattern)
+		if err != nil {
+			return nil, err
+		}
+		createdTempPath = f.Name()
+		if fi, statErr := f.Stat(); statErr == nil {
+			createdTempMode = fi.Mode().Perm()
+		}
+		return f, nil
+	}
+
+	spilledPayload := bytes.Repeat([]byte("S"), 64)
+	spilledSum := sha256.Sum256(spilledPayload)
+	spilledHex := hex.EncodeToString(spilledSum[:])
+	metaSpill, err := st.Put(ctx, storage.PutInput{
+		Key:         "stream/spilled.bin",
+		ContentType: "application/octet-stream",
+		Body:        nonSeekReader{r: bytes.NewReader(spilledPayload)},
+	})
+	if err != nil || metaSpill.SizeBytes != 64 || metaSpill.SHA256Hex != spilledHex {
+		t.Fatalf("spilled Put failed: meta=%+v err=%v", metaSpill, err)
+	}
+	if createdTempPath == "" {
+		t.Fatalf("expected non-seekable payload > spoolThreshold to spill to temp file")
+	}
+	if createdTempMode != 0o600 {
+		t.Fatalf("expected temp spill file permissions 0600, got %o", createdTempMode)
+	}
+	if _, err := os.Stat(createdTempPath); !os.IsNotExist(err) {
+		t.Fatalf("expected temp spill file %q to be removed after Put, stat err=%v", createdTempPath, err)
+	}
+	rc2, gotMeta2, err := st.Get(ctx, "stream/spilled.bin")
+	if err != nil {
+		t.Fatalf("Get spilled: %v", err)
+	}
+	gotSpill, _ := io.ReadAll(rc2)
+	_ = rc2.Close()
+	if !bytes.Equal(gotSpill, spilledPayload) || gotMeta2.SHA256Hex != spilledHex {
+		t.Fatalf("spilled round-trip mismatch: len=%d sha=%q", len(gotSpill), gotMeta2.SHA256Hex)
+	}
+
+	// 4. Oversized non-seekable spill rejects with ErrObjectTooLarge and cleans up temp file.
+	createdTempPath = ""
+	if _, err := st.Put(ctx, storage.PutInput{
+		Key:         "stream/too-big-spill.bin",
+		ContentType: "application/octet-stream",
+		Body:        nonSeekReader{r: bytes.NewReader(make([]byte, 129))},
+	}); !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge on oversized spill, got %v", err)
+	}
+	if createdTempPath == "" {
+		t.Fatalf("expected spill temp file to be created before exceeding maxObjectBytes")
+	}
+	if _, err := os.Stat(createdTempPath); !os.IsNotExist(err) {
+		t.Fatalf("expected oversized temp spill file to be removed, stat err=%v", err)
+	}
+
+	// 5. Non-seekable oversized when threshold >= maxObjectBytes hits immediate memory limit check.
+	stMemCap, _ := NewStore(client, "stream-bucket", WithMaxObjectBytes(8))
+	if _, err := stMemCap.Put(ctx, storage.PutInput{
+		Key:         "stream/over-cap.bin",
+		ContentType: "application/octet-stream",
+		Body:        nonSeekReader{r: bytes.NewReader(make([]byte, 9))},
+	}); !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge when non-seekable exceeds maxObjectBytes, got %v", err)
+	}
+
+	// 6. Real defaultCreateTemp execution (no hook) works end-to-end.
+	stReal, _ := NewStore(client, "stream-bucket", WithMaxObjectBytes(128))
+	stReal.spoolThreshold = 8
+	if _, err := stReal.Put(ctx, storage.PutInput{
+		Key:         "stream/real-temp.bin",
+		ContentType: "application/octet-stream",
+		Body:        nonSeekReader{r: bytes.NewReader(bytes.Repeat([]byte("R"), 32))},
+	}); err != nil {
+		t.Fatalf("real defaultCreateTemp Put failed: %v", err)
+	}
+
+	// 7. Error branches for seekable & spill helpers.
+	if _, err := st.Put(ctx, storage.PutInput{
+		Key:         "err/seek1",
+		ContentType: "text/plain",
+		Body:        &brokenSeeker{Reader: strings.NewReader("abc"), failFirstSeek: true},
+	}); err == nil {
+		t.Fatalf("expected first Seek error")
+	}
+	if _, err := st.Put(ctx, storage.PutInput{
+		Key:         "err/seek2",
+		ContentType: "text/plain",
+		Body:        &brokenSeeker{Reader: strings.NewReader("abc"), failSecondSeek: true},
+	}); err == nil {
+		t.Fatalf("expected rewind Seek error")
+	}
+	if _, err := st.Put(ctx, storage.PutInput{
+		Key:         "err/seekread",
+		ContentType: "text/plain",
+		Body:        &brokenSeeker{Reader: failingReader{}},
+	}); err == nil {
+		t.Fatalf("expected seekable read error")
+	}
+
+	boom := errors.New("disk full")
+	stErrTemp, _ := NewStore(client, "stream-bucket", WithMaxObjectBytes(128))
+	stErrTemp.spoolThreshold = 8
+	stErrTemp.createTemp = func(string, string) (spoolFile, error) { return nil, boom }
+	if _, err := stErrTemp.Put(ctx, storage.PutInput{
+		Key:         "err/createtemp",
+		ContentType: "application/octet-stream",
+		Body:        nonSeekReader{r: bytes.NewReader(make([]byte, 32))},
+	}); !errors.Is(err, boom) {
+		t.Fatalf("expected createTemp error, got %v", err)
+	}
+
+	stErrTemp.createTemp = func(string, string) (spoolFile, error) { return &failingSpoolFile{writeErr: boom}, nil }
+	if _, err := stErrTemp.Put(ctx, storage.PutInput{
+		Key:         "err/write",
+		ContentType: "application/octet-stream",
+		Body:        nonSeekReader{r: bytes.NewReader(make([]byte, 32))},
+	}); !errors.Is(err, boom) {
+		t.Fatalf("expected temp Write error, got %v", err)
+	}
+
+	stErrTemp.createTemp = func(string, string) (spoolFile, error) { return &failingSpoolFile{}, nil }
+	if _, err := stErrTemp.Put(ctx, storage.PutInput{
+		Key:         "err/copy2",
+		ContentType: "application/octet-stream",
+		Body:        nonSeekReader{r: io.MultiReader(bytes.NewReader(make([]byte, 16)), failingReader{})},
+	}); err == nil {
+		t.Fatalf("expected second-phase Copy read error")
+	}
+
+	stErrTemp.createTemp = func(string, string) (spoolFile, error) { return &failingSpoolFile{seekErr: boom}, nil }
+	if _, err := stErrTemp.Put(ctx, storage.PutInput{
+		Key:         "err/seek",
+		ContentType: "application/octet-stream",
+		Body:        nonSeekReader{r: bytes.NewReader(make([]byte, 32))},
+	}); !errors.Is(err, boom) {
+		t.Fatalf("expected temp Seek error, got %v", err)
+	}
+}
+
+func TestStore_SpecialKeys_CRUD_Copy_And_Multipart(t *testing.T) {
+	t.Parallel()
+	srv := newMockS3Server()
+	defer srv.close()
+	client := newTestClient(t, srv)
+	ctx := context.Background()
+
+	st, err := NewStore(client, "contracts-bucket")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	// Special characters including spaces, '+', '%20', and parentheses through Put/Head/Get/Copy/Delete.
+	const srcKey = "docs/my report+v1%20(final).pdf"
+	const dstKey = "archive/my report+v1%20(final).pdf"
+	payload := []byte("special-char-pdf-content")
+	sum := sha256.Sum256(payload)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	meta, err := st.Put(ctx, storage.PutInput{
+		Key:         srcKey,
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader(payload),
+		Metadata:    map[string]string{"owner": "qa"},
+	})
+	if err != nil || meta.SHA256Hex != wantSHA {
+		t.Fatalf("Put special key: meta=%+v err=%v", meta, err)
+	}
+	if err := st.Copy(ctx, srcKey, dstKey); err != nil {
+		t.Fatalf("Copy special key failed: %v", err)
+	}
+	rc, copiedMeta, err := st.Get(ctx, dstKey)
+	if err != nil {
+		t.Fatalf("Get copied special key failed: %v", err)
+	}
+	got, readErr := io.ReadAll(rc)
+	_ = rc.Close()
+	if readErr != nil || !bytes.Equal(got, payload) || copiedMeta.SHA256Hex != wantSHA || copiedMeta.Metadata["owner"] != "qa" {
+		t.Fatalf("unexpected copied special object: got=%q meta=%+v err=%v", got, copiedMeta, readErr)
+	}
+	if err := st.Delete(ctx, srcKey); err != nil {
+		t.Fatalf("Delete srcKey: %v", err)
+	}
+	if err := st.Delete(ctx, srcKey); !errors.Is(err, storage.ErrObjectNotFound) {
+		t.Fatalf("expected ErrObjectNotFound on second Delete, got %v", err)
+	}
+	if err := st.Copy(ctx, "same/key.txt", "same/key.txt"); !errors.Is(err, storage.ErrInvalidKey) {
+		t.Fatalf("expected ErrInvalidKey on self-copy, got %v", err)
+	}
+	if err := st.Copy(ctx, "missing/src.txt", "live/dst.txt"); !errors.Is(err, storage.ErrObjectNotFound) {
+		t.Fatalf("expected ErrObjectNotFound on missing src copy, got %v", err)
+	}
+
+	// Real multipart upload via minio-go (> 5 MiB PartSize -> Initiate + 2 parts + Complete).
+	st.partSize = 5 * 1024 * 1024
+	mpPayload := bytes.Repeat([]byte("M"), 5*1024*1024+256)
+	mpSum := sha256.Sum256(mpPayload)
+	mpSHA := hex.EncodeToString(mpSum[:])
+	mpMeta, err := st.Put(ctx, storage.PutInput{
+		Key:         "large/multipart.bin",
+		ContentType: "application/octet-stream",
+		Body:        bytes.NewReader(mpPayload),
+		Metadata:    map[string]string{"mode": "multipart"},
+	})
+	if err != nil || mpMeta.SizeBytes != int64(len(mpPayload)) || mpMeta.SHA256Hex != mpSHA {
+		t.Fatalf("multipart Put failed: meta=%+v err=%v", mpMeta, err)
+	}
+	srv.mu.RLock()
+	mpCount := srv.multipartCount
+	srv.mu.RUnlock()
+	if mpCount == 0 {
+		t.Fatalf("expected mock S3 server to handle multipart upload")
+	}
+	rcMP, gotMPMeta, err := st.Get(ctx, "large/multipart.bin")
+	if err != nil {
+		t.Fatalf("Get multipart object failed: %v", err)
+	}
+	gotMP, err := io.ReadAll(rcMP)
+	_ = rcMP.Close()
+	if err != nil || !bytes.Equal(gotMP, mpPayload) || gotMPMeta.SHA256Hex != mpSHA || gotMPMeta.Metadata["mode"] != "multipart" {
+		t.Fatalf("multipart round-trip mismatch: len=%d sha=%q meta=%+v err=%v", len(gotMP), gotMPMeta.SHA256Hex, gotMPMeta.Metadata, err)
+	}
+}
+
+func TestStore_Presign_And_TenantPrefix(t *testing.T) {
+	t.Parallel()
+	srv := newMockS3Server()
+	defer srv.close()
+	client := newTestClient(t, srv)
+	fixedNow := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	st, err := NewStore(client, "uploads",
+		WithMaxObjectBytes(1024),
+		WithKeyPrefix("tenants/t1"),
+		WithClock(func() time.Time { return fixedNow }),
+	)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+
+	ctx := context.Background()
+
+	// Put nil body + metadata and verify tenant prefixing in backing bucket
+	meta, err := st.Put(ctx, storage.PutInput{
+		Key:         "empty.txt",
+		ContentType: "text/plain",
+		Metadata:    map[string]string{"kind": "marker"},
+	})
+	if err != nil || meta.SizeBytes != 0 || meta.Key != "empty.txt" {
+		t.Fatalf("unexpected nil-body Put: meta=%+v err=%v", meta, err)
+	}
+	if _, err := st.Head(ctx, "empty.txt"); err != nil {
+		t.Fatalf("Head prefixed object: %v", err)
+	}
+
+	// Put with oversized payload fails before hitting S3
+	if _, err := st.Put(ctx, storage.PutInput{
+		Key:         "big.bin",
+		ContentType: "application/octet-stream",
+		Body:        bytes.NewReader(make([]byte, 1025)),
+	}); !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge, got %v", err)
+	}
+
+	// PresignPutWithLength binds Content-Length and Content-Type in SigV4 X-Amz-SignedHeaders
+	req, err := st.PresignPutWithLength(ctx, "assets/logo.png", "image/png", 512, 10*time.Minute)
+	if err != nil {
+		t.Fatalf("PresignPutWithLength: %v", err)
+	}
+	parsedPut, err := url.Parse(req.URL)
+	if err != nil {
+		t.Fatalf("parse presigned PUT url: %v", err)
+	}
+	signedHeaders := parsedPut.Query().Get("X-Amz-SignedHeaders")
+	if !strings.Contains(signedHeaders, "content-length") || !strings.Contains(signedHeaders, "content-type") {
+		t.Fatalf("expected content-length and content-type in X-Amz-SignedHeaders, got %q", signedHeaders)
+	}
+	if req.Headers["Content-Length"] != "512" || req.Headers["Content-Type"] != "image/png" || req.Signature == "" || !req.ExpiresAt.Equal(fixedNow.Add(10*time.Minute)) {
+		t.Fatalf("unexpected PresignedRequest: %+v", req)
+	}
+	if !strings.Contains(parsedPut.Path, "/uploads/tenants/t1/assets/logo.png") {
+		t.Fatalf("expected tenant prefix in presigned path, got %q", parsedPut.Path)
+	}
+
+	// PresignPut succeeds and binds Content-Type
+	putURL, err := st.PresignPut(ctx, "assets/doc.pdf", "application/pdf", 5*time.Minute)
+	if err != nil || putURL.Method != http.MethodPut || putURL.Signature == "" {
+		t.Fatalf("unexpected PresignPut: %+v err=%v", putURL, err)
+	}
+
+	// PresignPost enforces content-length-range, key, and content-type in base64 policy JSON
+	post, err := st.PresignPost(ctx, "forms/doc.pdf", "application/pdf", 1, 1024, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("PresignPost: %v", err)
+	}
+	policyJSON, err := base64.StdEncoding.DecodeString(post.FormData["policy"])
+	if err != nil {
+		t.Fatalf("decode policy: %v", err)
+	}
+	var policyDoc struct {
+		Conditions []any `json:"conditions"`
+	}
+	if err := json.Unmarshal(policyJSON, &policyDoc); err != nil {
+		t.Fatalf("unmarshal policy: %v", err)
+	}
+	compactPolicy := strings.ReplaceAll(string(policyJSON), " ", "")
+	if !strings.Contains(compactPolicy, `["content-length-range",1,1024]`) ||
+		!strings.Contains(compactPolicy, `"tenants/t1/forms/doc.pdf"`) ||
+		!strings.Contains(compactPolicy, `"application/pdf"`) {
+		t.Fatalf("unexpected POST policy conditions: %s", string(policyJSON))
+	}
+
+	// Verify buildPostPolicy checks all 5 setter errors cleanly (zero discarded errors).
+	if _, err := buildPostPolicy("", "k", "text/plain", 0, 10, fixedNow); err == nil {
+		t.Fatalf("expected error on empty bucket in buildPostPolicy")
+	}
+	if _, err := buildPostPolicy("b", "k", "text/plain", 0, 10, time.Time{}); err == nil {
+		t.Fatalf("expected error on zero expiresAt in buildPostPolicy")
+	}
+	// Trigger buildPostPolicy error directly via PresignPost when s.now()+ttl == time.Time{}.
+	stZeroExp, _ := NewStore(client, "uploads", WithClock(func() time.Time { return time.Time{}.Add(-time.Minute) }))
+	if _, err := stZeroExp.PresignPost(ctx, "forms/doc.pdf", "application/pdf", 1, 100, time.Minute); err == nil {
+		t.Fatalf("expected PresignPost to propagate policy.SetExpires error on zero expiration")
+	}
+
+	// PresignGet & PresignGetWithOptions
+	plainGet, err := st.PresignGet(ctx, "forms/doc.pdf", 5*time.Minute)
+	if err != nil || plainGet.Method != http.MethodGet || plainGet.Signature == "" {
+		t.Fatalf("unexpected PresignGet: %+v err=%v", plainGet, err)
+	}
+	dl, err := st.PresignGetWithOptions(ctx, "forms/doc.pdf", 15*time.Minute, storage.PresignOptions{
+		Filename:    `../../evil";name` + "\r\n\u202e.pdf",
+		Attachment:  true,
+		ContentType: "application/pdf\r\n\u0085",
+	})
+	if err != nil {
+		t.Fatalf("PresignGetWithOptions: %v", err)
+	}
+	parsedDL, err := url.Parse(dl.URL)
+	if err != nil {
+		t.Fatalf("parse download URL: %v", err)
+	}
+	q := parsedDL.Query()
+	if got := q.Get("response-content-disposition"); got != `attachment; filename="evilname.pdf"` {
+		t.Fatalf("unexpected disposition: %q", got)
+	}
+	if got := q.Get("response-content-type"); got != "application/pdf" {
+		t.Fatalf("unexpected response-content-type: %q", got)
+	}
+
+	// Exercise inline & attachment-no-filename & unsafe disposition sanitization
+	if got := formatContentDisposition("", true); got != "attachment" {
+		t.Fatalf("expected bare attachment, got %q", got)
+	}
+	if got := formatContentDisposition("a/b/report.csv", false); got != `inline; filename="report.csv"` {
+		t.Fatalf("expected inline filename, got %q", got)
+	}
+	if got := formatContentDisposition("..", false); got != "" {
+		t.Fatalf("expected empty disposition for dot-dot, got %q", got)
+	}
+	if got := cleanDispositionFilename(`dir\file.pdf`); got != "file.pdf" {
+		t.Fatalf("expected backslash normalization, got %q", got)
+	}
+	if got := cleanDispositionFilename("   "); got != "" {
+		t.Fatalf("expected empty for blank filename, got %q", got)
+	}
+}
+
+func TestScopedStore_SharedAndDualBucket_TenantPrefixPublicURL(t *testing.T) {
+	t.Parallel()
+	srv := newMockS3Server()
+	defer srv.close()
+	client := newTestClient(t, srv)
+	ctx := context.Background()
+
+	// 1. Shared bucket with TenantPrefix -> PublicURL MUST include TenantPrefix matching stored S3 key!
+	shared, err := NewScopedStore(client, ScopedConfig{
+		PublicBucket:   "shared-bkt",
+		PrivateBucket:  "shared-bkt",
+		PublicBaseURL:  "https://cdn.example.com",
+		TenantPrefix:   "org-42",
+		MaxObjectBytes: 4096,
+		Clock:          time.Now,
+	})
+	if err != nil {
+		t.Fatalf("NewScopedStore shared: %v", err)
+	}
+	payload := []byte("shared-bucket-pdf")
+	sum := sha256.Sum256(payload)
+	hexSum := hex.EncodeToString(sum[:])
+
+	if _, err := shared.Put(ctx, storage.PutInput{
+		Key:         "private/staging/a.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader(payload),
+	}); err != nil {
+		t.Fatalf("shared.Put: %v", err)
+	}
+	info, err := shared.Promote(ctx, "private/staging/a.pdf", "public/live/a.pdf", hexSum)
+	if err != nil || info.Key != "public/live/a.pdf" || info.SHA256Hex != hexSum {
+		t.Fatalf("shared.Promote: info=%+v err=%v", info, err)
+	}
+
+	// Verify PublicURL matches the real stored S3 object key (org-42/public/live/a.pdf).
+	pubURL, err := shared.PublicURL("public/live/a.pdf")
+	if err != nil || pubURL != "https://cdn.example.com/org-42/public/live/a.pdf" {
+		t.Fatalf("unexpected PublicURL with TenantPrefix: %q err=%v", pubURL, err)
+	}
+	srv.mu.RLock()
+	_, storedAtPrefixedKey := srv.objects["shared-bkt/org-42/public/live/a.pdf"]
+	srv.mu.RUnlock()
+	if !storedAtPrefixedKey {
+		t.Fatalf("expected object stored at shared-bkt/org-42/public/live/a.pdf")
+	}
+
+	// Space-bearing multi-segment TenantPrefix is path-escaped in PublicURL.
+	spacedTenant, err := NewScopedStore(client, ScopedConfig{
+		PublicBucket:  "shared-bkt",
+		PrivateBucket: "shared-bkt",
+		PublicBaseURL: "https://cdn.example.com/files/",
+		TenantPrefix:  "tenants/acme corp/",
+	})
+	if err != nil {
+		t.Fatalf("NewScopedStore spaced tenant: %v", err)
+	}
+	spacedURL, err := spacedTenant.PublicURL("public/live/a.pdf")
+	if err != nil || spacedURL != "https://cdn.example.com/files/tenants/acme%20corp/public/live/a.pdf" {
+		t.Fatalf("unexpected escaped PublicURL: %q err=%v", spacedURL, err)
+	}
+
+	// 2. Dual buckets with custom prefixes
+	dual, err := NewScopedStore(client, ScopedConfig{
+		PublicBucket:  "pub-bkt",
+		PrivateBucket: "priv-bkt",
+		PublicPrefix:  "assets/",
+		PrivatePrefix: "vault/",
+	})
+	if err != nil {
+		t.Fatalf("NewScopedStore dual: %v", err)
+	}
+	if _, err := dual.Put(ctx, storage.PutInput{
+		Key:         "vault/secret.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader(payload),
+	}); err != nil {
+		t.Fatalf("dual.Put: %v", err)
+	}
+	if _, err := dual.Promote(ctx, "vault/secret.pdf", "assets/public.pdf", hexSum); err != nil {
+		t.Fatalf("dual.Promote: %v", err)
+	}
+
+	// Validation errors in NewScopedStore
+	if _, err := NewScopedStore(client, ScopedConfig{PrivateBucket: "priv"}); !errors.Is(err, ErrEmptyBucket) {
+		t.Fatalf("expected ErrEmptyBucket for public bucket, got %v", err)
+	}
+	if _, err := NewScopedStore(client, ScopedConfig{PublicBucket: "pub"}); !errors.Is(err, ErrEmptyBucket) {
+		t.Fatalf("expected ErrEmptyBucket for private bucket, got %v", err)
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) {
+	return 0, errors.New("read failed")
+}
+
+type fakeObjectReader struct {
+	io.Reader
+	statInfo minio.ObjectInfo
+	statErr  error
+}
+
+func (f fakeObjectReader) Close() error                    { return nil }
+func (f fakeObjectReader) Stat() (minio.ObjectInfo, error) { return f.statInfo, f.statErr }
+
+type fakeObjectAPI struct {
+	putErr     error
+	getObj     objectReader
+	getErr     error
+	statInfo   minio.ObjectInfo
+	statErr    error
+	removeErr  error
+	copyErr    error
+	presignErr error
+	postErr    error
+}
+
+func (f fakeObjectAPI) PutObject(context.Context, string, string, io.Reader, int64, minio.PutObjectOptions) (minio.UploadInfo, error) {
+	return minio.UploadInfo{}, f.putErr
+}
+func (f fakeObjectAPI) GetObject(context.Context, string, string, minio.GetObjectOptions) (objectReader, error) {
+	return f.getObj, f.getErr
+}
+func (f fakeObjectAPI) StatObject(context.Context, string, string, minio.StatObjectOptions) (minio.ObjectInfo, error) {
+	return f.statInfo, f.statErr
+}
+func (f fakeObjectAPI) RemoveObject(context.Context, string, string, minio.RemoveObjectOptions) error {
+	return f.removeErr
+}
+func (f fakeObjectAPI) CopyObject(context.Context, minio.CopyDestOptions, minio.CopySrcOptions) (minio.UploadInfo, error) {
+	return minio.UploadInfo{}, f.copyErr
+}
+func (f fakeObjectAPI) PresignHeader(context.Context, string, string, string, time.Duration, url.Values, http.Header) (*url.URL, error) {
+	return &url.URL{}, f.presignErr
+}
+func (f fakeObjectAPI) PresignedGetObject(context.Context, string, string, time.Duration, url.Values) (*url.URL, error) {
+	return &url.URL{}, f.presignErr
+}
+func (f fakeObjectAPI) PresignedPostPolicy(context.Context, *minio.PostPolicy) (*url.URL, map[string]string, error) {
+	return &url.URL{}, nil, f.postErr
+}
+
+func TestStore_ErrorAndValidationBranches(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	boom := errors.New("backend failure")
+
+	if mapS3Error(nil) != nil {
+		t.Fatalf("expected nil for nil error")
+	}
+	if _, sha := extractMetadata(nil); sha != "" {
+		t.Fatalf("expected empty sha for nil metadata")
+	}
+	if meta, sha := extractMetadata(map[string]string{"x-amz-meta-sha256": "ABC"}); meta != nil || sha != "abc" {
+		t.Fatalf("expected only sha extracted, got meta=%v sha=%q", meta, sha)
+	}
+
+	st, _ := newStoreWithAPI(fakeObjectAPI{
+		putErr:     boom,
+		getErr:     boom,
+		statErr:    boom,
+		removeErr:  boom,
+		copyErr:    boom,
+		presignErr: boom,
+		postErr:    boom,
+	}, "bkt", WithMaxObjectBytes(100))
+
+	// Canceled context paths
+	if _, err := st.Put(canceled, storage.PutInput{Key: "a", ContentType: "text/plain"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Put canceled: %v", err)
+	}
+	if _, _, err := st.Get(canceled, "a"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Get canceled: %v", err)
+	}
+	if _, err := st.Head(canceled, "a"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Head canceled: %v", err)
+	}
+	if err := st.Delete(canceled, "a"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Delete canceled: %v", err)
+	}
+	if err := st.Copy(canceled, "a", "b"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Copy canceled: %v", err)
+	}
+	if _, err := st.PresignGet(canceled, "a", time.Minute); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PresignGet canceled: %v", err)
+	}
+	if _, err := st.PresignPut(canceled, "a", "text/plain", time.Minute); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PresignPut canceled: %v", err)
+	}
+	if _, err := st.PresignPost(canceled, "a", "text/plain", 0, 10, time.Minute); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PresignPost canceled: %v", err)
+	}
+
+	// Unified Content-Type validation (ASCII control, C1 control, BiDi override, empty)
+	for _, badCT := range []string{"", "   ", "text/plain\n", "text/plain\u0085", "text/plain\u202e"} {
+		if _, err := st.Put(ctx, storage.PutInput{Key: "a", ContentType: badCT}); !errors.Is(err, storage.ErrEmptyContentType) {
+			t.Fatalf("Put bad CT %q: %v", badCT, err)
+		}
+		if _, err := st.PresignPut(ctx, "a", badCT, time.Minute); !errors.Is(err, storage.ErrEmptyContentType) {
+			t.Fatalf("PresignPut bad CT %q: %v", badCT, err)
+		}
+		if _, err := st.PresignPost(ctx, "a", badCT, 0, 10, time.Minute); !errors.Is(err, storage.ErrEmptyContentType) {
+			t.Fatalf("PresignPost bad CT %q: %v", badCT, err)
+		}
+	}
+
+	if _, err := st.Put(ctx, storage.PutInput{Key: "../bad", ContentType: "text/plain"}); !errors.Is(err, storage.ErrInvalidKey) {
+		t.Fatalf("Put bad key: %v", err)
+	}
+	if _, err := st.Put(ctx, storage.PutInput{Key: "a", ContentType: "text/plain", Body: failingReader{}}); err == nil {
+		t.Fatalf("expected body read error")
+	}
+	if _, err := st.Put(ctx, storage.PutInput{Key: "a", ContentType: "text/plain", Body: strings.NewReader("ok")}); !errors.Is(err, boom) {
+		t.Fatalf("Put backend err: %v", err)
+	}
+	if _, _, err := st.Get(ctx, "../bad"); !errors.Is(err, storage.ErrInvalidKey) {
+		t.Fatalf("Get bad key: %v", err)
+	}
+	if _, _, err := st.Get(ctx, "a"); !errors.Is(err, boom) {
+		t.Fatalf("Get backend err: %v", err)
+	}
+	stStatFail, _ := newStoreWithAPI(fakeObjectAPI{getObj: fakeObjectReader{statErr: boom}}, "bkt")
+	if _, _, err := stStatFail.Get(ctx, "a"); !errors.Is(err, boom) {
+		t.Fatalf("Get Stat err: %v", err)
+	}
+	if _, err := st.Head(ctx, "../bad"); !errors.Is(err, storage.ErrInvalidKey) {
+		t.Fatalf("Head bad key: %v", err)
+	}
+	if _, err := st.Head(ctx, "a"); !errors.Is(err, boom) {
+		t.Fatalf("Head backend err: %v", err)
+	}
+	if err := st.Delete(ctx, "../bad"); !errors.Is(err, storage.ErrInvalidKey) {
+		t.Fatalf("Delete bad key: %v", err)
+	}
+	if err := st.Copy(ctx, "../bad", "b"); !errors.Is(err, storage.ErrInvalidKey) {
+		t.Fatalf("Copy bad src: %v", err)
+	}
+	if err := st.Copy(ctx, "a", "../bad"); !errors.Is(err, storage.ErrInvalidKey) {
+		t.Fatalf("Copy bad dst: %v", err)
+	}
+	if _, err := st.PresignGet(ctx, "../bad", time.Minute); !errors.Is(err, storage.ErrInvalidKey) {
+		t.Fatalf("PresignGet bad key: %v", err)
+	}
+	if _, err := st.PresignGet(ctx, "a", 500*time.Millisecond); !errors.Is(err, storage.ErrInvalidExpiry) {
+		t.Fatalf("PresignGet short TTL: %v", err)
+	}
+	if _, err := st.PresignGet(ctx, "a", 8*24*time.Hour); !errors.Is(err, storage.ErrInvalidExpiry) {
+		t.Fatalf("PresignGet long TTL: %v", err)
+	}
+	if _, err := st.PresignGet(ctx, "a", time.Minute); !errors.Is(err, boom) {
+		t.Fatalf("PresignGet backend err: %v", err)
+	}
+	if _, err := st.PresignPut(ctx, "../bad", "text/plain", time.Minute); !errors.Is(err, storage.ErrInvalidKey) {
+		t.Fatalf("PresignPut bad key: %v", err)
+	}
+	if _, err := st.PresignPut(ctx, "a", "text/plain", 0); !errors.Is(err, storage.ErrInvalidExpiry) {
+		t.Fatalf("PresignPut bad TTL: %v", err)
+	}
+	if _, err := st.PresignPut(ctx, "a", "text/plain", time.Minute); !errors.Is(err, boom) {
+		t.Fatalf("PresignPut backend err: %v", err)
+	}
+	if _, err := st.PresignPutWithLength(ctx, "a", "text/plain", -1, time.Minute); !errors.Is(err, ErrInvalidContentLength) {
+		t.Fatalf("PresignPutWithLength negative: %v", err)
+	}
+	if _, err := st.PresignPutWithLength(ctx, "a", "text/plain", 101, time.Minute); !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatalf("PresignPutWithLength oversized: %v", err)
+	}
+	if _, err := st.PresignPost(ctx, "../bad", "text/plain", 0, 10, time.Minute); !errors.Is(err, storage.ErrInvalidKey) {
+		t.Fatalf("PresignPost bad key: %v", err)
+	}
+	if _, err := st.PresignPost(ctx, "a", "text/plain", 20, 10, time.Minute); !errors.Is(err, ErrInvalidContentLength) {
+		t.Fatalf("PresignPost min>max: %v", err)
+	}
+	if _, err := st.PresignPost(ctx, "a", "text/plain", 0, 101, time.Minute); !errors.Is(err, storage.ErrObjectTooLarge) {
+		t.Fatalf("PresignPost oversized: %v", err)
+	}
+	if _, err := st.PresignPost(ctx, "a", "text/plain", 0, 10, 0); !errors.Is(err, storage.ErrInvalidExpiry) {
+		t.Fatalf("PresignPost bad TTL: %v", err)
+	}
+	if _, err := st.PresignPost(ctx, "a", "text/plain", 0, 10, time.Minute); !errors.Is(err, boom) {
+		t.Fatalf("PresignPost backend err: %v", err)
+	}
+}

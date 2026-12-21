@@ -105,3 +105,10 @@ if err := storage.VerifyPresignedURL("https://files.example.com", signingSecret,
 	return err
 }
 ```
+
+---
+
+## 4. Reusable Contract Suite (`storage/storagetest`) & Optional S3 Submodule (`storage/s3`)
+
+- **Zero-Dependency Contract Suite (`github.com/abeta-dev/go-app-kit/storage/storagetest`)**: Call `storagetest.RunStoreSuite(t, newStore)` to verify `Put`/`Get`/`Head`/`Delete`, metadata defensive cloning, special-character keys, `MaxObjectBytes()` / `ErrObjectTooLarge`, presigning, and optional `storage.Copier` semantics on any custom `storage.Store` without pulling third-party SDKs.
+- **Optional S3 / Cloudflare R2 / MinIO Submodule (`github.com/abeta-dev/go-app-kit/storage/s3`)**: See [`skills/go-app-kit-storage-s3/SKILL.md`](../go-app-kit-storage-s3/SKILL.md) for the separate `minio-go/v7` module (`NewClient` with fail-closed `InsecureHTTP: false` default, `sanitizeUserMetadata` blocking `x-amz-*`/`sha256`, streaming/temp-file-spill `Put`, `PresignPutWithLength`, `PresignPost` for AWS S3/MinIO — use `PresignPutWithLength` on Cloudflare R2, and `TenantPrefix`-aware `NewScopedStore`).

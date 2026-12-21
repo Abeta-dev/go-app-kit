@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: MIT
+
+package s3
+
+import (
+	"context"
+	"maps"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/abeta-dev/go-app-kit/storage"
+	"github.com/minio/minio-go/v7"
+)
+
+const (
+	minPresignTTL = time.Second
+	maxPresignTTL = 7 * 24 * time.Hour
+)
+
+// PresignedRequest describes a SigV4 presigned HTTP request together with the
+// exact headers that the uploading client must include for signature verification.
+type PresignedRequest struct {
+	URL       string
+	Method    string
+	ExpiresAt time.Time
+	Signature string
+	Headers   map[string]string
+}
+
+// PresignedPost describes a SigV4 policy-constrained S3 POST upload form.
+type PresignedPost struct {
+	URL       string
+	FormData  map[string]string
+	ExpiresAt time.Time
+}
+
+func validateTTL(ttl time.Duration) error {
+	if ttl < minPresignTTL || ttl > maxPresignTTL {
+		return storage.ErrInvalidExpiry
+	}
+	return nil
+}
+
+func extractSigV4Signature(u *url.URL) string {
+	return u.Query().Get("X-Amz-Signature")
+}
+
+// PresignGet generates a SigV4 presigned GET URL bounded by ttl (1s..7d).
+func (s *Store) PresignGet(ctx context.Context, key string, ttl time.Duration) (storage.PresignedURL, error) {
+	return s.PresignGetWithOptions(ctx, key, ttl, storage.PresignOptions{})
+}
+
+// PresignGetWithOptions generates a SigV4 presigned GET URL with optional sanitized
+// response-content-disposition and response-content-type query overrides.
+func (s *Store) PresignGetWithOptions(ctx context.Context, key string, ttl time.Duration, opts storage.PresignOptions) (storage.PresignedURL, error) {
+	if err := ctx.Err(); err != nil {
+		return storage.PresignedURL{}, err
+	}
+	if err := storage.ValidateKey(key); err != nil {
+		return storage.PresignedURL{}, err
+	}
+	if err := validateTTL(ttl); err != nil {
+		return storage.PresignedURL{}, err
+	}
+
+	reqParams := make(url.Values)
+	if disp := formatContentDisposition(opts.Filename, opts.Attachment); disp != "" {
+		reqParams.Set("response-content-disposition", disp)
+	}
+	if ct := cleanHeaderValue(opts.ContentType); ct != "" {
+		reqParams.Set("response-content-type", ct)
+	}
+
+	expiresAt := s.now().UTC().Add(ttl)
+	u, err := s.api.PresignedGetObject(ctx, s.bucket, s.fullKey(key), ttl, reqParams)
+	if err != nil {
+		return storage.PresignedURL{}, mapS3Error(err)
+	}
+
+	return storage.PresignedURL{
+		URL:       u.String(),
+		Method:    http.MethodGet,
+		ExpiresAt: expiresAt,
+		Signature: extractSigV4Signature(u),
+	}, nil
+}
+
+// PresignPut generates a SigV4 presigned PUT URL bound to key and Content-Type.
+// Because Content-Type is included in X-Amz-SignedHeaders, uploading clients MUST send
+// the exact same Content-Type HTTP header or S3 will reject the request with SignatureDoesNotMatch.
+// Use PresignPutWithLength to also bind an exact Content-Length header and receive the
+// required headers map explicitly.
+func (s *Store) PresignPut(ctx context.Context, key, contentType string, ttl time.Duration) (storage.PresignedURL, error) {
+	req, err := s.presignPut(ctx, key, contentType, -1, ttl)
+	if err != nil {
+		return storage.PresignedURL{}, err
+	}
+	return storage.PresignedURL{
+		URL:       req.URL,
+		Method:    req.Method,
+		ExpiresAt: req.ExpiresAt,
+		Signature: req.Signature,
+	}, nil
+}
+
+// PresignPutWithLength generates a SigV4 presigned PUT URL whose canonical signature
+// binds both Content-Type and an exact Content-Length (0 <= contentLength <= maxObjectBytes).
+// Uploading clients must transmit the returned Headers verbatim. Works across AWS S3,
+// Cloudflare R2, and MinIO.
+func (s *Store) PresignPutWithLength(ctx context.Context, key, contentType string, contentLength int64, ttl time.Duration) (PresignedRequest, error) {
+	if contentLength < 0 {
+		return PresignedRequest{}, ErrInvalidContentLength
+	}
+	if contentLength > s.maxObjectBytes {
+		return PresignedRequest{}, storage.ErrObjectTooLarge
+	}
+	return s.presignPut(ctx, key, contentType, contentLength, ttl)
+}
+
+func (s *Store) presignPut(ctx context.Context, key, contentType string, contentLength int64, ttl time.Duration) (PresignedRequest, error) {
+	if err := ctx.Err(); err != nil {
+		return PresignedRequest{}, err
+	}
+	if err := storage.ValidateKey(key); err != nil {
+		return PresignedRequest{}, err
+	}
+	trimmedCT, err := validateContentType(contentType)
+	if err != nil {
+		return PresignedRequest{}, err
+	}
+	if err := validateTTL(ttl); err != nil {
+		return PresignedRequest{}, err
+	}
+
+	headers := make(http.Header)
+	headers.Set("Content-Type", trimmedCT)
+	clientHeaders := map[string]string{
+		"Content-Type": trimmedCT,
+	}
+	if contentLength >= 0 {
+		lenStr := strconv.FormatInt(contentLength, 10)
+		headers.Set("Content-Length", lenStr)
+		clientHeaders["Content-Length"] = lenStr
+	}
+
+	expiresAt := s.now().UTC().Add(ttl)
+	u, err := s.api.PresignHeader(ctx, http.MethodPut, s.bucket, s.fullKey(key), ttl, nil, headers)
+	if err != nil {
+		return PresignedRequest{}, mapS3Error(err)
+	}
+
+	return PresignedRequest{
+		URL:       u.String(),
+		Method:    http.MethodPut,
+		ExpiresAt: expiresAt,
+		Signature: extractSigV4Signature(u),
+		Headers:   clientHeaders,
+	}, nil
+}
+
+func buildPostPolicy(bucket, key, contentType string, minBytes, maxBytes int64, expiresAt time.Time) (*minio.PostPolicy, error) {
+	policy := minio.NewPostPolicy()
+	for _, err := range []error{
+		policy.SetBucket(bucket),
+		policy.SetKey(key),
+		policy.SetContentType(contentType),
+		policy.SetContentLengthRange(minBytes, maxBytes),
+		policy.SetExpires(expiresAt),
+	} {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return policy, nil
+}
+
+// PresignPost generates a SigV4 POST policy constrained to the exact key, exact
+// Content-Type, expiration TTL (1s..7d), and byte range [minBytes, maxBytes]
+// (bounded by maxObjectBytes).
+//
+// Cloudflare R2 compatibility: Cloudflare R2 does NOT support S3 Presigned POST
+// (PresignedPostPolicy). For Cloudflare R2 uploads, use PresignPutWithLength instead.
+//
+// Clock parity: minio-go always stamps SigV4 x-amz-date using wall-clock time.Now().UTC().
+// Leave WithClock unset in production so policy expiration and ExpiresAt match the SigV4
+// signing timestamp; WithClock is intended for deterministic unit tests.
+func (s *Store) PresignPost(ctx context.Context, key, contentType string, minBytes, maxBytes int64, ttl time.Duration) (PresignedPost, error) {
+	if err := ctx.Err(); err != nil {
+		return PresignedPost{}, err
+	}
+	if err := storage.ValidateKey(key); err != nil {
+		return PresignedPost{}, err
+	}
+	trimmedCT, err := validateContentType(contentType)
+	if err != nil {
+		return PresignedPost{}, err
+	}
+	if minBytes < 0 || maxBytes <= 0 || minBytes > maxBytes {
+		return PresignedPost{}, ErrInvalidContentLength
+	}
+	if maxBytes > s.maxObjectBytes {
+		return PresignedPost{}, storage.ErrObjectTooLarge
+	}
+	if err := validateTTL(ttl); err != nil {
+		return PresignedPost{}, err
+	}
+
+	expiresAt := s.now().UTC().Add(ttl)
+	policy, err := buildPostPolicy(s.bucket, s.fullKey(key), trimmedCT, minBytes, maxBytes, expiresAt)
+	if err != nil {
+		return PresignedPost{}, err
+	}
+
+	u, formData, err := s.api.PresignedPostPolicy(ctx, policy)
+	if err != nil {
+		return PresignedPost{}, mapS3Error(err)
+	}
+
+	return PresignedPost{
+		URL:       u.String(),
+		FormData:  maps.Clone(formData),
+		ExpiresAt: expiresAt,
+	}, nil
+}

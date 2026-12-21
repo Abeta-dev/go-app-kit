@@ -212,6 +212,11 @@ func (s *LocalStore) RootDir() string {
 	return s.rootDir
 }
 
+// MaxObjectBytes returns the configured maximum object size limit in bytes.
+func (s *LocalStore) MaxObjectBytes() int64 {
+	return s.maxObjectBytes
+}
+
 // Put streams the payload into a sibling temp file with owner-only permissions (0600 by default),
 // computes the SHA-256 hex digest while enforcing maxObjectBytes, fsyncs outside the store lock,
 // and atomically commits both the object file and its metadata sidecar into place under lock.

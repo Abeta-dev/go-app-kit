@@ -165,15 +165,20 @@ func inferStoreBaseURL(store Store) string {
 	}
 }
 
+// maxObjectBytesProvider is an optional capability interface implemented by Store backends
+// (including MemoryStore, LocalStore, and external adapters such as storage/s3.Store) to
+// report their configured maximum object size in bytes to ScopedStore.Promote.
+type maxObjectBytesProvider interface {
+	MaxObjectBytes() int64
+}
+
 func inferStoreMaxObjectBytes(store Store) int64 {
-	switch concrete := store.(type) {
-	case *MemoryStore:
-		return concrete.maxObjectBytes
-	case *LocalStore:
-		return concrete.maxObjectBytes
-	default:
-		return defaultMaxObjectBytes
+	if provider, ok := store.(maxObjectBytesProvider); ok {
+		if limit := provider.MaxObjectBytes(); limit > 0 {
+			return limit
+		}
 	}
+	return defaultMaxObjectBytes
 }
 
 // ScopeForKey validates key and returns the owning Scope (ScopePublic or ScopePrivate),

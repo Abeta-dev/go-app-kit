@@ -198,6 +198,11 @@ func NewMemoryStore(opts ...Option) (*MemoryStore, error) {
 	return store, nil
 }
 
+// MaxObjectBytes returns the configured maximum object size limit in bytes.
+func (s *MemoryStore) MaxObjectBytes() int64 {
+	return s.maxObjectBytes
+}
+
 // Put validates the key and content type, streams the body up to maxObjectBytes,
 // computes the SHA-256 hex digest, and stores an immutable copy in memory.
 func (s *MemoryStore) Put(ctx context.Context, in PutInput) (ObjectMeta, error) {
