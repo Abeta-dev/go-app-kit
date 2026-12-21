@@ -186,26 +186,34 @@ func NewMemoryJobStore() *MemoryJobStore {
 	}
 }
 
-// Save upserts a deep copy of job into the in-memory store.
-func (s *MemoryJobStore) Save(ctx context.Context, job Job) error {
+func prepareStoredJob(ctx context.Context, job Job) (Job, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return Job{}, err
 	}
 	id := strings.TrimSpace(job.ID)
 	if id == "" {
-		return ErrInvalidJobID
+		return Job{}, ErrInvalidJobID
 	}
 	dataset := strings.TrimSpace(job.Dataset)
 	if dataset == "" {
-		return ErrInvalidDataset
+		return Job{}, ErrInvalidDataset
 	}
 
 	stored := cloneJob(job)
 	stored.ID = id
 	stored.Dataset = dataset
+	return stored, nil
+}
+
+// Save upserts a deep copy of job into the in-memory store.
+func (s *MemoryJobStore) Save(ctx context.Context, job Job) error {
+	stored, err := prepareStoredJob(ctx, job)
+	if err != nil {
+		return err
+	}
 
 	s.mu.Lock()
-	s.jobs[id] = stored
+	s.jobs[stored.ID] = stored
 	s.mu.Unlock()
 	return nil
 }
@@ -213,33 +221,22 @@ func (s *MemoryJobStore) Save(ctx context.Context, job Job) error {
 // CompareAndSwap atomically persists job only if the currently stored status equals expectedStatus.
 // Returns ErrJobNotFound when the job does not exist or ErrInvalidTransition when its status differs.
 func (s *MemoryJobStore) CompareAndSwap(ctx context.Context, expectedStatus Status, job Job) error {
-	if err := ctx.Err(); err != nil {
+	stored, err := prepareStoredJob(ctx, job)
+	if err != nil {
 		return err
 	}
-	id := strings.TrimSpace(job.ID)
-	if id == "" {
-		return ErrInvalidJobID
-	}
-	dataset := strings.TrimSpace(job.Dataset)
-	if dataset == "" {
-		return ErrInvalidDataset
-	}
-
-	stored := cloneJob(job)
-	stored.ID = id
-	stored.Dataset = dataset
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	cur, ok := s.jobs[id]
+	cur, ok := s.jobs[stored.ID]
 	if !ok {
-		return fmt.Errorf("%w: %s", ErrJobNotFound, id)
+		return fmt.Errorf("%w: %s", ErrJobNotFound, stored.ID)
 	}
 	if cur.Status != expectedStatus {
 		return fmt.Errorf("%w: expected status %s, got %s", ErrInvalidTransition, expectedStatus, cur.Status)
 	}
-	s.jobs[id] = stored
+	s.jobs[stored.ID] = stored
 	return nil
 }
 
