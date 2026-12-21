@@ -496,5 +496,45 @@ func TestScopedStore_Promote_CopierFastPathAndFallbacks(t *testing.T) {
 	if !errors.Is(mismatchCleanupErr, ErrChecksumMismatch) || !errors.Is(mismatchCleanupErr, cleanupErr) {
 		t.Fatalf("expected joined ErrChecksumMismatch + cleanupErr, got %v", mismatchCleanupErr)
 	}
+
+	// 6. Post-Copy Head failure when expectedSHA256 != "" MUST clean up the unverified destination (even under canceled ctx!)
+	headFailBase, _ := NewMemoryStore()
+	headFailSpy := &spyCopierStore{Store: headFailBase, verifiedSHA256: true}
+	headFailScoped, _ := NewScopedStore(headFailSpy, headFailSpy)
+	_, _ = headFailScoped.Put(ctx, PutInput{
+		Key:         "private/staging/headfail.pdf",
+		ContentType: "application/pdf",
+		Body:        bytes.NewReader(payload),
+	})
+	cancelCtx, cancelHead := context.WithCancel(ctx)
+	dstHeadCalls := 0
+	headBoom := errors.New("head failed after copy")
+	headFailSpy.headHook = func(hCtx context.Context, key string) (ObjectMeta, error) {
+		if key == "public/live/headfail.pdf" {
+			dstHeadCalls++
+			if dstHeadCalls == 1 {
+				return ObjectMeta{}, ErrObjectNotFound
+			}
+			cancelHead()
+			return ObjectMeta{}, headBoom
+		}
+		return headFailBase.Head(hCtx, key)
+	}
+	if _, err := headFailScoped.Promote(cancelCtx, "private/staging/headfail.pdf", "public/live/headfail.pdf", hexSum); !errors.Is(err, headBoom) {
+		t.Fatalf("expected headBoom after post-copy Head error, got %v", err)
+	}
+	if _, err := headFailBase.Head(ctx, "public/live/headfail.pdf"); !errors.Is(err, ErrObjectNotFound) {
+		t.Fatalf("unverified destination must be deleted even after caller ctx canceled, head err=%v", err)
+	}
+
+	// Post-Copy Head failure + cleanup Delete error must join both errors cleanly.
+	dstHeadCalls = 0
+	headFailSpy.deleteHook = func(_ context.Context, _ string) error {
+		return cleanupErr
+	}
+	_, joinedHeadErr := headFailScoped.Promote(ctx, "private/staging/headfail.pdf", "public/live/headfail.pdf", hexSum)
+	if !errors.Is(joinedHeadErr, headBoom) || !errors.Is(joinedHeadErr, cleanupErr) {
+		t.Fatalf("expected joined headBoom + cleanupErr, got %v", joinedHeadErr)
+	}
 	_ = time.Second
 }

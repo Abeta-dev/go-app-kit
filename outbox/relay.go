@@ -50,13 +50,12 @@ type Relay struct {
 
 func validateLeaseDuration(cfg *RelayConfig) error {
 	if provider, ok := cfg.RelayStore.(LeaseDurationProvider); ok {
-		if storeLease := provider.LeaseDuration(); storeLease > 0 {
-			if storeLease < 5*time.Second || storeLease <= cfg.PublishTimeout {
-				return fmt.Errorf("%w: store lease_duration=%v, publish_timeout=%v", ErrInvalidLeaseDuration, storeLease, cfg.PublishTimeout)
-			}
-			if cfg.LeaseDuration <= 0 {
-				cfg.LeaseDuration = storeLease
-			}
+		storeLease := provider.LeaseDuration()
+		if storeLease < 5*time.Second || storeLease <= cfg.PublishTimeout {
+			return fmt.Errorf("%w: store lease_duration=%v, publish_timeout=%v", ErrInvalidLeaseDuration, storeLease, cfg.PublishTimeout)
+		}
+		if cfg.LeaseDuration <= 0 {
+			cfg.LeaseDuration = storeLease
 		}
 	}
 	if cfg.LeaseDuration <= 0 {
@@ -194,19 +193,39 @@ func (r *Relay) markPublished(ctx context.Context, event Event) error {
 	return r.cfg.RelayStore.MarkPublished(ctx, event.ID)
 }
 
-func (r *Relay) handleShutdownCancel(ctx context.Context, event Event) error {
-	r.cfg.Logger.Info("outbox event publish canceled by relay shutdown; releasing lease without retry increment",
-		"id", event.ID,
-		"event_type", event.EventType,
-	)
-	if rescheduler, ok := r.cfg.RelayStore.(Rescheduler); ok {
-		now := time.Now().UTC()
-		if event.LeaseToken != nil {
-			return rescheduler.Reschedule(ctx, event.ID, now, "", *event.LeaseToken)
-		}
-		return rescheduler.Reschedule(ctx, event.ID, now, "")
+func (r *Relay) releaseEventsOnShutdown(ctx context.Context, events []Event) error {
+	rescheduler, ok := r.cfg.RelayStore.(Rescheduler)
+	if !ok {
+		return nil
 	}
-	return nil
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPersistTimeout)
+	defer cancel()
+
+	now := time.Now().UTC()
+	var relErr error
+	for _, ev := range events {
+		var err error
+		if ev.LeaseToken != nil {
+			err = rescheduler.Reschedule(releaseCtx, ev.ID, now, "", *ev.LeaseToken)
+		} else {
+			err = rescheduler.Reschedule(releaseCtx, ev.ID, now, "")
+		}
+		if err != nil {
+			r.cfg.Logger.Error("failed to release outbox event on shutdown", "id", ev.ID, "error", err)
+			relErr = errors.Join(relErr, fmt.Errorf("failed to release outbox event %s on shutdown: %w", ev.ID, err))
+		}
+	}
+	return relErr
+}
+
+func isShutdownCancel(ctxErr, pubErr error) bool {
+	if ctxErr == nil || IsNonRetryable(pubErr) {
+		return false
+	}
+	if _, _, deferred := AsDeferUntil(pubErr); deferred {
+		return false
+	}
+	return errors.Is(pubErr, ctxErr) || errors.Is(ctxErr, context.Canceled)
 }
 
 // ProcessBatch retrieves and dispatches a single batch of events.
@@ -223,11 +242,10 @@ func (r *Relay) ProcessBatch(ctx context.Context) (int, error) {
 
 	var batchErr error
 	processedCount := 0
-	for _, event := range events {
-		select {
-		case <-ctx.Done():
-			return processedCount, ctx.Err()
-		default:
+	for i, event := range events {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			relErr := r.releaseEventsOnShutdown(ctx, events[i:])
+			return processedCount, errors.Join(batchErr, relErr, ctxErr)
 		}
 
 		// Bound event publish context to PublishTimeout to prevent hanging goroutines and double delivery
@@ -237,6 +255,16 @@ func (r *Relay) ProcessBatch(ctx context.Context) (int, error) {
 		}
 
 		pubErr := r.publishWithRecovery(ctx, event)
+		if pubErr != nil && isShutdownCancel(ctx.Err(), pubErr) {
+			r.cfg.Logger.Info("outbox event publish canceled by relay shutdown; releasing batch leases without retry increment",
+				"id", event.ID,
+				"event_type", event.EventType,
+				"remaining", len(events)-i,
+			)
+			relErr := r.releaseEventsOnShutdown(ctx, events[i:])
+			return processedCount, errors.Join(batchErr, relErr, ctx.Err())
+		}
+
 		persistCtx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), defaultPersistTimeout)
 		if pubErr == nil {
 			markErr := r.markPublished(persistCtx, event)
@@ -248,16 +276,6 @@ func (r *Relay) ProcessBatch(ctx context.Context) (int, error) {
 			}
 			processedCount++
 			continue
-		}
-
-		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(pubErr, ctxErr) {
-			relErr := r.handleShutdownCancel(persistCtx, event)
-			cancelPersist()
-			if relErr != nil {
-				r.cfg.Logger.Error("failed to release outbox event on shutdown", "id", event.ID, "error", relErr)
-				batchErr = errors.Join(batchErr, fmt.Errorf("failed to release outbox event %s on shutdown: %w", event.ID, relErr))
-			}
-			return processedCount, errors.Join(batchErr, ctxErr)
 		}
 
 		failErr := r.handlePublishFailure(persistCtx, event, pubErr)

@@ -25,7 +25,8 @@ type ScopedConfig struct {
 
 // NewScopedStore constructs a storage.ScopedStore backed by PublicBucket and PrivateBucket.
 // When PublicBucket equals PrivateBucket, both scopes share a single *Store instance so
-// ScopedStore.Promote executes a zero-RAM server-side S3 CopyObject.
+// ScopedStore.Promote executes a zero-RAM server-side S3 CopyObject when expectedSHA256
+// is empty (non-empty expectedSHA256 falls back to streaming SHA-256 verification).
 //
 // When TenantPrefix is non-empty, every key in both buckets is namespaced under TenantPrefix,
 // and PublicBaseURL (when set) has the normalized, path-escaped TenantPrefix appended so

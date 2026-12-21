@@ -109,7 +109,7 @@ func TestNewStore_ValidationAndOptions(t *testing.T) {
 	require.NotNil(t, s)
 	assert.Equal(t, 45*time.Second, s.LeaseDuration())
 
-	// NewRelay validates pgstore.Store.LeaseDuration() > PublishTimeout
+	// NewRelay validates pgstore.Store.LeaseDuration() > PublishTimeout and SQL uses exact milliseconds
 	shortPG, err := pgstore.NewStore(db, pgstore.WithLeaseDuration(5*time.Second))
 	require.NoError(t, err)
 	assert.Equal(t, 5*time.Second, shortPG.LeaseDuration())
@@ -119,6 +119,20 @@ func TestNewStore_ValidationAndOptions(t *testing.T) {
 		Publisher:      outbox.PublisherFunc(func(context.Context, outbox.Event) error { return nil }),
 	})
 	assert.ErrorIs(t, err, outbox.ErrInvalidLeaseDuration)
+
+	var fracFetchSQL string
+	fracDB := &mockDB{
+		queryFunc: func(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+			fracFetchSQL = sql
+			return &mockRows{}, nil
+		},
+	}
+	fracPG, err := pgstore.NewStore(fracDB, pgstore.WithLeaseDuration(5500*time.Millisecond+500*time.Nanosecond))
+	require.NoError(t, err)
+	assert.Equal(t, 5500*time.Millisecond, fracPG.LeaseDuration())
+	_, err = fracPG.FetchPendingBatch(context.Background(), 1)
+	require.NoError(t, err)
+	assert.Contains(t, fracFetchSQL, "INTERVAL '5500 milliseconds'")
 }
 
 func TestStore_InsertEnqueueAndDedupe(t *testing.T) {

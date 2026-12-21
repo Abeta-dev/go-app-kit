@@ -956,4 +956,34 @@ func TestEngine_RecordsDigestTOCTOU_DetachedPersist_AndCompareAndSwap(t *testing
 	}, CommitOptions{}); err == nil {
 		t.Fatalf("expected Commit digest marshal error for unmarshalable T")
 	}
+
+	// 6. Negative ValidCount fails closed with ErrNoValidRows; uppercase/padded RecordsDigest normalizes cleanly.
+	if err := store.Save(ctx, Job{
+		ID:         "neg-valid-count",
+		Dataset:    "payments",
+		Status:     StatusDryRun,
+		ValidCount: -1,
+	}); err != nil {
+		t.Fatalf("Save neg-valid-count: %v", err)
+	}
+	if _, err := engine.Commit(ctx, "neg-valid-count", []ledgerRecord{{Code: "A", Amount: 1}}, func(context.Context, Job, []ledgerRecord) ([]string, error) {
+		return []string{"A"}, nil
+	}, CommitOptions{}); !errors.Is(err, ErrNoValidRows) {
+		t.Fatalf("expected ErrNoValidRows for negative ValidCount, got %v", err)
+	}
+
+	upperDry, err := engine.DryRun(ctx, strings.NewReader("code,amount\nU-1,42\n"), DryRunOptions{Dataset: "upper_digest"})
+	if err != nil {
+		t.Fatalf("DryRun upper_digest: %v", err)
+	}
+	upperJob := upperDry.Job
+	upperJob.RecordsDigest = "  " + strings.ToUpper(upperJob.RecordsDigest) + "  "
+	if err := store.Save(ctx, upperJob); err != nil {
+		t.Fatalf("Save upperJob: %v", err)
+	}
+	if _, err := engine.Commit(ctx, upperJob.ID, upperDry.ValidRecords, func(context.Context, Job, []ledgerRecord) ([]string, error) {
+		return []string{"U-1"}, nil
+	}, CommitOptions{}); err != nil {
+		t.Fatalf("uppercase/padded RecordsDigest should normalize and commit cleanly, got %v", err)
+	}
 }

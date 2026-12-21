@@ -13,7 +13,10 @@ import (
 	"time"
 )
 
-const earlyVerdictTimeout = 2 * time.Second
+const (
+	earlyVerdictTimeout      = 2 * time.Second
+	maxConsecutiveEmptyReads = 100
+)
 
 var (
 	cmdPing     = []byte("zPING\x00")
@@ -117,7 +120,7 @@ func (s *ClamAVScanner) Ping(ctx context.Context) error {
 	if err := writeFull(conn, cmdPing); err != nil {
 		return classifyTransportErr(ctx, err)
 	}
-	resp, err := readClamResponse(conn, MaxResponseBytes)
+	resp, err := readClamResponse(conn)
 	if err != nil {
 		return classifyResponseErr(ctx, err)
 	}
@@ -158,7 +161,7 @@ func (s *ClamAVScanner) Scan(ctx context.Context, r io.Reader) (Result, error) {
 		return s.handleUnavailable(ctx, scanned, time.Since(start), classifyTransportErr(ctx, writeErr))
 	}
 
-	resp, err := readClamResponse(conn, MaxResponseBytes)
+	resp, err := readClamResponse(conn)
 	if err != nil {
 		classified := classifyResponseErr(ctx, err)
 		if errors.Is(classified, ErrScannerUnavailable) {
@@ -207,12 +210,14 @@ func (s *ClamAVScanner) streamInstream(ctx context.Context, conn net.Conn, r io.
 	}()
 	buf := *bufPtr
 	var total int64
+	emptyReads := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return total, nil, err
 		}
 		n, readErr := r.Read(buf[4:])
 		if n > 0 {
+			emptyReads = 0
 			if int64(n) > s.cfg.maxBytes-total {
 				return total, nil, fmt.Errorf("%w: limit %d bytes", ErrMaxSizeExceeded, s.cfg.maxBytes)
 			}
@@ -228,6 +233,12 @@ func (s *ClamAVScanner) streamInstream(ctx context.Context, conn net.Conn, r io.
 		}
 		if readErr != nil {
 			return total, nil, fmt.Errorf("avscan: read input: %w", readErr)
+		}
+		if n == 0 {
+			emptyReads++
+			if emptyReads >= maxConsecutiveEmptyReads {
+				return total, nil, fmt.Errorf("avscan: read input: %w", io.ErrNoProgress)
+			}
 		}
 	}
 
@@ -311,7 +322,7 @@ func readEarlyVerdict(ctx context.Context, conn net.Conn, opDeadline time.Time) 
 	if err := conn.SetReadDeadline(earlyDeadline); err != nil {
 		return "", false
 	}
-	resp, err := readClamResponse(conn, MaxResponseBytes)
+	resp, err := readClamResponse(conn)
 	if err != nil || resp == "" || ctx.Err() != nil {
 		return "", false
 	}
@@ -346,7 +357,7 @@ func writeFull(w io.Writer, data []byte) error {
 		if err != nil {
 			return err
 		}
-		if n == 0 {
+		if n <= 0 || n > len(data) {
 			return io.ErrShortWrite
 		}
 		data = data[n:]
@@ -354,19 +365,21 @@ func writeFull(w io.Writer, data []byte) error {
 	return nil
 }
 
-func readClamResponse(r io.Reader, limit int) (string, error) {
+func readClamResponse(r io.Reader) (string, error) {
 	buf := make([]byte, 0, 128)
 	var tmp [128]byte
+	emptyReads := 0
 	for {
 		n, err := r.Read(tmp[:])
 		if n > 0 {
+			emptyReads = 0
 			chunk := tmp[:n]
 			idx := bytes.IndexByte(chunk, 0)
 			if idx >= 0 {
 				chunk = chunk[:idx]
 			}
-			if len(buf)+len(chunk) > limit {
-				return "", fmt.Errorf("%w: response exceeds %d bytes", ErrInvalidResponse, limit)
+			if len(buf)+len(chunk) > MaxResponseBytes {
+				return "", fmt.Errorf("%w: response exceeds %d bytes", ErrInvalidResponse, MaxResponseBytes)
 			}
 			buf = append(buf, chunk...)
 			if idx >= 0 {
@@ -378,6 +391,12 @@ func readClamResponse(r io.Reader, limit int) (string, error) {
 		}
 		if err != nil {
 			return "", err
+		}
+		if n == 0 {
+			emptyReads++
+			if emptyReads >= maxConsecutiveEmptyReads {
+				return "", io.ErrNoProgress
+			}
 		}
 	}
 }

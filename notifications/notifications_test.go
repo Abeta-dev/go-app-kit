@@ -1593,16 +1593,27 @@ func TestBroker_CloseDrainsAsyncQueue_AndWebhookTimestampOverflowRejected(t *tes
 
 	// Wait until worker 1 picks up msg-0 while msg-1..msg-5 remain queued in the workerpool channel.
 	<-firstEntered
-	closeDone := make(chan struct{})
+	closeDone1 := make(chan struct{})
+	closeDone2 := make(chan struct{})
 	go func() {
 		broker.Close()
-		close(closeDone)
+		close(closeDone1)
 	}()
 
-	// Give Close() time to flip b.closed = true before unblocking the worker so queued items execute while b.closed == true.
+	// Give Close() #1 time to acquire closeOnce and flip b.closed = true, then verify concurrent Close() #2 also blocks until drain completes.
 	time.Sleep(15 * time.Millisecond)
+	go func() {
+		broker.Close()
+		close(closeDone2)
+	}()
+	select {
+	case <-closeDone2:
+		t.Fatalf("concurrent Broker.Close() returned prematurely before queued async messages finished draining")
+	case <-time.After(15 * time.Millisecond):
+	}
 	close(gate)
-	<-closeDone
+	<-closeDone1
+	<-closeDone2
 
 	mu.Lock()
 	gotCount := len(delivered)

@@ -945,6 +945,18 @@ func (zeroProgressWriter) Write([]byte) (int, error) {
 	return 0, nil
 }
 
+type overReportWriter struct{}
+
+func (overReportWriter) Write(p []byte) (int, error) {
+	return len(p) + 1, nil
+}
+
+type zeroProgressReader struct{}
+
+func (zeroProgressReader) Read([]byte) (int, error) {
+	return 0, nil
+}
+
 func TestClamAVScanner_BufferClearedAndWriteFullShortWrite(t *testing.T) {
 	// 1. Pooled chunk buffer MUST be zeroed before returning to sync.Pool (prevents cross-request PII retention).
 	addr := startMockClamd(t, standardMockClamd)
@@ -967,8 +979,19 @@ func TestClamAVScanner_BufferClearedAndWriteFullShortWrite(t *testing.T) {
 		}
 	}
 
-	// 2. writeFull MUST return io.ErrShortWrite instead of spinning forever when writer returns (0, nil).
+	// 2. writeFull MUST return io.ErrShortWrite instead of spinning forever or panicking on bad writer return values.
 	if err := writeFull(zeroProgressWriter{}, []byte("hello")); !errors.Is(err, io.ErrShortWrite) {
 		t.Fatalf("expected io.ErrShortWrite on zero-progress writer, got %v", err)
+	}
+	if err := writeFull(overReportWriter{}, []byte("hello")); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("expected io.ErrShortWrite on over-reporting writer, got %v", err)
+	}
+
+	// 3. Zero-progress io.Reader MUST return io.ErrNoProgress in both streamInstream and readClamResponse.
+	if _, err := s.Scan(context.Background(), zeroProgressReader{}); !errors.Is(err, io.ErrNoProgress) {
+		t.Fatalf("expected io.ErrNoProgress from Scan on zero-progress reader, got %v", err)
+	}
+	if _, err := readClamResponse(zeroProgressReader{}); !errors.Is(err, io.ErrNoProgress) {
+		t.Fatalf("expected io.ErrNoProgress from readClamResponse on zero-progress reader, got %v", err)
 	}
 }

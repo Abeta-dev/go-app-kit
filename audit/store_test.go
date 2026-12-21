@@ -792,4 +792,31 @@ func TestRecorder_CacheInvalidationAndPreCommitSafety(t *testing.T) {
 			t.Fatalf("skewed chain invalid: %+v", res)
 		}
 	})
+
+	t.Run("ChainLocker returning locked=false with error fails closed without unlocked fallback", func(t *testing.T) {
+		backing := audit.NewMemoryStore()
+		failLockErr := errors.New("lock acquire failed before fn")
+		store := &unlockedErrLockerStore{MemoryStore: backing, lockErr: failLockErr}
+		rec, err := audit.NewRecorder(store)
+		if err != nil {
+			t.Fatalf("NewRecorder: %v", err)
+		}
+		defer rec.Close()
+
+		if err := rec.Record(ctx, audit.Event{TenantID: "t-fail-lock", Action: "SHOULD_NOT_APPEND"}); !errors.Is(err, failLockErr) {
+			t.Fatalf("expected failLockErr, got %v", err)
+		}
+		if got := backing.EventsByTenant("t-fail-lock"); len(got) != 0 {
+			t.Fatalf("unlocked fallback illegally appended %d event(s) after LockTenant error", len(got))
+		}
+	})
+}
+
+type unlockedErrLockerStore struct {
+	*audit.MemoryStore
+	lockErr error
+}
+
+func (s *unlockedErrLockerStore) LockTenant(context.Context, string, func(tx audit.Store) error) (bool, error) {
+	return false, s.lockErr
 }

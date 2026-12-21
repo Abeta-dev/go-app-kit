@@ -427,7 +427,7 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 }
 
 // Copy performs a zero-RAM server-side S3 CopyObject within the configured bucket.
-// Existing user metadata (including sha256) is preserved on the destination object.
+// Existing user metadata is preserved on the destination object.
 // Note that S3's single-request CopyObject API is capped at 5 GiB per object.
 func (s *Store) Copy(ctx context.Context, srcKey, dstKey string) error {
 	if err := ctx.Err(); err != nil {

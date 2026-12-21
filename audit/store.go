@@ -414,6 +414,10 @@ func buildPreparedEvent(event Event, prevHash, hash, versionTag string) Event {
 	return prepared
 }
 
+func isTailAhead(candTime time.Time, candID uuid.UUID, refTime time.Time, refID uuid.UUID) bool {
+	return candTime.After(refTime) || (candTime.Equal(refTime) && bytes.Compare(candID[:], refID[:]) > 0)
+}
+
 func (r *storeRecorder) recordInStore(ctx context.Context, store Store, st *tenantState, event Event, freshTail bool) (TailState, error) {
 	explicitPrev := event.PrevHash != ""
 	prevHash := event.PrevHash
@@ -426,9 +430,15 @@ func (r *storeRecorder) recordInStore(ctx context.Context, store Store, st *tena
 				return TailState{}, fmt.Errorf("audit: failed to load tail hash: %w", err)
 			}
 			prevHash = tail.Hash
-			if hasCoords && (freshTail || tail.CreatedAt.After(refTime) || (tail.CreatedAt.Equal(refTime) && bytes.Compare(tail.ID[:], refID[:]) > 0)) {
-				refTime = tail.CreatedAt
-				refID = tail.ID
+			if hasCoords {
+				tailTime := tail.CreatedAt.UTC().Truncate(time.Microsecond)
+				switch {
+				case freshTail && tail.Hash == "":
+					refTime, refID = time.Time{}, uuid.Nil
+				case !tailTime.IsZero() && (freshTail || isTailAhead(tailTime, tail.ID, refTime, refID)):
+					refTime = tailTime
+					refID = tail.ID
+				}
 			}
 		} else {
 			prevHash = st.lastHash
@@ -483,7 +493,7 @@ func (r *storeRecorder) Record(ctx context.Context, event Event) error {
 				nextTail, recErr = r.recordInStore(ctx, tx, st, event, true)
 				return recErr
 			})
-			if locked {
+			if locked || lockErr != nil {
 				updateTenantState(st, nextTail, lockErr)
 				return lockErr
 			}

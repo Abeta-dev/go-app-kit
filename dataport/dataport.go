@@ -162,7 +162,10 @@ type JobStore interface {
 
 // CompareAndSwapJobStore is an optional capability interface implemented by JobStore
 // backends (including MemoryJobStore and database-backed adapters) that support atomic
-// status-fenced compare-and-swap writes to prevent multi-replica double commits or rollbacks.
+// status-fenced compare-and-swap writes to prevent concurrent status overwrites and
+// detect multi-replica commit/rollback races at persistence time. Callers requiring
+// exactly-once live writes across replicas should keep CommitFunc/RollbackFunc idempotent
+// or run them inside the same database transaction as CompareAndSwap.
 type CompareAndSwapJobStore interface {
 	CompareAndSwap(ctx context.Context, expectedStatus Status, job Job) error
 }
@@ -438,18 +441,19 @@ func computeRecordsDigest[T any](records []T) (string, error) {
 }
 
 func verifyCommitRecords[T any](job Job, records []T) error {
-	if job.ValidCount == 0 || len(records) == 0 {
+	if job.ValidCount <= 0 || len(records) == 0 {
 		return ErrNoValidRows
 	}
 	if len(records) != job.ValidCount {
 		return fmt.Errorf("%w: expected %d record(s), got %d", ErrRecordsDigestMismatch, job.ValidCount, len(records))
 	}
-	if job.RecordsDigest != "" {
+	expectedDigest := strings.ToLower(strings.TrimSpace(job.RecordsDigest))
+	if expectedDigest != "" {
 		actualDigest, err := computeRecordsDigest(records)
 		if err != nil {
 			return err
 		}
-		if subtle.ConstantTimeCompare([]byte(actualDigest), []byte(job.RecordsDigest)) != 1 {
+		if subtle.ConstantTimeCompare([]byte(actualDigest), []byte(expectedDigest)) != 1 {
 			return ErrRecordsDigestMismatch
 		}
 	}
