@@ -669,7 +669,7 @@ func TestComputeHashV2_CanonicalJSONRoundTripPoC(t *testing.T) {
 	}
 }
 
-func TestComputeHashV2_AK05_PostgreSQLJSONBNumericCanonicalization(t *testing.T) {
+func TestComputeHashV2_PostgreSQLJSONBNumericCanonicalization(t *testing.T) {
 	baseTime := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 	ev := audit.Event{
 		ID:         uuid.Must(uuid.NewV7()),

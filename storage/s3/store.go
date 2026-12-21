@@ -67,7 +67,7 @@ func WithMaxObjectBytes(limit int64) Option {
 	}
 }
 
-// WithKeyPrefix namespaces every object stored in the bucket under prefix (e.g., "tenants/acme/").
+// WithKeyPrefix namespaces every object stored in the bucket under prefix (e.g., "tenants/abeta/").
 func WithKeyPrefix(prefix string) Option {
 	return func(s *Store) error {
 		trimmed := strings.TrimRight(strings.TrimSpace(prefix), "/")

@@ -172,7 +172,7 @@ func TestQuietHours_DisabledAndTimezoneFallback(t *testing.T) {
 	assert.Equal(t, time.Date(2026, 6, 16, 2, 30, 0, 0, time.UTC), literalValidDefault.NextAllowedTime(at1700UTC, ""))
 }
 
-func TestQuietHours_AK07_DSTSpringForwardRegressions(t *testing.T) {
+func TestQuietHours_DSTSpringForwardRegressions(t *testing.T) {
 	t.Parallel()
 
 	// 1. Europe/London DST spring-forward on 2026-03-29 (00:59:59 GMT -> 02:00:00 BST, skipping 01:00..01:59).

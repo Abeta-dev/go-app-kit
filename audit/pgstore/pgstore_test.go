@@ -238,8 +238,8 @@ func TestNewRecorder_EndToEnd_V2ChainVerification(t *testing.T) {
 
 	for i := 0; i < 3; i++ {
 		ev := audit.Event{
-			TenantID:    "acme",
-			Actor:       audit.Actor{ID: "u-1", Email: "u@acme.test", Role: "OWNER", IPAddress: "203.0.113.5"},
+			TenantID:    "abeta",
+			Actor:       audit.Actor{ID: "u-1", Email: "u@abeta.dev", Role: "OWNER", IPAddress: "203.0.113.5"},
 			Action:      "INVOICE_ISSUED",
 			EntityType:  "Invoice",
 			EntityID:    "INV-00" + string(rune('1'+i)),
@@ -603,7 +603,7 @@ func TestPGStore_ClockSkewMultiReplica_And_CancelledRollback_And_DDL(t *testing.
 	}
 	defer recPodB.Close()
 
-	// AK-02 Regression: Pod A clock is 30 seconds AHEAD of Pod B.
+	// Clock-skew regression: Pod A clock is 30 seconds AHEAD of Pod B.
 	// Without DB-tail clamping via LastTail, Pod B's event would land BEFORE Pod A's timestamp,
 	// causing the next ORDER BY created_at DESC, id DESC tail query to fork the hash chain!
 	aheadTime := time.Date(2026, 12, 21, 12, 0, 30, 0, time.UTC)
@@ -663,7 +663,7 @@ func TestPGStore_ClockSkewMultiReplica_And_CancelledRollback_And_DDL(t *testing.
 		t.Fatalf("multi-replica clock-skew chain forked: %+v", res)
 	}
 
-	// AK-04 Regression: cancelled ctx during Commit must still roll back using non-cancelled bounded context!
+	// Cancelled-context regression: cancelled ctx during Commit must still roll back using non-cancelled bounded context!
 	cancelCtx, cancel := context.WithCancel(ctx)
 	pool.onInsertHook = func() { cancel() }
 	pool.commitErr = context.Canceled
@@ -677,7 +677,7 @@ func TestPGStore_ClockSkewMultiReplica_And_CancelledRollback_And_DDL(t *testing.
 		t.Fatalf("Rollback must receive a non-canceled context with bounded timeout: errs=%v hasDL=%v", pool.rollbackCtxErrs, pool.rollbackHasDL)
 	}
 
-	// AK-03 Regression: after commit failure, next write must link to evA3 (NOT the rolled-back CANCEL_COMMIT hash!).
+	// Rollback safety regression: after commit failure, next write must link to evA3 (NOT the rolled-back CANCEL_COMMIT hash!).
 	if err := recPodA.Record(ctx, audit.Event{TenantID: "skew-tenant", Action: "POD_A_4_AFTER_ROLLBACK"}); err != nil {
 		t.Fatalf("Record after rollback: %v", err)
 	}
@@ -692,7 +692,7 @@ func TestPGStore_ClockSkewMultiReplica_And_CancelledRollback_And_DDL(t *testing.
 		t.Fatalf("chain corrupted after rolled-back commit: %+v", res)
 	}
 
-	// AK-04 Regression: DDL guards REVOKE ... FROM app_user inside pg_roles existence check for Supabase/RDS.
+	// DDL portability check: DDL guards REVOKE ... FROM app_user inside pg_roles existence check for Supabase/RDS.
 	ddlBytes, err := os.ReadFile(filepath.Join("..", "ddl", "001_audit_logs.sql"))
 	if err != nil {
 		t.Fatalf("read audit DDL: %v", err)

@@ -21,7 +21,7 @@ expSoon := now.Add(7 * 24 * time.Hour)
 report := expirywatch.Evaluate([]expirywatch.Item{
 	{
 		ID:        "lic-101",
-		OwnerName: "Acme Platform Inc.",
+		OwnerName: "Abeta Platform Pvt Ltd",
 		Category:  "licensing",
 		DocType:   "software_license",
 		ExpiresAt: &expSoon,

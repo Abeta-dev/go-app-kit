@@ -168,7 +168,7 @@ func TestAuditSameMicrosecondOrderingAndInt64PrecisionPoC(t *testing.T) {
 	for i := range 20 {
 		ev := audit.Event{
 			ID:         uuid.New(), // Random UUIDv4 — previously reversed ~50% of same-us pairs!
-			TenantID:   "acme",
+			TenantID:   "abeta",
 			Actor:      audit.Actor{ID: "u1"},
 			Action:     "UPDATE",
 			EntityType: "ledger",
@@ -182,14 +182,14 @@ func TestAuditSameMicrosecondOrderingAndInt64PrecisionPoC(t *testing.T) {
 	}
 
 	// Appending an unhashed event must not poison LastHash.
-	tailBefore, err := store.LastHash(ctx, "acme")
+	tailBefore, err := store.LastHash(ctx, "abeta")
 	if err != nil || tailBefore == "" {
 		t.Fatalf("tailBefore: %q %v", tailBefore, err)
 	}
-	if err := store.Append(ctx, audit.Event{TenantID: "acme", Action: "UNHASHED"}); err != nil {
+	if err := store.Append(ctx, audit.Event{TenantID: "abeta", Action: "UNHASHED"}); err != nil {
 		t.Fatal(err)
 	}
-	tailAfter, err := store.LastHash(ctx, "acme")
+	tailAfter, err := store.LastHash(ctx, "abeta")
 	if err != nil || tailAfter != tailBefore {
 		t.Fatalf("LastHash must ignore empty-hash rows: before=%q after=%q err=%v", tailBefore, tailAfter, err)
 	}
@@ -198,7 +198,7 @@ func TestAuditSameMicrosecondOrderingAndInt64PrecisionPoC(t *testing.T) {
 	var collected []audit.Event
 	cursor := ""
 	for {
-		page, next, err := store.ListByTenantAfter(ctx, " acme ", cursor, 7)
+		page, next, err := store.ListByTenantAfter(ctx, " abeta ", cursor, 7)
 		if err != nil {
 			t.Fatalf("page: %v", err)
 		}

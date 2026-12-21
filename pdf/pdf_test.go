@@ -246,13 +246,13 @@ func TestGSTInvoiceTemplate_Render(t *testing.T) {
 		"PaymentTerms":  "Net 15",
 		"FinancialYear": "FY 2026-27",
 		"Supplier": map[string]string{
-			"Name":      "Acme Cloud Technologies Pvt Ltd",
+			"Name":      "Abeta Cloud Technologies Pvt Ltd",
 			"Address":   "Bandra Kurla Complex, Mumbai",
 			"GSTIN":     "27AAAPZ1234F1Z5",
 			"StateName": "Maharashtra",
 			"StateCode": "27",
 			"PAN":       "AAAPZ1234F",
-			"Email":     "billing@acmecloud.in",
+			"Email":     "billing@abeta.dev",
 		},
 		"Customer": map[string]string{
 			"Name":      "Bharat Retail Solutions Ltd",
@@ -309,9 +309,9 @@ func TestReceiptTemplate_Render(t *testing.T) {
 		"CustomerEmail":        "rohan@example.com",
 		"InvoiceReference":     "INV-2026-001",
 		"Status":               "SUCCESS",
-		"MerchantName":         "Acme Cloud Technologies",
+		"MerchantName":         "Abeta Cloud Technologies",
 		"Notes":                "Subscription renewal for Q1 2026",
-		"MerchantSupportEmail": "support@acmecloud.in",
+		"MerchantSupportEmail": "support@abeta.dev",
 	}
 
 	rendered, err := pdf.RenderTemplate(pdf.ReceiptTemplate, data)

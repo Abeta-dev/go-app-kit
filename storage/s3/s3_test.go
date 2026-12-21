@@ -128,7 +128,7 @@ func TestNewClient_FailClosedTLS_And_EndpointValidation(t *testing.T) {
 	st, err := NewStore(client, "bucket",
 		nil,
 		WithMaxObjectBytes(1024),
-		WithKeyPrefix("tenants/acme/"),
+		WithKeyPrefix("tenants/abeta/"),
 		WithClock(nil),
 		WithClock(func() time.Time { return fixedNow }),
 	)
@@ -238,7 +238,7 @@ func TestStore_Security_MetadataSanitization_PoC(t *testing.T) {
 		t.Fatalf("Head metadata mismatch (expected empty SHA256Hex without server-verified checksum): %+v", headMeta)
 	}
 
-	// AK-01 Regression PoC: client-forged x-amz-meta-sha256 on a direct presigned PUT
+	// Security regression: client-forged x-amz-meta-sha256 on a direct presigned PUT
 	// MUST NEVER populate ObjectMeta.SHA256Hex and MUST NOT bypass ScopedStore.Promote!
 	benignBytes := []byte("approved-clean-invoice-pdf")
 	benignSum := sha256.Sum256(benignBytes)
@@ -873,13 +873,13 @@ func TestScopedStore_SharedAndDualBucket_TenantPrefixPublicURL(t *testing.T) {
 		PublicBucket:  "shared-bkt",
 		PrivateBucket: "shared-bkt",
 		PublicBaseURL: "https://cdn.example.com/files/",
-		TenantPrefix:  "tenants/acme corp/",
+		TenantPrefix:  "tenants/abeta cloud/",
 	})
 	if err != nil {
 		t.Fatalf("NewScopedStore spaced tenant: %v", err)
 	}
 	spacedURL, err := spacedTenant.PublicURL("public/live/a.pdf")
-	if err != nil || spacedURL != "https://cdn.example.com/files/tenants/acme%20corp/public/live/a.pdf" {
+	if err != nil || spacedURL != "https://cdn.example.com/files/tenants/abeta%20cloud/public/live/a.pdf" {
 		t.Fatalf("unexpected escaped PublicURL: %q err=%v", spacedURL, err)
 	}
 

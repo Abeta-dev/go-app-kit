@@ -56,7 +56,7 @@ func TestCSVStreamer_Basic(t *testing.T) {
 	)
 
 	items := []InvoiceRecord{
-		{ID: "INV-001", Customer: "Acme Corp", Amount: 15000.50, Status: "PAID", GSTNumber: "27AAPFU0939F1ZV"},
+		{ID: "INV-001", Customer: "Abeta Cloud", Amount: 15000.50, Status: "PAID", GSTNumber: "27AAPFU0939F1ZV"},
 		{ID: "INV-002", Customer: "Beta Ltd", Amount: 2400.00, Status: "PENDING", GSTNumber: "29AAPFU0939F1ZV"},
 		{ID: "INV-003", Customer: "Gamma LLC", Amount: 990.00, Status: "CANCELLED", GSTNumber: "07AAPFU0939F1ZV"},
 	}
@@ -82,7 +82,7 @@ func TestCSVStreamer_Basic(t *testing.T) {
 	if !strings.Contains(content, "Invoice ID,Customer,Amount,Status,GSTIN\r\n") {
 		t.Fatalf("missing or malformed header line: %s", content)
 	}
-	if !strings.Contains(content, "INV-001,Acme Corp,15000.50,PAID,27AAPFU0939F1ZV\r\n") {
+	if !strings.Contains(content, "INV-001,Abeta Cloud,15000.50,PAID,27AAPFU0939F1ZV\r\n") {
 		t.Fatalf("missing row 1: %s", content)
 	}
 	if !strings.Contains(content, "INV-003,Gamma LLC,990.00,CANCELLED,07AAPFU0939F1ZV\r\n") {
@@ -417,14 +417,14 @@ func TestSanitizeCSVRow_And_RenderCSVBytes(t *testing.T) {
 	}
 	items := []InvoiceRecord{
 		{ID: "INV-1", Customer: "=evil()"},
-		{ID: "INV-2", Customer: "Acme"},
+		{ID: "INV-2", Customer: "Abeta"},
 	}
 
 	data, err := export.RenderCSVBytes(cols, items, export.WithBOM(false), export.WithCRLF(false))
 	if err != nil {
 		t.Fatalf("RenderCSVBytes failed: %v", err)
 	}
-	wantCSV := "ID,Customer\nINV-1,'=evil()\nINV-2,Acme\n"
+	wantCSV := "ID,Customer\nINV-1,'=evil()\nINV-2,Abeta\n"
 	if string(data) != wantCSV {
 		t.Fatalf("RenderCSVBytes = %q, want %q", string(data), wantCSV)
 	}

@@ -670,10 +670,10 @@ func (u *uniquePrevHashStore) LastHash(ctx context.Context, tenantID string) (st
 	return u.inner.LastHash(ctx, tenantID)
 }
 
-func TestRecorder_AK02_AK03_CacheInvalidationAndPreCommitSafety(t *testing.T) {
+func TestRecorder_CacheInvalidationAndPreCommitSafety(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("AK-03a: non-ChainLocker store Append conflict invalidates tail cache (no permanent lockout)", func(t *testing.T) {
+	t.Run("non-ChainLocker store Append conflict invalidates tail cache (no permanent lockout)", func(t *testing.T) {
 		backing := audit.NewMemoryStore()
 		store := &uniquePrevHashStore{inner: backing}
 
@@ -714,7 +714,7 @@ func TestRecorder_AK02_AK03_CacheInvalidationAndPreCommitSafety(t *testing.T) {
 		}
 	})
 
-	t.Run("AK-03b: failed LockTenant commit must not mutate recorder tail state", func(t *testing.T) {
+	t.Run("failed LockTenant commit must not mutate recorder tail state", func(t *testing.T) {
 		store := &commitFailLockerStore{MemoryStore: audit.NewMemoryStore()}
 		rec, err := audit.NewRecorder(store)
 		if err != nil {
@@ -754,7 +754,7 @@ func TestRecorder_AK02_AK03_CacheInvalidationAndPreCommitSafety(t *testing.T) {
 		}
 	})
 
-	t.Run("AK-02: cold-start recorder clamps skewed clock against persisted LastTail coordinates", func(t *testing.T) {
+	t.Run("cold-start recorder clamps skewed clock against persisted LastTail coordinates", func(t *testing.T) {
 		backing := audit.NewMemoryStore()
 		rec1, _ := audit.NewRecorder(backing)
 		defer rec1.Close()

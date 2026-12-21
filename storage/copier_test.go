@@ -428,7 +428,7 @@ func TestScopedStore_Promote_CopierFastPathAndFallbacks(t *testing.T) {
 		t.Fatalf("expected ErrObjectNotFound on cross-store missing src, got %v", err)
 	}
 
-	// 4. AK-01 Regression: untrusted Copier store (VerifiedSHA256() == false) with forged Head SHA256Hex
+	// 4. Regression: untrusted Copier store (VerifiedSHA256() == false) with forged Head SHA256Hex
 	// MUST NOT use Copier fast path; it must fall back to streaming Get -> SHA-256 and reject malicious bytes!
 	unverifiedMem, _ := NewMemoryStore()
 	unverified := &unverifiedCopierStore{MemoryStore: unverifiedMem}

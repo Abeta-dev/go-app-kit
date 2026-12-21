@@ -431,10 +431,10 @@ func (s *failingRescheduleStore) Reschedule(_ context.Context, id uuid.UUID, _ t
 	return s.rescheduleErr
 }
 
-func TestRelay_AK06_GracefulShutdownDoesNotDeadLetter_AndStoreLeaseValidation(t *testing.T) {
+func TestRelay_GracefulShutdownDoesNotDeadLetter_AndStoreLeaseValidation(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. AK-06a: Graceful shutdown context.Canceled must reschedule without incrementing RetryCount or dead-lettering (even with MaxRetries=1!)
+	// 1. Graceful shutdown context.Canceled must reschedule without incrementing RetryCount or dead-lettering (even with MaxRetries=1!)
 	memStore := outbox.NewMemoryStore(outbox.WithMemoryLeaseDuration(30 * time.Second))
 	assert.Equal(t, 30*time.Second, memStore.LeaseDuration())
 
@@ -518,7 +518,7 @@ func TestRelay_AK06_GracefulShutdownDoesNotDeadLetter_AndStoreLeaseValidation(t 
 	toEvents := timeoutStore.Events()
 	assert.Equal(t, 1, toEvents[0].RetryCount, "per-event PublishTimeout must still increment RetryCount")
 
-	// 5. AK-06b: LeaseDurationProvider validation in NewRelay rejects store.LeaseDuration() <= PublishTimeout or < 5s
+	// 5. LeaseDurationProvider validation in NewRelay rejects store.LeaseDuration() <= PublishTimeout or < 5s
 	shortLeaseStore := outbox.NewMemoryStore(outbox.WithMemoryLeaseDuration(5 * time.Second))
 	_, err = outbox.NewRelay(outbox.RelayConfig{
 		RelayStore:     shortLeaseStore,

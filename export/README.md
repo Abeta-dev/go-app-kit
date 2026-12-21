@@ -93,8 +93,8 @@ func main() {
 
     // 4. Stream rows as they are fetched from database
     mockRows := []Transaction{
-        {ID: "TX-101", Vendor: "Acme Corp, Ltd", Amount: 154000.50, Currency: "INR", Status: "SETTLED"},
-        {ID: "TX-102", Vendor: "Infosys Technologies", Amount: 89000.00, Currency: "INR", Status: "PENDING"},
+        {ID: "TX-101", Vendor: "Abeta Cloud, Ltd", Amount: 154000.50, Currency: "INR", Status: "SETTLED"},
+        {ID: "TX-102", Vendor: "Abeta Digital Services", Amount: 89000.00, Currency: "INR", Status: "PENDING"},
     }
 
     for _, row := range mockRows {

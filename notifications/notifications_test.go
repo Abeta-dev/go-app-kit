@@ -1550,8 +1550,8 @@ func TestSecurityHardening_SlackWebhookAndBroker(t *testing.T) {
 	}
 }
 
-func TestAK07_BrokerCloseDrainsAsyncQueue_AndWebhookTimestampOverflowRejected(t *testing.T) {
-	// 1. AK-07a: Broker.Close() MUST drain already-queued SendAsync messages instead of failing them with ErrBrokerClosed.
+func TestBroker_CloseDrainsAsyncQueue_AndWebhookTimestampOverflowRejected(t *testing.T) {
+	// 1. Broker.Close() MUST drain already-queued SendAsync messages instead of failing them with ErrBrokerClosed.
 	broker := notifications.NewBroker(notifications.Config{
 		Workers:   1,
 		QueueSize: 16,
@@ -1619,7 +1619,7 @@ func TestAK07_BrokerCloseDrainsAsyncQueue_AndWebhookTimestampOverflowRejected(t 
 		t.Fatalf("expected ErrBrokerClosed on Send after Close, got %v", err)
 	}
 
-	// 2. AK-07b: WebhookVerifier.Verify MUST reject extreme future/past timestamps (year 2500 / math.MinInt64 duration overflow).
+	// 2. WebhookVerifier.Verify MUST reject extreme future/past timestamps (year 2500 / math.MinInt64 duration overflow).
 	const secret = "wh-overflow-secret"
 	payload := []byte(`{"event":"invoice.paid"}`)
 	verifier := notifications.NewWebhookVerifier(secret, 5*time.Minute)

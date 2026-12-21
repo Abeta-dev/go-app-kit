@@ -820,7 +820,7 @@ type unmarshalableRecord struct {
 	Ch chan int
 }
 
-func TestAK08_RecordsDigestTOCTOU_DetachedPersist_AndCompareAndSwap(t *testing.T) {
+func TestEngine_RecordsDigestTOCTOU_DetachedPersist_AndCompareAndSwap(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryJobStore()
 	engine, err := NewEngine(store, testValidator)

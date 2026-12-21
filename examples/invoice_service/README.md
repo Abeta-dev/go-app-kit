@@ -119,7 +119,7 @@ func main() {
     pdfBytes, err := svc.ProcessInvoice(ctx, tx, InvoiceRequest{
         InvoiceNumber: "INV-2026-089",
         SupplierGSTIN: "27AAPFU0939F1ZV",
-        SupplierName:  "Acme Tech Solutions Pvt Ltd",
+        SupplierName:  "Abeta Cloud Technologies Pvt Ltd",
         BuyerGSTIN:    "29AABCT1332L1ZV",
         BuyerName:     "Zenith Retail Enterprises",
         BuyerEmail:    "accounts@zenithretail.in",

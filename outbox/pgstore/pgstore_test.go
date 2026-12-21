@@ -109,7 +109,7 @@ func TestNewStore_ValidationAndOptions(t *testing.T) {
 	require.NotNil(t, s)
 	assert.Equal(t, 45*time.Second, s.LeaseDuration())
 
-	// AK-06b: NewRelay validates pgstore.Store.LeaseDuration() > PublishTimeout
+	// NewRelay validates pgstore.Store.LeaseDuration() > PublishTimeout
 	shortPG, err := pgstore.NewStore(db, pgstore.WithLeaseDuration(5*time.Second))
 	require.NoError(t, err)
 	assert.Equal(t, 5*time.Second, shortPG.LeaseDuration())
