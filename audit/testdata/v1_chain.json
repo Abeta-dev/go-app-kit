@@ -1,0 +1,56 @@
+[
+  {
+    "id": "11111111-1111-4111-8111-111111111111",
+    "tenant_id": "tenant-mig",
+    "actor": {
+      "id": "legacy-user-1",
+      "role": "ADMIN"
+    },
+    "action": "LEGACY_OP_1",
+    "entity_type": "Invoice",
+    "entity_id": "INV-V1-001",
+    "comment": "persisted v1 event 1",
+    "metadata": {
+      "hash": "3f715c99ce589344bb2099e2a91264c085470cbc0110c6b266faa69b37d395f9",
+      "prev_hash": "",
+      "source": "legacy-v1-export"
+    },
+    "created_at": "2026-10-01T09:00:00Z"
+  },
+  {
+    "id": "22222222-2222-4222-8222-222222222222",
+    "tenant_id": "tenant-mig",
+    "actor": {
+      "id": "legacy-user-2",
+      "role": "ADMIN"
+    },
+    "action": "LEGACY_OP_2",
+    "entity_type": "Invoice",
+    "entity_id": "INV-V1-002",
+    "comment": "persisted v1 event 2",
+    "metadata": {
+      "hash": "1cc10db5245893c4387deadaf3b0183de45d61f4f2d07da86a94465c5d21d517",
+      "prev_hash": "3f715c99ce589344bb2099e2a91264c085470cbc0110c6b266faa69b37d395f9",
+      "source": "legacy-v1-export"
+    },
+    "created_at": "2026-10-01T09:01:00Z"
+  },
+  {
+    "id": "33333333-3333-4333-8333-333333333333",
+    "tenant_id": "tenant-mig",
+    "actor": {
+      "id": "legacy-user-3",
+      "role": "ADMIN"
+    },
+    "action": "LEGACY_OP_3",
+    "entity_type": "Invoice",
+    "entity_id": "INV-V1-003",
+    "comment": "persisted v1 event 3",
+    "metadata": {
+      "hash": "f1bba21a194a6ef53891aa3e988495417920a99841a6a3b4482c1077c9e5b1df",
+      "prev_hash": "1cc10db5245893c4387deadaf3b0183de45d61f4f2d07da86a94465c5d21d517",
+      "source": "legacy-v1-export"
+    },
+    "created_at": "2026-10-01T09:02:00Z"
+  }
+]

@@ -82,9 +82,10 @@ import (
 
     "github.com/jackc/pgx/v5/pgxpool"
     "github.com/abeta-dev/go-app-kit/audit"
+    auditpg "github.com/abeta-dev/go-app-kit/audit/pgstore"
     fintech "github.com/abeta-dev/go-fintech-india"
     "github.com/abeta-dev/go-app-kit/notifications"
-    "github.com/abeta-dev/go-app-kit/outbox"
+    outboxpg "github.com/abeta-dev/go-app-kit/outbox/pgstore"
 )
 
 func main() {
@@ -93,10 +94,10 @@ func main() {
     defer pool.Close()
 
     // 1. Initialize infrastructure modules
-    auditRecorder, _ := audit.NewPGRecorder(audit.Config{DB: pool, Workers: 2, QueueSize: 100})
+    auditRecorder, _ := auditpg.NewRecorder(auditpg.Config{DB: pool, Workers: 2, QueueSize: 100})
     defer auditRecorder.Close()
 
-    outboxStore := outbox.NewPGStore(pool)
+    outboxStore, _ := outboxpg.NewStore(pool)
 
     broker := notifications.NewBroker(notifications.DefaultConfig())
     defer broker.Close()

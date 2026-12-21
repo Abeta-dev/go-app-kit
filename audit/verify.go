@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -14,7 +15,17 @@ import (
 	"github.com/google/uuid"
 )
 
-const hashV2DomainSeparator = "audit-chain-v2\x00"
+const (
+	hashV2DomainSeparator = "audit-chain-v2\x00"
+
+	// MetadataHashVersionKey is the reserved metadata key recording the hash format ("v1" or "v2").
+	MetadataHashVersionKey = "hash_version"
+	// MetadataHashEpochKey is the reserved metadata key marking an epoch migration boundary.
+	// It is cryptographically authenticated inside ComputeHashV2 digests.
+	MetadataHashEpochKey = "hash_epoch"
+	// HashEpochV1ToV2 marks the first HashVersionV2 event chained onto a legacy HashVersionV1 tail.
+	HashEpochV1ToV2 = "v1-to-v2"
+)
 
 // HashVersion selects the cryptographic hash-chaining format used by a Recorder.
 type HashVersion int
@@ -27,45 +38,150 @@ const (
 )
 
 var (
-	// ErrEmptyHash is returned by VerifyChain and VerifyChainV2 when an event lacks a recorded hash digest.
+	// ErrEmptyHash is returned by VerifyChain, VerifyChainV2, VerifyChainAcrossEpochs, and VerifyChainAcrossEpochsFrom when an event lacks a recorded hash digest.
 	ErrEmptyHash = errors.New("audit: event missing hash")
-	// ErrPrevHashMismatch is returned by VerifyChain and VerifyChainV2 when an event's previous hash does not link to the prior event.
+	// ErrPrevHashMismatch is returned when an event's previous hash does not link to the prior event or conflicts with metadata.
 	ErrPrevHashMismatch = errors.New("audit: previous hash link broken")
-	// ErrHashMismatch is returned by VerifyChain and VerifyChainV2 when an event's recorded hash does not match the computed digest.
+	// ErrHashMismatch is returned when an event's recorded hash does not match the computed digest or conflicts with metadata.
 	ErrHashMismatch = errors.New("audit: event hash does not match computed digest")
+	// ErrUnsupportedHashVersion is returned when an event or option declares an unknown hash version.
+	ErrUnsupportedHashVersion = errors.New("audit: unsupported hash version")
+	// ErrHashVersionDowngrade is returned by VerifyChainAcrossEpochs and VerifyChainAcrossEpochsFrom when an event's HashVersion decreases below an earlier event's version.
+	ErrHashVersionDowngrade = errors.New("audit: hash version downgrade is forbidden")
+
+	hashV2DomainBytes = []byte(hashV2DomainSeparator)
+	nullJSONBytes     = []byte("null")
+	emptyObjJSONBytes = []byte("{}")
+	newlineBytes      = []byte{'\n'}
 )
 
-// ChainVerification summarizes the result of verifying a chronological sequence
-// of hash-chained audit events via VerifyChain or VerifyChainV2.
-type ChainVerification struct {
-	Valid         bool      `json:"valid"`
-	Checked       int       `json:"checked"`
-	FailedIndex   int       `json:"failed_index"`
-	FailedEventID uuid.UUID `json:"failed_event_id,omitzero"`
-	ExpectedHash  string    `json:"expected_hash,omitempty"`
-	ActualHash    string    `json:"actual_hash,omitempty"`
-	Err           error     `json:"-"`
+// hashCodec encapsulates the version, canonical metadata tag, and digest function
+// for a supported audit hash-chain format (Strategy / Codec Registry).
+type hashCodec struct {
+	version HashVersion
+	tag     string
+	compute func(prevHash string, event Event) (string, error)
 }
 
-func writeFramedField(w io.Writer, label string, data []byte) {
-	_, _ = fmt.Fprintf(w, "%s:%d:", label, len(data))
+var (
+	hashCodecV1 = hashCodec{
+		version: HashVersionV1,
+		tag:     "v1",
+		compute: func(prevHash string, event Event) (string, error) {
+			return ComputeHash(prevHash, event), nil
+		},
+	}
+	hashCodecV2 = hashCodec{
+		version: HashVersionV2,
+		tag:     "v2",
+		compute: ComputeHashV2,
+	}
+
+	hashCodecsByVersion = map[HashVersion]hashCodec{
+		HashVersionV1: hashCodecV1,
+		HashVersionV2: hashCodecV2,
+	}
+
+	hashCodecsByTag = map[string]hashCodec{
+		"":   hashCodecV1,
+		"v1": hashCodecV1,
+		"1":  hashCodecV1,
+		"v2": hashCodecV2,
+		"2":  hashCodecV2,
+	}
+)
+
+func lookupHashCodec(version HashVersion) (hashCodec, error) {
+	codec, ok := hashCodecsByVersion[version]
+	if !ok {
+		return hashCodec{}, fmt.Errorf("%w: %d", ErrUnsupportedHashVersion, version)
+	}
+	return codec, nil
+}
+
+func resolveHashCodec(event Event) (hashCodec, error) {
+	raw := event.Metadata[MetadataHashVersionKey]
+	codec, ok := hashCodecsByTag[raw]
+	if !ok {
+		return hashCodec{}, fmt.Errorf("%w: %q", ErrUnsupportedHashVersion, raw)
+	}
+	return codec, nil
+}
+
+// ChainVerification summarizes the result of verifying a chronological sequence
+// of hash-chained audit events via VerifyChain, VerifyChainV2,
+// VerifyChainAcrossEpochs, or VerifyChainAcrossEpochsFrom.
+//
+// When Valid is true, LastHash and FinalVersion carry the continuation anchor
+// required to verify the next page via VerifyChainAcrossEpochsFrom.
+type ChainVerification struct {
+	Valid         bool        `json:"valid"`
+	Checked       int         `json:"checked"`
+	FailedIndex   int         `json:"failed_index"`
+	FailedEventID uuid.UUID   `json:"failed_event_id,omitzero"`
+	ExpectedHash  string      `json:"expected_hash,omitempty"`
+	ActualHash    string      `json:"actual_hash,omitempty"`
+	FinalVersion  HashVersion `json:"final_version,omitempty"`
+	LastHash      string      `json:"last_hash,omitempty"`
+	Err           error       `json:"-"`
+}
+
+func writeFramedString(w io.Writer, label, value string) {
+	var hdr [64]byte
+	b := append(hdr[:0], label...)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, int64(len(value)), 10)
+	b = append(b, ':')
+	_, _ = w.Write(b)
+	_, _ = io.WriteString(w, value)
+	_, _ = w.Write(newlineBytes)
+}
+
+func writeFramedBytes(w io.Writer, label string, data []byte) {
+	var hdr [64]byte
+	b := append(hdr[:0], label...)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, int64(len(data)), 10)
+	b = append(b, ':')
+	_, _ = w.Write(b)
 	_, _ = w.Write(data)
-	_, _ = w.Write([]byte{'\n'})
+	_, _ = w.Write(newlineBytes)
+}
+
+func canonicalizeJSONValue(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var normalized any
+	if err := dec.Decode(&normalized); err != nil {
+		return nil, err
+	}
+	return json.Marshal(normalized)
+}
+
+func canonicalJSONMap[V any](m map[string]V, field string) ([]byte, error) {
+	if len(m) == 0 {
+		return nullJSONBytes, nil
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return nil, fmt.Errorf("audit: failed to marshal %s for hash v2: %w", field, err)
+	}
+	return canonicalizeJSONValue(raw)
 }
 
 func canonicalMetadataJSON(metadata map[string]string) []byte {
 	if len(metadata) == 0 {
-		return []byte("{}")
+		return emptyObjJSONBytes
 	}
 	filtered := make(map[string]string, len(metadata))
 	for k, v := range metadata {
-		if k == "prev_hash" || k == "hash" || k == "hash_version" || k == "tenant_id" {
+		if k == "prev_hash" || k == "hash" || k == MetadataHashVersionKey || k == "tenant_id" {
 			continue
 		}
 		filtered[k] = v
 	}
 	if len(filtered) == 0 {
-		return []byte("{}")
+		return emptyObjJSONBytes
 	}
 	raw, _ := json.Marshal(filtered)
 	return raw
@@ -74,48 +190,55 @@ func canonicalMetadataJSON(metadata map[string]string) []byte {
 // ComputeHashV2 calculates a deterministic SHA-256 tamper-evident hash using
 // domain-separated, length-prefixed framing over the full event integrity envelope:
 // PrevHash, ID, TenantID, Action, EntityType, EntityID, Actor (ID/Email/Role/IPAddress/UserAgent),
-// Comment, CreatedAt (UTC UnixNano truncated to microsecond precision for PostgreSQL TIMESTAMPTZ parity),
-// BeforeState, AfterState, Diff, and user Metadata
-// (excluding reserved chain-envelope metadata keys "prev_hash", "hash", "hash_version", and "tenant_id").
+// Comment, CreatedAt (UTC UnixNano truncated to microsecond precision for PostgreSQL TIMESTAMPTZ
+// parity; valid for years in [1678, 2262] per time.Time.UnixNano),
+// BeforeState, AfterState, Diff, and user Metadata (including MetadataHashEpochKey "hash_epoch",
+// and excluding only reserved chain-envelope metadata keys "prev_hash", "hash", "hash_version",
+// and "tenant_id").
 //
-// Because every field is framed with its exact byte length and JSON maps are canonically
-// key-sorted by encoding/json, delimiter collisions ("|") and post-hoc tampering with
-// Actor attributes, state snapshots, diffs, or custom metadata are cryptographically impossible.
+// Empty BeforeState, AfterState, and Diff maps normalize deterministically to JSON "null",
+// and nested JSON objects/numbers are canonicalized via encoding/json.Decoder.UseNumber so
+// struct keys are sorted alphabetically and int64 values > 2^53 survive JSON, PostgreSQL JSONB,
+// and MongoDB persistence round-trips identically.
 func ComputeHashV2(prevHash string, event Event) (string, error) {
-	beforeJSON, err := json.Marshal(event.BeforeState)
+	beforeJSON, err := canonicalJSONMap(event.BeforeState, "before_state")
 	if err != nil {
-		return "", fmt.Errorf("audit: failed to marshal before_state for hash v2: %w", err)
+		return "", err
 	}
-	afterJSON, err := json.Marshal(event.AfterState)
+	afterJSON, err := canonicalJSONMap(event.AfterState, "after_state")
 	if err != nil {
-		return "", fmt.Errorf("audit: failed to marshal after_state for hash v2: %w", err)
+		return "", err
 	}
-	diffJSON, err := json.Marshal(event.Diff)
+	diffJSON, err := canonicalJSONMap(event.Diff, "diff")
 	if err != nil {
-		return "", fmt.Errorf("audit: failed to marshal diff for hash v2: %w", err)
+		return "", err
 	}
+
+	var tsBuf [24]byte
+	tsBytes := strconv.AppendInt(tsBuf[:0], event.CreatedAt.UTC().Truncate(time.Microsecond).UnixNano(), 10)
 
 	h := sha256.New()
-	_, _ = h.Write([]byte(hashV2DomainSeparator))
-	writeFramedField(h, "prev_hash", []byte(prevHash))
-	writeFramedField(h, "id", []byte(event.ID.String()))
-	writeFramedField(h, "tenant_id", []byte(event.TenantID))
-	writeFramedField(h, "action", []byte(event.Action))
-	writeFramedField(h, "entity_type", []byte(event.EntityType))
-	writeFramedField(h, "entity_id", []byte(event.EntityID))
-	writeFramedField(h, "actor_id", []byte(event.Actor.ID))
-	writeFramedField(h, "actor_email", []byte(event.Actor.Email))
-	writeFramedField(h, "actor_role", []byte(event.Actor.Role))
-	writeFramedField(h, "actor_ip", []byte(event.Actor.IPAddress))
-	writeFramedField(h, "actor_ua", []byte(event.Actor.UserAgent))
-	writeFramedField(h, "comment", []byte(event.Comment))
-	writeFramedField(h, "created_at", []byte(strconv.FormatInt(event.CreatedAt.UTC().Truncate(time.Microsecond).UnixNano(), 10)))
-	writeFramedField(h, "before_state", beforeJSON)
-	writeFramedField(h, "after_state", afterJSON)
-	writeFramedField(h, "diff", diffJSON)
-	writeFramedField(h, "metadata", canonicalMetadataJSON(event.Metadata))
+	_, _ = h.Write(hashV2DomainBytes)
+	writeFramedString(h, "prev_hash", prevHash)
+	writeFramedString(h, "id", event.ID.String())
+	writeFramedString(h, "tenant_id", event.TenantID)
+	writeFramedString(h, "action", event.Action)
+	writeFramedString(h, "entity_type", event.EntityType)
+	writeFramedString(h, "entity_id", event.EntityID)
+	writeFramedString(h, "actor_id", event.Actor.ID)
+	writeFramedString(h, "actor_email", event.Actor.Email)
+	writeFramedString(h, "actor_role", event.Actor.Role)
+	writeFramedString(h, "actor_ip", event.Actor.IPAddress)
+	writeFramedString(h, "actor_ua", event.Actor.UserAgent)
+	writeFramedString(h, "comment", event.Comment)
+	writeFramedBytes(h, "created_at", tsBytes)
+	writeFramedBytes(h, "before_state", beforeJSON)
+	writeFramedBytes(h, "after_state", afterJSON)
+	writeFramedBytes(h, "diff", diffJSON)
+	writeFramedBytes(h, "metadata", canonicalMetadataJSON(event.Metadata))
 
-	return hex.EncodeToString(h.Sum(nil)), nil
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(h.Sum(sum[:0])), nil
 }
 
 // ResolveEventHashes returns an event's previous and current chain hashes,
@@ -134,66 +257,83 @@ func ResolveEventHashes(event Event) (prevHash, hash string) {
 	return prevHash, hash
 }
 
-func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string, Event) (string, error)) ChainVerification {
+func checkMetadataHashConflict(directVal, metaVal string) bool {
+	return directVal != "" && metaVal != "" && subtle.ConstantTimeCompare([]byte(directVal), []byte(metaVal)) != 1
+}
+
+func failVerification(index int, id uuid.UUID, expectedHash, actualHash string, err error) *ChainVerification {
+	return &ChainVerification{
+		Valid:         false,
+		Checked:       index,
+		FailedIndex:   index,
+		FailedEventID: id,
+		ExpectedHash:  expectedHash,
+		ActualHash:    actualHash,
+		Err:           err,
+	}
+}
+
+func verifyEventStep(
+	i int,
+	ev *Event,
+	expectedPrev string,
+	resolveFn func(Event) (hashCodec, error),
+) (string, HashVersion, *ChainVerification) {
+	prevHash, hash := ResolveEventHashes(*ev)
+	if hash == "" {
+		return "", 0, failVerification(i, ev.ID, "", "", ErrEmptyHash)
+	}
+
+	codec, err := resolveFn(*ev)
+	if err != nil {
+		return "", 0, failVerification(i, ev.ID, "", hash, err)
+	}
+
+	if checkMetadataHashConflict(ev.PrevHash, ev.Metadata["prev_hash"]) {
+		return "", 0, failVerification(i, ev.ID, ev.PrevHash, ev.Metadata["prev_hash"], ErrPrevHashMismatch)
+	}
+	if subtle.ConstantTimeCompare([]byte(prevHash), []byte(expectedPrev)) != 1 {
+		return "", 0, failVerification(i, ev.ID, expectedPrev, prevHash, ErrPrevHashMismatch)
+	}
+	if checkMetadataHashConflict(ev.Hash, ev.Metadata["hash"]) {
+		return "", 0, failVerification(i, ev.ID, ev.Hash, ev.Metadata["hash"], ErrHashMismatch)
+	}
+
+	computed, err := codec.compute(expectedPrev, *ev)
+	if err != nil {
+		return "", 0, failVerification(i, ev.ID, "", hash, err)
+	}
+	if subtle.ConstantTimeCompare([]byte(hash), []byte(computed)) != 1 {
+		return "", 0, failVerification(i, ev.ID, computed, hash, ErrHashMismatch)
+	}
+
+	return hash, codec.version, nil
+}
+
+func verifyChainWith(
+	events []Event,
+	initialPrevHash string,
+	initialVersion HashVersion,
+	resolveFn func(Event) (hashCodec, error),
+) ChainVerification {
 	expectedPrev := initialPrevHash
-	checked := 0
+	lastVersion := initialVersion
 
 	for i := range events {
-		ev := &events[i]
-		prevHash, hash := ResolveEventHashes(*ev)
-		if hash == "" {
-			return ChainVerification{
-				Valid:         false,
-				Checked:       checked,
-				FailedIndex:   i,
-				FailedEventID: ev.ID,
-				Err:           ErrEmptyHash,
-			}
+		hash, version, fail := verifyEventStep(i, &events[i], expectedPrev, resolveFn)
+		if fail != nil {
+			return *fail
 		}
-
-		if subtle.ConstantTimeCompare([]byte(prevHash), []byte(expectedPrev)) != 1 {
-			return ChainVerification{
-				Valid:         false,
-				Checked:       checked,
-				FailedIndex:   i,
-				FailedEventID: ev.ID,
-				ExpectedHash:  expectedPrev,
-				ActualHash:    prevHash,
-				Err:           ErrPrevHashMismatch,
-			}
-		}
-
-		computed, err := hashFn(expectedPrev, *ev)
-		if err != nil {
-			return ChainVerification{
-				Valid:         false,
-				Checked:       checked,
-				FailedIndex:   i,
-				FailedEventID: ev.ID,
-				ActualHash:    hash,
-				Err:           err,
-			}
-		}
-		if subtle.ConstantTimeCompare([]byte(hash), []byte(computed)) != 1 {
-			return ChainVerification{
-				Valid:         false,
-				Checked:       checked,
-				FailedIndex:   i,
-				FailedEventID: ev.ID,
-				ExpectedHash:  computed,
-				ActualHash:    hash,
-				Err:           ErrHashMismatch,
-			}
-		}
-
 		expectedPrev = hash
-		checked++
+		lastVersion = version
 	}
 
 	return ChainVerification{
-		Valid:       true,
-		Checked:     checked,
-		FailedIndex: -1,
+		Valid:        true,
+		Checked:      len(events),
+		FailedIndex:  -1,
+		FinalVersion: lastVersion,
+		LastHash:     expectedPrev,
 	}
 }
 
@@ -203,15 +343,78 @@ func verifyChainWith(events []Event, initialPrevHash string, hashFn func(string,
 //
 // Each event's link and SHA-256 digest are verified using constant-time byte
 // comparisons against ComputeHash. An empty slice is treated as valid and
-// returns ChainVerification{Valid: true, Checked: 0, FailedIndex: -1}.
+// returns ChainVerification{Valid: true, Checked: 0, FailedIndex: -1, LastHash: initialPrevHash}.
 func VerifyChain(events []Event, initialPrevHash string) ChainVerification {
-	return verifyChainWith(events, initialPrevHash, func(prev string, ev Event) (string, error) {
-		return ComputeHash(prev, ev), nil
+	return verifyChainWith(events, initialPrevHash, 0, func(Event) (hashCodec, error) {
+		return hashCodecV1, nil
 	})
 }
 
 // VerifyChainV2 validates a chronological sequence of v2 hash-chained audit events
 // starting from initialPrevHash using ComputeHashV2 and constant-time comparisons.
 func VerifyChainV2(events []Event, initialPrevHash string) ChainVerification {
-	return verifyChainWith(events, initialPrevHash, ComputeHashV2)
+	return verifyChainWith(events, initialPrevHash, 0, func(Event) (hashCodec, error) {
+		return hashCodecV2, nil
+	})
+}
+
+// ResolveHashVersion determines the hash format recorded on event from
+// Event.Metadata[MetadataHashVersionKey]. Legacy events lacking the key (or set
+// to "v1"/"1") resolve to HashVersionV1; "v2"/"2" resolves to HashVersionV2.
+func ResolveHashVersion(event Event) (HashVersion, error) {
+	codec, err := resolveHashCodec(event)
+	if err != nil {
+		return 0, err
+	}
+	return codec.version, nil
+}
+
+// ComputeHashForVersion computes an event's chain digest using the specified HashVersion.
+func ComputeHashForVersion(version HashVersion, prevHash string, event Event) (string, error) {
+	codec, err := lookupHashCodec(version)
+	if err != nil {
+		return "", err
+	}
+	return codec.compute(prevHash, event)
+}
+
+// VerifyChainAcrossEpochs validates a chronological chain starting from genesis
+// or initialPrevHash without an initial version floor. For paginated verification
+// across pages that may span a v1->v2 epoch migration, pass the prior page's
+// FinalVersion to VerifyChainAcrossEpochsFrom so v2->v1 downgrades across page
+// boundaries are rejected fail-closed.
+func VerifyChainAcrossEpochs(events []Event, initialPrevHash string) ChainVerification {
+	return VerifyChainAcrossEpochsFrom(events, initialPrevHash, 0)
+}
+
+// VerifyChainAcrossEpochsFrom validates a chronological chain (or paginated segment)
+// starting from initialPrevHash and initialVersion (pass 0 for genesis / unknown
+// prior version, or the previous page's ChainVerification.FinalVersion).
+// Any invalid non-zero initialVersion fails with ErrUnsupportedHashVersion, and any
+// event whose resolved HashVersion decreases below the current monotonic watermark
+// fails with ErrHashVersionDowngrade.
+func VerifyChainAcrossEpochsFrom(events []Event, initialPrevHash string, initialVersion HashVersion) ChainVerification {
+	if initialVersion != 0 {
+		if _, err := lookupHashCodec(initialVersion); err != nil {
+			return ChainVerification{
+				Valid:       false,
+				Checked:     0,
+				FailedIndex: -1,
+				Err:         err,
+			}
+		}
+	}
+
+	currentVersion := initialVersion
+	return verifyChainWith(events, initialPrevHash, initialVersion, func(ev Event) (hashCodec, error) {
+		codec, err := resolveHashCodec(ev)
+		if err != nil {
+			return hashCodec{}, err
+		}
+		if currentVersion != 0 && codec.version < currentVersion {
+			return hashCodec{}, ErrHashVersionDowngrade
+		}
+		currentVersion = codec.version
+		return codec, nil
+	})
 }

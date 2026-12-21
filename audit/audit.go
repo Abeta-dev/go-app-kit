@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,12 +13,12 @@ import (
 
 	"github.com/abeta-dev/go-libs/workerpool"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 var (
-	ErrMissingDB        = errors.New("database operator is required for audit recording")
+	// ErrMissingDB is returned by database-backed audit adapters (such as audit/pgstore) when db is nil.
+	ErrMissingDB = errors.New("database operator is required for audit recording")
+	// ErrInvalidTableName is returned when a table name does not match a strict SQL identifier.
 	ErrInvalidTableName = errors.New("invalid table name")
 )
 
@@ -36,15 +35,6 @@ func ValidateTableName(name string) error {
 
 type contextKey struct{}
 type commentContextKey struct{}
-
-// DBOperator defines minimal database execution needed to persist audit records.
-type DBOperator interface {
-	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
-}
-
-type pgRowQuerier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
 
 // Actor captures the identity and network provenance of the person or system performing an action.
 type Actor struct {
@@ -108,7 +98,7 @@ type Event struct {
 	CreatedAt   time.Time            `json:"created_at"`
 }
 
-// ComputeHash calculates a deterministic SHA-256 tamper-evident hash chaining prevHash with the event fields.
+// ComputeHash calculates a deterministic SHA-256 tamper-evident hash chaining prevHash with the event fields (legacy v1 format).
 func ComputeHash(prevHash string, event Event) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s|%s|%d",
@@ -150,18 +140,21 @@ func ComputeDiff(before, after map[string]any) map[string]FieldDiff {
 	return diff
 }
 
-// NewEvent initializes an Event, automatically resolving diffs, context comments, and timestamps.
+// NewEvent initializes an Event with a monotonic UUIDv7 identifier, automatically
+// resolving non-empty diffs, context comments, and UTC microsecond timestamps.
 func NewEvent(ctx context.Context, action, entityType, entityID string, before, after map[string]any) Event {
 	actor, _ := ActorFromContext(ctx)
 	comment := Comment(ctx)
 
 	var diff map[string]FieldDiff
 	if before != nil || after != nil {
-		diff = ComputeDiff(before, after)
+		if computed := ComputeDiff(before, after); len(computed) > 0 {
+			diff = computed
+		}
 	}
 
 	return Event{
-		ID:          uuid.New(),
+		ID:          uuid.Must(uuid.NewV7()),
 		Actor:       actor,
 		Action:      action,
 		EntityType:  entityType,
@@ -199,239 +192,6 @@ const (
 
 // DefaultSyncFallbackTimeout defines the maximum duration allowed when falling back to synchronous database persist.
 const DefaultSyncFallbackTimeout = 3 * time.Second
-
-// Option configures pgRecorder behavior.
-type Option func(*pgRecorder)
-
-// WithTableName specifies a custom table name for audit logs (default: "audit_logs").
-// It validates the table name against a strict regex identifier ('^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)?$')
-// before fmt.Sprintf to prevent SQL injection.
-func WithTableName(name string) Option {
-	return func(r *pgRecorder) {
-		if err := ValidateTableName(name); err != nil {
-			r.initErr = err
-			return
-		}
-		r.tableName = name
-	}
-}
-
-// WithSyncFallbackTimeout configures the timeout for synchronous database persist when the async queue is full.
-// Defaults to 3 seconds.
-func WithSyncFallbackTimeout(d time.Duration) Option {
-	return func(r *pgRecorder) {
-		if d > 0 {
-			r.syncFallbackTimeout = d
-		}
-	}
-}
-
-// Config configures the PostgreSQL audit recorder.
-type Config struct {
-	DB                  DBOperator
-	Workers             int
-	QueueSize           int
-	Logger              *slog.Logger
-	QueueFullPolicy     QueueFullPolicy // default: PolicyFallbackSync
-	TableName           string          // optional custom table name (default: "audit_logs")
-	SyncFallbackTimeout time.Duration   // fallback timeout when queue is full under PolicyFallbackSync (default: 3s)
-}
-
-type pgRecorder struct {
-	db                  DBOperator
-	pool                *workerpool.Pool
-	logger              *slog.Logger
-	queueFullPolicy     QueueFullPolicy
-	tableName           string
-	insertQuery         string
-	tailQuery           string
-	initErr             error
-	syncFallbackTimeout time.Duration
-	chainSem            chan struct{}
-	loaded              bool
-	lastHash            string
-}
-
-// NewPGRecorder initializes an audit recorder backed by PostgreSQL and a bounded workerpool.
-//
-// Deprecated: Since v0.14.0 (remove in >= v0.16.0). Use github.com/abeta-dev/go-app-kit/audit/pgstore.NewRecorder instead.
-func NewPGRecorder(cfg Config, opts ...Option) (Recorder, error) {
-	if cfg.DB == nil {
-		return nil, ErrMissingDB
-	}
-	if cfg.Workers <= 0 {
-		cfg.Workers = 2
-	}
-	if cfg.QueueSize <= 0 {
-		cfg.QueueSize = 200
-	}
-	if cfg.Logger == nil {
-		cfg.Logger = slog.Default()
-	}
-	policy := cfg.QueueFullPolicy
-	if policy == "" {
-		policy = PolicyFallbackSync
-	}
-
-	tableName := cfg.TableName
-	if tableName == "" {
-		tableName = "audit_logs"
-	} else if err := ValidateTableName(tableName); err != nil {
-		return nil, err
-	}
-
-	fallbackTimeout := cfg.SyncFallbackTimeout
-	if fallbackTimeout <= 0 {
-		fallbackTimeout = DefaultSyncFallbackTimeout
-	}
-
-	r := &pgRecorder{
-		db:                  cfg.DB,
-		logger:              cfg.Logger,
-		queueFullPolicy:     policy,
-		tableName:           tableName,
-		syncFallbackTimeout: fallbackTimeout,
-		chainSem:            make(chan struct{}, 1),
-	}
-
-	for _, opt := range opts {
-		if opt != nil {
-			opt(r)
-		}
-	}
-	if r.initErr != nil {
-		return nil, r.initErr
-	}
-
-	r.pool = workerpool.New(cfg.Workers, cfg.QueueSize, workerpool.WithLogger(cfg.Logger))
-
-	r.insertQuery = fmt.Sprintf(`
-		INSERT INTO %s (
-			id, actor_id, actor_email, actor_role, ip_address, user_agent,
-			action, entity_type, entity_id, before_state, after_state, diff,
-			comment, metadata, created_at
-		) VALUES (
-			$1, $2, $3, $4, $5, $6,
-			$7, $8, $9, $10, $11, $12,
-			$13, $14, $15
-		)
-	`, r.tableName)
-	r.tailQuery = fmt.Sprintf(`SELECT COALESCE(metadata->>'hash', '') FROM %s ORDER BY created_at DESC, id DESC LIMIT 1`, r.tableName)
-
-	return r, nil
-}
-
-func (r *pgRecorder) loadTailHash(ctx context.Context) (string, error) {
-	querier, ok := r.db.(pgRowQuerier)
-	if !ok {
-		return "", nil
-	}
-	var tail string
-	err := querier.QueryRow(ctx, r.tailQuery).Scan(&tail)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return "", nil
-		}
-		return "", fmt.Errorf("failed to load tail audit hash: %w", err)
-	}
-	return tail, nil
-}
-
-func marshalAuditStates(event Event) (beforeJSON, afterJSON, diffJSON []byte, err error) {
-	if event.BeforeState != nil {
-		if beforeJSON, err = json.Marshal(event.BeforeState); err != nil {
-			return nil, nil, nil, fmt.Errorf("failed to marshal before_state: %w", err)
-		}
-	}
-	if event.AfterState != nil {
-		if afterJSON, err = json.Marshal(event.AfterState); err != nil {
-			return nil, nil, nil, fmt.Errorf("failed to marshal after_state: %w", err)
-		}
-	}
-	if event.Diff != nil {
-		if diffJSON, err = json.Marshal(event.Diff); err != nil {
-			return nil, nil, nil, fmt.Errorf("failed to marshal diff: %w", err)
-		}
-	}
-	return beforeJSON, afterJSON, diffJSON, nil
-}
-
-func (r *pgRecorder) resolvePrevHashLocked(ctx context.Context, explicitPrev string) (string, error) {
-	if explicitPrev != "" {
-		return explicitPrev, nil
-	}
-	if !r.loaded {
-		tail, err := r.loadTailHash(ctx)
-		if err != nil {
-			return "", err
-		}
-		r.lastHash = tail
-		r.loaded = true
-	}
-	return r.lastHash, nil
-}
-
-// Record synchronously inserts an audit record into PostgreSQL.
-func (r *pgRecorder) Record(ctx context.Context, event Event) error {
-	if event.ID == uuid.Nil {
-		event.ID = uuid.New()
-	}
-	if event.CreatedAt.IsZero() {
-		event.CreatedAt = time.Now().UTC()
-	}
-	event.CreatedAt = event.CreatedAt.UTC().Truncate(time.Microsecond)
-
-	beforeJSON, afterJSON, diffJSON, err := marshalAuditStates(event)
-	if err != nil {
-		return err
-	}
-
-	select {
-	case r.chainSem <- struct{}{}:
-		defer func() { <-r.chainSem }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-
-	prevHash, err := r.resolvePrevHashLocked(ctx, event.PrevHash)
-	if err != nil {
-		return err
-	}
-	hash := ComputeHash(prevHash, event)
-
-	meta := make(map[string]string, len(event.Metadata)+2)
-	for k, v := range event.Metadata {
-		meta[k] = v
-	}
-	meta["prev_hash"] = prevHash
-	meta["hash"] = hash
-	metaJSON, _ := json.Marshal(meta)
-
-	_, err = r.db.Exec(ctx, r.insertQuery,
-		event.ID,
-		event.Actor.ID,
-		event.Actor.Email,
-		event.Actor.Role,
-		event.Actor.IPAddress,
-		event.Actor.UserAgent,
-		event.Action,
-		event.EntityType,
-		event.EntityID,
-		beforeJSON,
-		afterJSON,
-		diffJSON,
-		event.Comment,
-		metaJSON,
-		event.CreatedAt,
-	)
-	if err != nil {
-		return fmt.Errorf("failed to insert audit log: %w", err)
-	}
-
-	r.lastHash = hash
-	r.loaded = true
-	return nil
-}
 
 func submitAuditAsync(
 	pool *workerpool.Pool,
@@ -487,15 +247,4 @@ func submitAuditAsync(
 	}
 
 	return err
-}
-
-// RecordAsync dispatches an audit record into the workerpool to prevent latency impact on user operations.
-// If the queue is full, behavior is determined by QueueFullPolicy (defaults to PolicyFallbackSync).
-func (r *pgRecorder) RecordAsync(event Event) error {
-	return submitAuditAsync(r.pool, r.logger, r.queueFullPolicy, r.syncFallbackTimeout, event, r.Record)
-}
-
-// Close gracefully drains and stops the worker pool.
-func (r *pgRecorder) Close() {
-	r.pool.StopWait()
 }

@@ -149,15 +149,22 @@ func TestStore_InsertEnqueueAndDedupe(t *testing.T) {
 	assert.Contains(t, queries[1], "retry_count    = 0")
 	assert.Contains(t, queries[1], "last_error     = NULL")
 
-	// 3. Exec errors (standard Insert & DedupeKey upsert)
+	// 3. Exec errors (standard Insert & DedupeKey upsert) consistently carry "outbox/pgstore: " prefix
 	execErr = errors.New("insert boom")
 	err = s.Enqueue(ctx, outbox.Event{EventType: "Fail"})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to insert outbox event")
+	assert.Contains(t, err.Error(), "outbox/pgstore: failed to insert outbox event")
 
 	err = s.Enqueue(ctx, outbox.Event{EventType: "FailDedupe", DedupeKey: "digest:fail"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "outbox/pgstore: failed to insert outbox event")
+
+	// 4. Non-empty DedupeKey fails closed with ErrDedupeKeyDisabled when WithDedupeKeySupport(true) is off
+	execErr = nil
+	plainStore, err := pgstore.NewStore(db)
+	require.NoError(t, err)
+	err = plainStore.Enqueue(ctx, outbox.Event{EventType: "NeedsDedupe", DedupeKey: "digest:u-1"})
+	assert.ErrorIs(t, err, pgstore.ErrDedupeKeyDisabled)
 }
 
 func TestStore_FetchPendingBatch(t *testing.T) {

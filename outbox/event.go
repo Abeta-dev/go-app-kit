@@ -93,3 +93,32 @@ func (e *Event) MarkDeadLetter(reason string) {
 	e.Status = StatusDeadLetter
 	e.LastError = reason
 }
+
+// NormalizeEvent returns a copy of event with default ID, StatusPending, and UTC
+// timestamp fields populated from now when unset (converting any non-zero caller
+// timestamps to UTC).
+func NormalizeEvent(event Event, now time.Time) Event {
+	ts := now.UTC()
+	if event.ID == uuid.Nil {
+		event.ID = uuid.New()
+	}
+	if event.Status == "" {
+		event.Status = StatusPending
+	}
+	if event.CreatedAt.IsZero() {
+		event.CreatedAt = ts
+	} else {
+		event.CreatedAt = event.CreatedAt.UTC()
+	}
+	if event.ScheduledAt.IsZero() {
+		event.ScheduledAt = ts
+	} else {
+		event.ScheduledAt = event.ScheduledAt.UTC()
+	}
+	if event.NextRetryAt.IsZero() {
+		event.NextRetryAt = event.ScheduledAt
+	} else {
+		event.NextRetryAt = event.NextRetryAt.UTC()
+	}
+	return event
+}

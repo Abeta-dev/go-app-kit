@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/abeta-dev/go-app-kit/outbox"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -282,49 +280,4 @@ func (s *nilTokenRescheduleStore) FetchPendingBatch(ctx context.Context, limit i
 func (s *nilTokenRescheduleStore) Reschedule(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, reason string, leaseToken ...uuid.UUID) error {
 	s.rescheduled = append(s.rescheduled, id)
 	return nil
-}
-
-func TestPGStore_Reschedule(t *testing.T) {
-	ctx := context.Background()
-	var queries []string
-	var rowsAffected int64 = 1
-	var execErr error
-
-	mockOp := &mockDBOperator{
-		execFunc: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-			queries = append(queries, sql)
-			if execErr != nil {
-				return pgconn.CommandTag{}, execErr
-			}
-			return pgconn.NewCommandTag(fmt.Sprintf("UPDATE %d", rowsAffected)), nil
-		},
-	}
-
-	store := outbox.NewPGStore(mockOp)
-	rescheduler, ok := store.(outbox.Rescheduler)
-	require.True(t, ok, "legacy pgStore must satisfy outbox.Rescheduler")
-
-	id := uuid.New()
-	tok := uuid.New()
-	nextAt := time.Now().UTC().Add(time.Hour)
-
-	require.NoError(t, rescheduler.Reschedule(ctx, id, nextAt, "quiet hours", tok))
-	assert.Contains(t, queries[0], "lease_token = $4")
-	assert.NotContains(t, strings.ToLower(queries[0]), "retry_count")
-
-	require.NoError(t, rescheduler.Reschedule(ctx, id, nextAt, "quiet hours"))
-	assert.Contains(t, queries[1], "WHERE id = $3")
-
-	rowsAffected = 0
-	assert.ErrorIs(t, rescheduler.Reschedule(ctx, id, nextAt, "quiet hours", tok), outbox.ErrLeaseExpired)
-
-	rowsAffected = 1
-	execErr = errors.New("pg down")
-	err := rescheduler.Reschedule(ctx, id, nextAt, "quiet hours")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to reschedule outbox event")
-
-	badStore := outbox.NewPGStore(mockOp, outbox.WithTableName("bad;table"))
-	err = badStore.(outbox.Rescheduler).Reschedule(ctx, id, nextAt, "quiet")
-	assert.ErrorIs(t, err, outbox.ErrInvalidTableName)
 }

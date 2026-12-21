@@ -12,6 +12,7 @@ import (
 	"github.com/abeta-dev/go-app-kit/audit"
 	"github.com/abeta-dev/go-app-kit/notifications"
 	"github.com/abeta-dev/go-app-kit/outbox"
+	outboxpg "github.com/abeta-dev/go-app-kit/outbox/pgstore"
 	"github.com/abeta-dev/go-app-kit/pdf"
 	fintech "github.com/abeta-dev/go-fintech-india"
 	"github.com/google/uuid"
@@ -41,11 +42,11 @@ func (m *mockAuditRecorder) Close() {}
 
 type mockOutboxStore struct {
 	events []outbox.Event
-	lastTx outbox.DBOperator
+	lastTx outboxpg.DBOperator
 	err    error
 }
 
-func (m *mockOutboxStore) Insert(ctx context.Context, op outbox.DBOperator, event outbox.Event) error {
+func (m *mockOutboxStore) Insert(ctx context.Context, op outboxpg.DBOperator, event outbox.Event) error {
 	if m.err != nil {
 		return m.err
 	}
@@ -80,6 +81,7 @@ func (m *mockOutboxStore) MarkFailed(ctx context.Context, id uuid.UUID, lastErr 
 
 type mockNotificationBroker struct {
 	sentMessages []notifications.Message
+	sendAsyncErr error
 }
 
 func (m *mockNotificationBroker) RegisterSender(sender notifications.Sender) {}
@@ -98,6 +100,9 @@ func (m *mockNotificationBroker) SendWithFallback(ctx context.Context, msg notif
 }
 
 func (m *mockNotificationBroker) SendAsync(ctx context.Context, msg notifications.Message) error {
+	if m.sendAsyncErr != nil {
+		return m.sendAsyncErr
+	}
 	m.sentMessages = append(m.sentMessages, msg)
 	return nil
 }
@@ -136,7 +141,7 @@ func TestProcessInvoice_EndToEnd(t *testing.T) {
 		Branch:        "BKC, Mumbai",
 	}
 
-	var mockTx outbox.DBOperator = &mockTxOperator{}
+	var mockTx outboxpg.DBOperator = &mockTxOperator{}
 	pdfData, err := svc.ProcessInvoice(context.Background(), mockTx, req)
 	if err != nil {
 		t.Fatalf("ProcessInvoice failed: %v", err)
@@ -244,7 +249,7 @@ func TestProcessInvoice_MultiItemMoney(t *testing.T) {
 		Items:         []InvoiceItem{item1, item2},
 	}
 
-	var mockTx outbox.DBOperator = &mockTxOperator{}
+	var mockTx outboxpg.DBOperator = &mockTxOperator{}
 	pdfData, err := svc.ProcessInvoice(context.Background(), mockTx, req)
 	if err != nil {
 		t.Fatalf("ProcessInvoice multi-item failed: %v", err)
@@ -376,6 +381,23 @@ func TestProcessInvoice_PipelineFailures(t *testing.T) {
 	_, err = outboxErrSvc.ProcessInvoice(context.Background(), nil, validReq)
 	if err == nil || !strings.Contains(err.Error(), "outbox insert failed") {
 		t.Fatalf("expected outbox failure error, got: %v", err)
+	}
+
+	// 4. Outbox payload build error
+	if err := outboxErrSvc.enqueueInvoiceEvent(context.Background(), nil, "INV-BAD", make(chan int)); err == nil || !strings.Contains(err.Error(), "outbox event build failed") {
+		t.Fatalf("expected outbox build failure error, got: %v", err)
+	}
+
+	// 5. Notification dispatch failure
+	notifErrSvc := NewInvoiceService(
+		&mockAuditRecorder{},
+		&mockOutboxStore{},
+		&mockNotificationBroker{sendAsyncErr: errors.New("broker queue full")},
+		pdf.WithRenderer(&mockRendererImpl{}),
+	)
+	_, err = notifErrSvc.ProcessInvoice(context.Background(), nil, validReq)
+	if err == nil || !strings.Contains(err.Error(), "notification dispatch failed") {
+		t.Fatalf("expected notification failure error, got: %v", err)
 	}
 }
 

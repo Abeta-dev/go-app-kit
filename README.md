@@ -1,6 +1,6 @@
 # go-app-kit
 
-> Current main-line published release: `v0.17.0`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
+> Current main-line published release: `v0.18.0`. The lightweight `v0.3.0` tag points to an earlier commit and remains an immutable, separate artifact. See [Release Baseline](docs/RELEASE_BASELINE.md) before selecting a release or publishing a reconciliation.
 
 [![CI](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/abeta-dev/go-app-kit/actions/workflows/ci.yml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/abeta-dev/go-app-kit.svg)](https://pkg.go.dev/github.com/abeta-dev/go-app-kit)
@@ -64,7 +64,7 @@ While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero
 ### Standalone Import
 When consuming `go-app-kit` in your microservice:
 ```bash
-go get github.com/abeta-dev/go-app-kit@v0.17.0
+go get github.com/abeta-dev/go-app-kit@v0.18.0
 ```
 
 ### Multi-Module Local Development (`go.work`)
@@ -91,15 +91,20 @@ With `go.work` in place, any changes in `go-libs` are immediately reflected in `
 Guarantees at-least-once message delivery without dual-write race conditions:
 
 > [!IMPORTANT]
-> **Driver-Agnostic Adapter & PostgreSQL Subpackage**: Core `outbox` defines driver-agnostic `RelayStore`, `Enqueuer`, and optional `Rescheduler` interfaces plus `NewMemoryStore()` (with `DedupeKey` coalescing and `DeferUntil` support). Production PostgreSQL deployments should import `github.com/abeta-dev/go-app-kit/outbox/pgstore` (`pgstore.NewStore`, implementing `SELECT FOR UPDATE SKIP LOCKED`, UUID `lease_token` fencing, `Reschedule`, and optional `DedupeKey` upsert coalescing via `ddl/003_outbox_dedupe_key.sql`). Legacy `outbox.NewPGStore` is deprecated since `v0.14.0` (remove in `>= v0.16.0`).
+> **Driver-Agnostic Adapter & PostgreSQL Subpackage**: Core `outbox` is completely `pgx`-free and defines driver-agnostic `RelayStore`, `Enqueuer`, and optional `Rescheduler` interfaces plus `NewMemoryStore()` (with `DedupeKey` coalescing and `DeferUntil` support). Production PostgreSQL deployments import `github.com/abeta-dev/go-app-kit/outbox/pgstore` (`pgstore.NewStore`, implementing `SELECT FOR UPDATE SKIP LOCKED`, UUID `lease_token` fencing, `Reschedule`, and optional `DedupeKey` upsert coalescing via `ddl/003_outbox_dedupe_key.sql`). Legacy `outbox.NewPGStore` / `DBOperator` / `Store` / `RelayConfig.Store` were removed in `v0.18.0`.
 
 - **DDL** (`001_outbox_events.sql` & `002_outbox_concurrency_index.sql`): Production PostgreSQL schema with composite index `idx_outbox_poll ON outbox_events (status, next_retry_at, created_at)` for high-throughput, contention-free polling, `lease_token UUID` fencing, and `idx_outbox_aggregate ON outbox_events (aggregate_type, aggregate_id, created_at DESC)` for entity history lookups.
-- **PostgreSQL Exclusivity**: Operates exclusively with PostgreSQL via `github.com/jackc/pgx/v5` parameterized queries (`$1, $2, ...`). *(Note: No MySQL dialect support is implemented or supported at runtime).*
+- **PostgreSQL Adapter (`outbox/pgstore`)**: Core `outbox` is driver-agnostic and `pgx`-free; `outbox/pgstore` operates exclusively with PostgreSQL via `github.com/jackc/pgx/v5` parameterized queries (`$1, $2, ...`) and fails closed with `ErrDedupeKeyDisabled` if `DedupeKey` is supplied without `WithDedupeKeySupport(true)`.
 - **Relay Poller** (`NewRelay`): Queries ready events using `SELECT ... FOR UPDATE SKIP LOCKED` and atomic lease renewal (`WithLeaseDuration`) with fencing tokens to allow multiple service replicas to poll concurrently without duplicate dispatches or lease clobbering.
 - **Dead-Lettering & Backoff**: Full-jitter exponential backoff and configurable max retries transitioning unresolvable poison pills or exhausted retries to `DEAD_LETTER`.
 
 ```go
-import "github.com/abeta-dev/go-app-kit/outbox"
+import (
+    "github.com/abeta-dev/go-app-kit/outbox"
+    outboxpg "github.com/abeta-dev/go-app-kit/outbox/pgstore"
+)
+
+outboxStore, _ := outboxpg.NewStore(pool)
 
 // Transactionally write domain event inside database transaction
 evt, _ := outbox.NewEvent("Invoice", "INV-100", "InvoiceIssued", invoicePayload)
@@ -107,7 +112,7 @@ err := outboxStore.Insert(ctx, tx, *evt)
 
 // Autonomous background relay
 relay, _ := outbox.NewRelay(outbox.RelayConfig{
-    Store:        outboxStore,
+    RelayStore:   outboxStore,
     Publisher:    kafkaPublisher,
     PollInterval: 1 * time.Second,
 })
@@ -183,7 +188,7 @@ err := broker.SendAsync(ctx, notifications.Message{
 ### 4. `audit` - Audit Trail & State Diffing
 Structured audit logging with relational persistence, cryptographic hash-chaining, and change tracking:
 - **DDL** (`001_audit_logs.sql`): Partitioned by range on `created_at` with trigger-enforced append-only constraints (`trg_prevent_audit_log_modification`).
-- **Tamper-Evident Hash Chaining & Verification** (`ComputeHash`, `ComputeHashV2`, `ResolveEventHashes`, `VerifyChain`, `VerifyChainV2`, `ChainVerification`, `Event.PrevHash`, `Event.Hash`): Computes length-prefixed canonical SHA-256 v2 chains covering the full event envelope (`TenantID`, `Actor`, `BeforeState`, `AfterState`, `Diff`, `Metadata`, `PrevHash`) via driver-agnostic `audit.Store` + `audit.NewRecorder` (`audit.NewMemoryStore` or `github.com/abeta-dev/go-app-kit/audit/pgstore.NewRecorder`; legacy `audit.NewPGRecorder` is deprecated since `v0.14.0`, remove in `>= v0.16.0`), loading cold tail hashes and advancing in-memory state strictly after persistence succeeds.
+- **Tamper-Evident Hash Chaining & Cross-Epoch Verification** (`ComputeHash`, `ComputeHashV2`, `ComputeHashForVersion`, `ResolveEventHashes`, `ResolveHashVersion`, `VerifyChain`, `VerifyChainV2`, `VerifyChainAcrossEpochs`, `VerifyChainAcrossEpochsFrom`, `ChainVerification`, `ChainLocker`, `Event.PrevHash`, `Event.Hash`): Core `audit` is completely `pgx`-free and computes length-prefixed canonical SHA-256 v2 chains covering the full event envelope (`TenantID`, `Actor`, `BeforeState`, `AfterState`, `Diff`, `Metadata` including authenticated `MetadataHashEpochKey`, `PrevHash`) with `UseNumber()` JSON round-trip parity and monotonic UUIDv7 ordering via driver-agnostic `audit.Store` + `audit.NewRecorder` (`audit.NewMemoryStore` or `github.com/abeta-dev/go-app-kit/audit/pgstore.NewRecorder` with automatic multi-replica `pg_advisory_xact_lock`; legacy `audit.NewPGRecorder` / `DBOperator` removed in `v0.18.0`), verifies migrated `v1 -> v2` chains across pages (`VerifyChainAcrossEpochsFrom`) while forbidding downgrades (`ErrHashVersionDowngrade`), loads cold tail hashes, and advances tail state strictly after persistence succeeds.
 - **State Diffing** (`ComputeDiff`): Computes field-level property changes (`Old` vs `New`) between before and after JSON states.
 - **Context Extraction**: Pulls `Actor`, IP address, and comments from context without contaminating domain signatures.
 
@@ -192,10 +197,10 @@ import "github.com/abeta-dev/go-app-kit/audit"
 
 // Computes field-level differences and records asynchronously
 event := audit.NewEvent(ctx, "INVOICE_UPDATE", "Invoice", "INV-100", beforeState, afterState)
-recorder.RecordAsync(event)
+_ = recorder.RecordAsync(event)
 
-// Verify chronological audit rows (supports direct struct fields or rehydrated metadata JSONB)
-result := audit.VerifyChain(events, "")
+// Verify chronological audit rows across epochs or pages (direct struct fields or rehydrated metadata JSONB)
+result := audit.VerifyChainAcrossEpochsFrom(events, prevPageLastHash, prevPageFinalVersion)
 if !result.Valid {
     log.Printf("tamper detected at index %d (event %s): %v", result.FailedIndex, result.FailedEventID, result.Err)
 }
@@ -470,10 +475,10 @@ Coverage across packages in `go-app-kit` is measured using Go's statement-level 
 |---|---|---|
 | `export` | Low-memory streaming CSV exporter with Excel UTF-8 BOM & formula injection protection | **100.0%** |
 | `notifications` | Multi-channel notification broker (SMTP, Brevo, Resend tags/ID/`ProviderError`, Web Push VAPID, FCM HTTP v1, APNs `.p8`, WhatsApp, SMS, Slack, HMAC & Standard/Svix Webhooks, 24h cascade & `*time.Location` quiet-hours deferrer) | **100.0%** |
-| `outbox` | Driver-agnostic transactional outbox (`RelayStore`, `Enqueuer`, `Rescheduler`, `MemoryStore`, `DeferUntil`, `DedupeKey`) + legacy `PGStore` | **100.0%** |
+| `outbox` | Driver-agnostic, `pgx`-free transactional outbox (`RelayStore`, `Enqueuer`, `Rescheduler`, `MemoryStore`, `NormalizeEvent`, `DeferUntil`, `DedupeKey`, `Relay`) | **100.0%** |
 | `outbox/pgstore` | PostgreSQL `pgx/v5` transactional outbox adapter (`SKIP LOCKED`, UUID `lease_token` fencing, `Reschedule`, optional `DedupeKey` upsert) | **100.0%** |
-| `audit` | Compliance audit trail (`ComputeHashV2`/`VerifyChainV2`, driver-agnostic `Store`/`NewRecorder`/`MemoryStore`, JSON diffing, append-only DDL) | **100.0%** |
-| `audit/pgstore` | PostgreSQL `pgx/v5` audit `Store` & `NewRecorder` adapter with cold-start tail-hash loading and tenant-scoped chain lookups | **100.0%** |
+| `audit` | Driver-agnostic, `pgx`-free compliance audit trail (`ComputeHashV2`/`VerifyChainV2`/`VerifyChainAcrossEpochsFrom`, `Store`/`ChainLocker`/`NewRecorder`/`MemoryStore`, UUIDv7 ordering, JSON diffing, append-only DDL) | **100.0%** |
+| `audit/pgstore` | PostgreSQL `pgx/v5` audit `Store` & `NewRecorder` adapter with `pg_advisory_xact_lock` multi-replica serialization, `DecodeJSONMap`/`DecodeDiff` (`UseNumber()`), and tenant-scoped chain lookups | **100.0%** |
 | `pdf` | In-memory HTML-to-PDF compilation & embedded GST invoice templates | **100.0%** |
 | `storage` | Zero-leak object storage (memory, atomic 0600 local, `Copier`, `MaxObjectBytes()`, dual-scope router, checksum Promote & attachment-safe HMAC presigned URLs) | **100.0%** |
 | `storage/storagetest` | Zero-dependency reusable `storage.Store` & `storage.Copier` contract test suite (`RunStoreSuite`) | **100.0%** |
@@ -519,7 +524,7 @@ Machine-readable LLM context index: [`llms.txt`](llms.txt) (published at [`https
 | :--- | :--- | :--- | :--- |
 | **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.15.0`) | Low-level microservice systems engineering (64 foundational packages: `workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `etag`, `sse`, `urlguard`, `fileguard`, `oauthstate`, `revocation`, `tokenmgr`, `batcher`, `runtimesettings`, `idgen`, `buildinfo`, `loopbackguard`, `tenantguard`, `featureflag`, `impersonation`, `piimask`, `cryptoutil`, `fieldcrypto`, `configlayer`, `markdownutil`, `ginmw`, `httpmw`, `httpclient`, `db`, `sqlite`, `rbac`, `jwks`, `telemetry`, `logger`) | [`abeta-dev.github.io/go-libs`](https://abeta-dev.github.io/go-libs/) | [`pkg.go.dev/github.com/abeta-dev/go-libs`](https://pkg.go.dev/github.com/abeta-dev/go-libs) |
 | **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.11.0`) | Zero-dependency Indian FinTech & statutory compliance engine (26 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff $D_5$, IFSC, VPA/UPI, overflow-safe `Money` paise math, stateless & inclusive GST/CGST Rule 35/Section 170 rounding & GST 2.0 `GSTSlab40`, TDS incl. `CalculateBaseTDS`/Section 194R/Rule 119A(c) & FY-aware thresholds, ITA 1961 ↔ ITA 2025 `taxref`, EPF/ESIC, Form 24Q, Tally Prime XML, PII redaction, FY & AP/AR aging) | [`abeta-dev.github.io/go-fintech-india`](https://abeta-dev.github.io/go-fintech-india/) | [`pkg.go.dev/github.com/abeta-dev/go-fintech-india`](https://pkg.go.dev/github.com/abeta-dev/go-fintech-india) |
-| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.17.0`) | Enterprise application infrastructure (12 core packages + `audit/pgstore` & `outbox/pgstore` adapters: driver-agnostic `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Web Push VAPID/FCM HTTP v1/direct APNs HTTP/2 `.p8`/Resend/Brevo/Standard Webhooks & Svix/24h cascade/quiet hours, compliance `audit` with SHA-256 `ComputeHashV2`/`VerifyChainV2`, streaming CSV `export`, `Copier`/atomic/dual-scope/presigned `storage`, jittered lease-renewing `scheduler`, `expirywatch`, `consent` ledger, staged CSV migration `dataport`, zero-dep ClamAV `avscan`, and SSRF-hardened `linkpreview`) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
+| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.18.0`) | Enterprise application infrastructure (12 core packages + `audit/pgstore` & `outbox/pgstore` adapters: driver-agnostic `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Web Push VAPID/FCM HTTP v1/direct APNs HTTP/2 `.p8`/Resend/Brevo/Standard Webhooks & Svix/24h cascade/quiet hours, compliance `audit` with SHA-256 `ComputeHashV2`/`VerifyChainV2`, streaming CSV `export`, `Copier`/atomic/dual-scope/presigned `storage`, jittered lease-renewing `scheduler`, `expirywatch`, `consent` ledger, staged CSV migration `dataport`, zero-dep ClamAV `avscan`, and SSRF-hardened `linkpreview`) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
 | **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.7.0`) | Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices | [`abeta-dev.github.io/cloud-native-observability`](https://abeta-dev.github.io/cloud-native-observability/) | [`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability) |
 
 ---
@@ -557,7 +562,7 @@ make lint
 make vulncheck
 ```
 
-- **Leaf-Import & Dependency Isolation Gate ([`scripts/check_leaf_imports.sh`](scripts/check_leaf_imports.sh))**: Guarantees zero cross-package sibling coupling across all 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies in isolated temporary `go.mod` sandboxes that importing `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `pdf`, `notifications`, `storage`, or `scheduler` never pulls `pgx`, `gin`, or `go-fintech-india` into a consumer's dependency graph or `go.sum`, and importing `audit` or `outbox` never pulls `gin` or `go-fintech-india`.
+- **Leaf-Import & Dependency Isolation Gate ([`scripts/check_leaf_imports.sh`](scripts/check_leaf_imports.sh))**: Guarantees zero cross-package sibling coupling across all 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies in isolated temporary `go.mod` sandboxes that importing any of the 12 core packages never pulls `pgx`, `gin`, or `go-fintech-india` into a consumer's dependency graph or `go.sum`, and importing `audit/pgstore` or `outbox/pgstore` never pulls `gin` or `go-fintech-india`.
 - **Strict `N + 2` Minor-Release Deprecation Window Gate ([`scripts/check_deprecation.sh`](scripts/check_deprecation.sh) & [`docs/VERSIONING.md`](docs/VERSIONING.md))**: Enforces that every `// Deprecated:` annotation in non-test `.go` files follows `// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.` with at least a 2-minor-release deprecation window (`N + 2`), and verifies against the previous Git release tag that no deprecated symbol is removed before `CHANGELOG.md` reaches `>= vA.B.C`.
 
 ---
