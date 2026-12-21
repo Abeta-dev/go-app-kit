@@ -15,7 +15,7 @@ sequenceDiagram
     participant Relay as outbox.Relay
     participant Bus as Message Broker (Publisher)
 
-    Svc->>PG: BEGIN Tx -> INSERT business row + PGStore.Insert(tx, event) -> COMMIT
+    Svc->>PG: BEGIN Tx -> INSERT business row + outbox/pgstore.Store.Insert(tx, event) -> COMMIT
     loop Poll interval
         Relay->>PG: FetchPendingBatch: SELECT ... FOR UPDATE SKIP LOCKED\nSET status='processing', lease_token=UUID, lease_expires_at=now+TTL
         PG-->>Relay: Claimed []Event (with lease_token)
@@ -104,10 +104,10 @@ flowchart LR
 
 ## 6. Hash-Chained Compliance Audit Trail & Tamper Verification (`audit`)
 
-1. Domain service constructs `audit.NewEvent(ctx, action, entityType, entityID, before, after)` (with optional `TenantID`).
+1. Domain service constructs `audit.NewEvent(ctx, action, entityType, entityID, before, after)` (monotonic UUIDv7 ID, UTC microsecond timestamp, `Diff: nil` on no-op updates, optional `TenantID`).
 2. `ComputeDiff(before, after)` generates a structured field-level change map.
-3. `audit.NewRecorder(store, opts...)` (backed by `audit/pgstore.NewStore`, `audit.NewMemoryStore`, or custom MongoDB/SQLite `audit.Store` adapters) acquires a context-cancelable chain lock, loads the cold tail hash via `store.LastHash(ctx, tenantID)`, computes length-prefixed canonical `ComputeHashV2` (or legacy `ComputeHash` via `WithHashVersion(HashVersionV1)`), persists via `store.Append(ctx, event)`, and **only advances in-memory tail state after persistence commits cleanly**.
-4. Compliance verifiers call `VerifyChainV2(events, initialPrevHash)` (v2-only), `VerifyChain` (legacy v1-only), or `VerifyChainAcrossEpochs(events, initialPrevHash)` (migrated `v1 -> v2` chains, forbidding `v2 -> v1` downgrades with `ErrHashVersionDowngrade`) over chronological or paginated slices: `ResolveEventHashes` extracts `(prevHash, hash)` from direct struct fields or `Metadata["prev_hash"]`/`Metadata["hash"]`, `ResolveHashVersion` selects the digest format via `ComputeHashForVersion`, and each link and recomputed SHA-256 digest is checked via `subtle.ConstantTimeCompare`, returning a `ChainVerification` reporting exact `FailedIndex`, `FailedEventID`, `ExpectedHash`, `ActualHash`, and sentinel errors (`ErrEmptyHash`, `ErrPrevHashMismatch`, `ErrHashMismatch`, `ErrUnsupportedHashVersion`, `ErrHashVersionDowngrade`).
+3. `audit.NewRecorder(store, opts...)` (backed by `audit/pgstore.NewStore`, `audit.NewMemoryStore`, `mongo.AuditStore`, or custom `audit.Store` adapters) acquires a per-tenant context-cancelable ref-counted semaphore (no cross-tenant head-of-line blocking) and, when the store implements `ChainLocker` (`audit/pgstore.Store` over `*pgxpool.Pool`/`*pgx.Conn` or `WithAdvisoryLock(true)`), opens a PostgreSQL transaction guarded by `SELECT pg_advisory_xact_lock(hashtext(tenant_id))`. Inside the lock it enforces strictly non-decreasing per-tenant `(CreatedAt, ID)`, loads the tail hash via `store.LastHash(ctx, tenantID)`, computes the Strategy-dispatched length-prefixed canonical `ComputeHashV2` (authenticating `MetadataHashEpochKey` and normalizing JSON via `UseNumber()` for `int64 > 2^53` & struct-key parity) or legacy `ComputeHash` (`WithHashVersion(HashVersionV1)`), stamps `Metadata[MetadataHashVersionKey]` unconditionally, persists via `store.Append(ctx, event)`, and **only advances tail state after persistence commits cleanly** (never letting explicit caller `PrevHash` hijack the live tail cache).
+4. Compliance verifiers call `VerifyChainV2(events, initialPrevHash)`, `VerifyChain` (legacy v1-only), `VerifyChainAcrossEpochs(events, initialPrevHash)`, or paginated `VerifyChainAcrossEpochsFrom(events, prev.LastHash, prev.FinalVersion)` (rejecting invalid non-zero `initialVersion`, struct-vs-metadata hash conflicts, and any monotonic `HashVersion` downgrade with `ErrHashVersionDowngrade`): `ResolveEventHashes` extracts `(prevHash, hash)`, the codec registry resolves the digest format, and each link and recomputed SHA-256 digest is checked via `subtle.ConstantTimeCompare`, returning a `ChainVerification` with `FinalVersion`, `LastHash`, `FailedIndex`, `FailedEventID`, `ExpectedHash`, `ActualHash`, and sentinel errors (`ErrEmptyHash`, `ErrPrevHashMismatch`, `ErrHashMismatch`, `ErrUnsupportedHashVersion`, `ErrHashVersionDowngrade`).
 
 ---
 

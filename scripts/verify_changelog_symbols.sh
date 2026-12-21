@@ -36,9 +36,31 @@ WHITELIST="PostgreSQL|RFC|MIME|HMAC|SHA256|DDL|CSV|JSON|SQL|GST|GSTIN|PAN|Aadhaa
 # Preserve newlines (strip spaces/tabs/CR only) so multiple removed entries remain distinct lines.
 REMOVED_PACKAGES=$(awk '/^### Removed/{flag=1; next} /^###|^##/{flag=0} flag && /^[-*]/' "$CHANGELOG_FILE" | sed -n -E 's/^[[:space:]]*[-*][[:space:]]*([^:]+):.*/\1/p' | tr -d '`' | tr -d ' \t\r')
 
-# Extract identifier tokens explicitly documented under '### Removed' so historical '### Added'
-# bullets remain valid after N+2 symbol removals without weakening checks on active symbols.
-REMOVED_SYMBOLS=$(awk '/^### Removed/{flag=1; next} /^###|^##/{flag=0} flag && /^[-*]/' "$CHANGELOG_FILE" | grep -oE '`[^`]+`' | tr -d '`' | sed -E 's/\(\)//g' | tr -d ',' | awk '/^[A-Za-z_][A-Za-z0-9_]*$/' || true)
+# Extract package-scoped identifier tokens (<pkg>:<symbol>) explicitly documented under '### Removed'
+# so historical '### Added' bullets remain valid for that package after N+2 symbol removals without
+# suppressing missing-symbol checks on unrelated active packages.
+REMOVED_SYMBOLS=$(awk '
+    /^### Removed/{flag=1; next}
+    /^###|^##/{flag=0}
+    flag && /^[[:space:]]*[-*][[:space:]]*[^:]+:/ {
+        line = $0
+        sub(/^[[:space:]]*[-*][[:space:]]*/, "", line)
+        pkg = line
+        sub(/:.*/, "", pkg)
+        gsub(/[`[:space:]]/, "", pkg)
+        rest = line
+        sub(/^[^:]*:/, "", rest)
+        while (match(rest, /`[^`]+`/)) {
+            tok = substr(rest, RSTART + 1, RLENGTH - 2)
+            gsub(/\(\)/, "", tok)
+            gsub(/,/, "", tok)
+            if (tok ~ /^[A-Za-z_][A-Za-z0-9_]*$/) {
+                print pkg ":" tok
+            }
+            rest = substr(rest, RSTART + RLENGTH)
+        }
+    }
+' "$CHANGELOG_FILE" | sort -u || true)
 
 while IFS= read -r bullet; do
     [ -z "$bullet" ] && continue
@@ -113,8 +135,8 @@ while IFS= read -r bullet; do
 
         if [ "$FOUND" -eq 1 ]; then
             echo "     ✅ Verified backticked symbol: '$CLEAN_TOKEN'"
-        elif [ -n "$REMOVED_SYMBOLS" ] && echo "$REMOVED_SYMBOLS" | grep -qxF "$CLEAN_TOKEN" 2>/dev/null; then
-            echo "     ℹ️  Skipped removed symbol: '$CLEAN_TOKEN'"
+        elif [ -n "$PREFIX" ] && [ -n "$REMOVED_SYMBOLS" ] && printf '%s\n' "$REMOVED_SYMBOLS" | grep -qxF "${PREFIX}:${CLEAN_TOKEN}" 2>/dev/null; then
+            echo "     ℹ️  Skipped removed symbol for '${PREFIX}': '$CLEAN_TOKEN'"
         else
             echo "     ❌ Error: Exported symbol '$CLEAN_TOKEN' not found in codebase!"
             FAILED=1
@@ -146,8 +168,8 @@ while IFS= read -r bullet; do
 
         if [ "$FOUND" -eq 1 ]; then
             echo "     ✅ Verified CamelCase symbol: '$token'"
-        elif [ -n "$REMOVED_SYMBOLS" ] && echo "$REMOVED_SYMBOLS" | grep -qxF "$token" 2>/dev/null; then
-            echo "     ℹ️  Skipped removed symbol: '$token'"
+        elif [ -n "$PREFIX" ] && [ -n "$REMOVED_SYMBOLS" ] && printf '%s\n' "$REMOVED_SYMBOLS" | grep -qxF "${PREFIX}:${token}" 2>/dev/null; then
+            echo "     ℹ️  Skipped removed symbol for '${PREFIX}': '$token'"
         else
             echo "     ❌ Error: Exported symbol '$token' not found in codebase!"
             FAILED=1

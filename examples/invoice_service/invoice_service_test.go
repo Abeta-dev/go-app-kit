@@ -81,6 +81,7 @@ func (m *mockOutboxStore) MarkFailed(ctx context.Context, id uuid.UUID, lastErr 
 
 type mockNotificationBroker struct {
 	sentMessages []notifications.Message
+	sendAsyncErr error
 }
 
 func (m *mockNotificationBroker) RegisterSender(sender notifications.Sender) {}
@@ -99,6 +100,9 @@ func (m *mockNotificationBroker) SendWithFallback(ctx context.Context, msg notif
 }
 
 func (m *mockNotificationBroker) SendAsync(ctx context.Context, msg notifications.Message) error {
+	if m.sendAsyncErr != nil {
+		return m.sendAsyncErr
+	}
 	m.sentMessages = append(m.sentMessages, msg)
 	return nil
 }
@@ -377,6 +381,23 @@ func TestProcessInvoice_PipelineFailures(t *testing.T) {
 	_, err = outboxErrSvc.ProcessInvoice(context.Background(), nil, validReq)
 	if err == nil || !strings.Contains(err.Error(), "outbox insert failed") {
 		t.Fatalf("expected outbox failure error, got: %v", err)
+	}
+
+	// 4. Outbox payload build error
+	if err := outboxErrSvc.enqueueInvoiceEvent(context.Background(), nil, "INV-BAD", make(chan int)); err == nil || !strings.Contains(err.Error(), "outbox event build failed") {
+		t.Fatalf("expected outbox build failure error, got: %v", err)
+	}
+
+	// 5. Notification dispatch failure
+	notifErrSvc := NewInvoiceService(
+		&mockAuditRecorder{},
+		&mockOutboxStore{},
+		&mockNotificationBroker{sendAsyncErr: errors.New("broker queue full")},
+		pdf.WithRenderer(&mockRendererImpl{}),
+	)
+	_, err = notifErrSvc.ProcessInvoice(context.Background(), nil, validReq)
+	if err == nil || !strings.Contains(err.Error(), "notification dispatch failed") {
+		t.Fatalf("expected notification failure error, got: %v", err)
 	}
 }
 

@@ -1082,4 +1082,17 @@ func TestValidateTableName_And_RelayStoreFallback(t *testing.T) {
 	})
 	assert.NoError(t, err)
 	assert.NotNil(t, r)
+
+	// NormalizeEvent normalizes non-zero non-UTC timestamps to UTC.
+	ist := time.FixedZone("IST", 5*3600+30*60)
+	localTS := time.Date(2026, 12, 19, 18, 30, 0, 0, ist)
+	norm := outbox.NormalizeEvent(outbox.Event{
+		CreatedAt:   localTS,
+		ScheduledAt: localTS.Add(time.Minute),
+		NextRetryAt: localTS.Add(2 * time.Minute),
+	}, time.Now())
+	assert.Equal(t, time.UTC, norm.CreatedAt.Location())
+	assert.Equal(t, time.UTC, norm.ScheduledAt.Location())
+	assert.Equal(t, time.UTC, norm.NextRetryAt.Location())
+	assert.True(t, norm.CreatedAt.Equal(localTS))
 }

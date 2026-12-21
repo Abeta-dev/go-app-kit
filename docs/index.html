@@ -2054,8 +2054,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	fintech "github.com/abeta-dev/go-fintech-india"
 	"github.com/abeta-dev/go-app-kit/audit"
+	auditpg "github.com/abeta-dev/go-app-kit/audit/pgstore"
 	"github.com/abeta-dev/go-app-kit/notifications"
 	"github.com/abeta-dev/go-app-kit/outbox"
+	outboxpg "github.com/abeta-dev/go-app-kit/outbox/pgstore"
 	"github.com/abeta-dev/go-app-kit/pdf"
 )
 
@@ -2084,15 +2086,15 @@ func main() {
 
 	// 4. Transactional Outbox write in DB transaction (dual-write safety)
 	pool, _ := pgxpool.New(ctx, "postgres://localhost:5432/db")
-	store := outbox.NewPGStore(pool)
+	store, _ := outboxpg.NewStore(pool)
 	tx, _ := pool.Begin(ctx)
 	evt, _ := outbox.NewEvent("Invoice", "INV-2026-001", "Created", total)
 	_ = store.Insert(ctx, tx, *evt)
 	_ = tx.Commit(ctx)
 
 	// 5. Asynchronous audit & multi-channel notification dispatch
-	recorder, _ := audit.NewPGRecorder(audit.Config{DB: pool})
-	recorder.RecordAsync(audit.NewEvent(ctx, "INVOICE_CREATED", "Invoice", "INV-2026-001", nil, total))
+	recorder, _ := auditpg.NewRecorder(auditpg.Config{DB: pool})
+	_ = recorder.RecordAsync(audit.NewEvent(ctx, "INVOICE_CREATED", "Invoice", "INV-2026-001", nil, map[string]any{"total_paise": total.Paise()}))
 
 	broker := notifications.NewBroker(notifications.DefaultConfig())
 	_ = broker.SendAsync(ctx, notifications.Message{
@@ -2120,6 +2122,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/abeta-dev/go-app-kit/outbox"
+	outboxpg "github.com/abeta-dev/go-app-kit/outbox/pgstore"
 )
 
 func main() {
@@ -2128,7 +2131,7 @@ func main() {
 	defer pool.Close()
 
 	// 1. Initialize PostgreSQL Outbox Store with lease fencing
-	store := outbox.NewPGStore(pool, outbox.WithLeaseDuration(30*time.Second))
+	store, _ := outboxpg.NewStore(pool, outboxpg.WithLeaseDuration(30*time.Second))
 
 	// 2. Transactionally commit domain entity and outbox event in same DB transaction
 	tx, _ := pool.Begin(ctx)
@@ -2147,7 +2150,7 @@ func main() {
 
 	// 3. Autonomous background relay using SELECT ... FOR UPDATE SKIP LOCKED
 	relay, _ := outbox.NewRelay(outbox.RelayConfig{
-		Store:        store,
+		RelayStore:   store,
 		Publisher:    kafkaPublisher,
 		PollInterval: 500 * time.Millisecond,
 		BatchSize:    100,
@@ -2262,6 +2265,7 @@ import (
 	"context"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/abeta-dev/go-app-kit/audit"
+	auditpg "github.com/abeta-dev/go-app-kit/audit/pgstore"
 )
 
 func main() {
@@ -2269,8 +2273,8 @@ func main() {
 	pool, _ := pgxpool.New(ctx, "postgres://user:pass@localhost:5432/audit_db")
 	defer pool.Close()
 
-	// 1. Initialize asynchronous partitioned audit recorder
-	recorder, _ := audit.NewPGRecorder(audit.Config{
+	// 1. Initialize asynchronous partitioned audit recorder (with automatic pg_advisory_xact_lock)
+	recorder, _ := auditpg.NewRecorder(auditpg.Config{
 		DB:        pool,
 		Workers:   4,
 		QueueSize: 500,
@@ -2282,11 +2286,15 @@ func main() {
 	newState := map[string]any{"status": "ISSUED", "amount": 10000, "gstin": "27AAPFU0939F1ZV"}
 
 	// 3. Construct event with context-propagated actor & IP
-	ctx = audit.WithActor(ctx, "admin@corp.com")
-	ctx = audit.WithIP(ctx, "192.168.1.50")
+	ctx = audit.ContextWithActor(ctx, audit.Actor{
+		ID:        "admin-1",
+		Email:     "admin@corp.com",
+		Role:      "ADMIN",
+		IPAddress: "192.168.1.50",
+	})
 
 	event := audit.NewEvent(ctx, "INVOICE_STATE_CHANGE", "Invoice", "INV-100", oldState, newState)
-	recorder.RecordAsync(event)
+	_ = recorder.RecordAsync(event)
 }</code></pre>
         </div>
       </div>
@@ -2439,8 +2447,8 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>outbox</code></strong></td>
-            <td>Driver-agnostic transactional outbox ports (<code>RelayStore</code>, <code>Rescheduler</code>, <code>MemoryStore</code>), <code>DeferUntil</code>, <code>DedupeKey</code> &amp; relay</td>
-            <td><code>jackc/pgx/v5</code> (legacy shim)</td>
+            <td>Driver-agnostic transactional outbox ports (<code>RelayStore</code>, <code>Enqueuer</code>, <code>Rescheduler</code>, <code>MemoryStore</code>), <code>NormalizeEvent</code>, <code>DeferUntil</code>, <code>DedupeKey</code> &amp; relay</td>
+            <td>Zero <code>pgx</code> (<code>google/uuid</code> only)</td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
           <tr>
@@ -2451,13 +2459,13 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>audit</code></strong></td>
-            <td>Driver-agnostic compliance audit engine (<code>Store</code>, <code>MemoryStore</code>, <code>NewRecorder</code>) with JSON diffing &amp; SHA-256 v2 hash-chain verification</td>
-            <td><code>jackc/pgx/v5</code> (legacy shim)</td>
+            <td>Driver-agnostic compliance audit engine (<code>Store</code>, <code>ChainLocker</code>, <code>MemoryStore</code>, <code>NewRecorder</code>) with UUIDv7 ordering, JSON diffing &amp; cross-epoch SHA-256 v2 hash-chain verification</td>
+            <td>Zero <code>pgx</code> (<code>go-libs/workerpool</code>, <code>google/uuid</code>)</td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
           <tr>
             <td><strong><code>audit/pgstore</code></strong></td>
-            <td>Range-partitioned PostgreSQL audit store adapter with cold-start tail hydration &amp; commit-after-persist safety</td>
+            <td>Range-partitioned PostgreSQL audit store adapter with <code>pg_advisory_xact_lock</code> multi-replica serialization, <code>UseNumber()</code> JSONB decoders &amp; cold-start tail hydration</td>
             <td><code>audit</code>, <code>jackc/pgx/v5</code></td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>

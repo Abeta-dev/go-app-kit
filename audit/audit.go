@@ -140,18 +140,21 @@ func ComputeDiff(before, after map[string]any) map[string]FieldDiff {
 	return diff
 }
 
-// NewEvent initializes an Event, automatically resolving diffs, context comments, and timestamps.
+// NewEvent initializes an Event with a monotonic UUIDv7 identifier, automatically
+// resolving non-empty diffs, context comments, and UTC microsecond timestamps.
 func NewEvent(ctx context.Context, action, entityType, entityID string, before, after map[string]any) Event {
 	actor, _ := ActorFromContext(ctx)
 	comment := Comment(ctx)
 
 	var diff map[string]FieldDiff
 	if before != nil || after != nil {
-		diff = ComputeDiff(before, after)
+		if computed := ComputeDiff(before, after); len(computed) > 0 {
+			diff = computed
+		}
 	}
 
 	return Event{
-		ID:          uuid.New(),
+		ID:          uuid.Must(uuid.NewV7()),
 		Actor:       actor,
 		Action:      action,
 		EntityType:  entityType,

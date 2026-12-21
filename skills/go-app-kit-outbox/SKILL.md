@@ -27,9 +27,10 @@ import (
 	"context"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/abeta-dev/go-app-kit/outbox"
+	outboxpg "github.com/abeta-dev/go-app-kit/outbox/pgstore"
 )
 
-func CreateInvoiceTx(ctx context.Context, pool *pgxpool.Pool, store outbox.Store, inv Invoice) error {
+func CreateInvoiceTx(ctx context.Context, pool *pgxpool.Pool, store *outboxpg.Store, inv Invoice) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -75,7 +76,7 @@ if err != nil {
 }
 
 relay, err := outbox.NewRelay(outbox.RelayConfig{
-	RelayStore:     store, // accepts any driver-agnostic outbox.RelayStore (or legacy Store)
+	RelayStore:     store, // accepts any driver-agnostic outbox.RelayStore (outbox/pgstore.Store, outbox.MemoryStore, mongo.OutboxStore)
 	Publisher:      myKafkaOrWebhookPublisher, // return outbox.DeferUntil(nextAt, "quiet_hours") to reschedule without incrementing retry_count
 	PollInterval:   500 * time.Millisecond,
 	PublishTimeout: 5 * time.Second,

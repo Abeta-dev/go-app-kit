@@ -83,6 +83,14 @@ type gstinDetails struct {
 	PAN       string
 }
 
+type invoiceTotals struct {
+	items   []map[string]any
+	taxable fintech.Money
+	cgst    fintech.Money
+	sgst    fintech.Money
+	total   fintech.Money
+}
+
 func parseGSTIN(gstin string) gstinDetails {
 	clean := strings.ToUpper(strings.TrimSpace(gstin))
 	stateCode := fintech.StateCode(clean)
@@ -103,157 +111,164 @@ func percentageMoney(m fintech.Money, rate float64) fintech.Money {
 	return fintech.NewMoney(int64(math.Round(float64(m.Paise()) * (rate / 100.0))))
 }
 
-// ProcessInvoice executes end-to-end invoice creation, PDF generation, audit recording, and notifications.
-// It persists the domain event to the outbox store using the provided active database transaction.
-func (s *InvoiceService) ProcessInvoice(ctx context.Context, tx outboxpg.DBOperator, req InvoiceRequest) ([]byte, error) {
-	if tx == nil && req.Tx != nil {
-		tx = req.Tx
-	}
-	// 1. Validate Indian localized financial credentials
+func validateRequest(req InvoiceRequest) error {
 	if err := fintech.ValidateGSTIN(req.SupplierGSTIN); err != nil {
-		return nil, fmt.Errorf("invalid supplier GSTIN: %w", err)
+		return fmt.Errorf("invalid supplier GSTIN: %w", err)
 	}
 	if err := fintech.ValidateGSTIN(req.BuyerGSTIN); err != nil {
-		return nil, fmt.Errorf("invalid buyer GSTIN: %w", err)
+		return fmt.Errorf("invalid buyer GSTIN: %w", err)
 	}
 	if err := fintech.ValidateIFSC(req.BankIFSC); err != nil {
-		return nil, fmt.Errorf("invalid bank IFSC: %w", err)
+		return fmt.Errorf("invalid bank IFSC: %w", err)
+	}
+	return nil
+}
+
+func calculateLineItem(i int, item InvoiceItem, req InvoiceRequest) (map[string]any, fintech.Money, fintech.Money, fintech.Money) {
+	idx := item.Index
+	if idx <= 0 {
+		idx = i + 1
+	}
+	qty := item.Quantity
+	if qty <= 0 {
+		qty = 1
+	}
+	itemTaxable := item.TaxableAmount
+	if itemTaxable.IsZero() && !item.UnitPrice.IsZero() {
+		itemTaxable = item.UnitPrice.Mul(int64(qty))
+	}
+	cgstRate := item.CGSTRate
+	if cgstRate == 0 && req.CGSTRate != 0 {
+		cgstRate = req.CGSTRate
+	}
+	sgstRate := item.SGSTRate
+	if sgstRate == 0 && req.SGSTRate != 0 {
+		sgstRate = req.SGSTRate
+	}
+	itemCGST := item.CGSTAmount
+	if itemCGST.IsZero() && cgstRate > 0 {
+		itemCGST = percentageMoney(itemTaxable, cgstRate)
+	}
+	itemSGST := item.SGSTAmount
+	if itemSGST.IsZero() && sgstRate > 0 {
+		itemSGST = percentageMoney(itemTaxable, sgstRate)
+	}
+	itemTotal := item.TotalAmount
+	if itemTotal.IsZero() {
+		itemTotal = itemTaxable.Add(itemCGST).Add(itemSGST)
+	}
+	hsn := item.HSN
+	if hsn == "" {
+		hsn = "998313"
+	}
+	desc := item.Description
+	if desc == "" {
+		desc = req.Description
+	}
+	unitPrice := item.UnitPrice
+	if unitPrice.IsZero() {
+		unitPrice = itemTaxable
+	}
+	row := map[string]any{
+		"Index":         idx,
+		"Description":   desc,
+		"HSN":           hsn,
+		"Quantity":      qty,
+		"UnitPrice":     formatMoney(unitPrice),
+		"TaxableAmount": formatMoney(itemTaxable),
+		"CGSTRate":      cgstRate,
+		"CGSTAmount":    formatMoney(itemCGST),
+		"SGSTRate":      sgstRate,
+		"SGSTAmount":    formatMoney(itemSGST),
+		"TotalAmount":   formatMoney(itemTotal),
+	}
+	return row, itemTaxable, itemCGST, itemSGST
+}
+
+func calculateTotals(req InvoiceRequest) invoiceTotals {
+	if len(req.Items) > 0 {
+		items := make([]map[string]any, 0, len(req.Items))
+		var taxable, cgst, sgst fintech.Money
+		for i, item := range req.Items {
+			row, itemTaxable, itemCGST, itemSGST := calculateLineItem(i, item, req)
+			taxable = taxable.Add(itemTaxable)
+			cgst = cgst.Add(itemCGST)
+			sgst = sgst.Add(itemSGST)
+			items = append(items, row)
+		}
+		return invoiceTotals{
+			items:   items,
+			taxable: taxable,
+			cgst:    cgst,
+			sgst:    sgst,
+			total:   taxable.Add(cgst).Add(sgst),
+		}
 	}
 
-	supplierDetails := parseGSTIN(req.SupplierGSTIN)
-	buyerDetails := parseGSTIN(req.BuyerGSTIN)
-	fy := fintech.CurrentFY()
-
-	// 2. Compute Tax Amounts & Currency Words with integer paise precision
-	var items []map[string]any
-	var taxableMoney, cgstMoney, sgstMoney, totalMoney fintech.Money
-
-	if len(req.Items) > 0 {
-		for i, item := range req.Items {
-			idx := item.Index
-			if idx <= 0 {
-				idx = i + 1
-			}
-			qty := item.Quantity
-			if qty <= 0 {
-				qty = 1
-			}
-			itemTaxable := item.TaxableAmount
-			if itemTaxable.IsZero() && !item.UnitPrice.IsZero() {
-				itemTaxable = item.UnitPrice.Mul(int64(qty))
-			}
-			cgstRate := item.CGSTRate
-			if cgstRate == 0 && req.CGSTRate != 0 {
-				cgstRate = req.CGSTRate
-			}
-			sgstRate := item.SGSTRate
-			if sgstRate == 0 && req.SGSTRate != 0 {
-				sgstRate = req.SGSTRate
-			}
-			itemCGST := item.CGSTAmount
-			if itemCGST.IsZero() && cgstRate > 0 {
-				itemCGST = percentageMoney(itemTaxable, cgstRate)
-			}
-			itemSGST := item.SGSTAmount
-			if itemSGST.IsZero() && sgstRate > 0 {
-				itemSGST = percentageMoney(itemTaxable, sgstRate)
-			}
-			itemTotal := item.TotalAmount
-			if itemTotal.IsZero() {
-				itemTotal = itemTaxable.Add(itemCGST).Add(itemSGST)
-			}
-
-			taxableMoney = taxableMoney.Add(itemTaxable)
-			cgstMoney = cgstMoney.Add(itemCGST)
-			sgstMoney = sgstMoney.Add(itemSGST)
-
-			hsn := item.HSN
-			if hsn == "" {
-				hsn = "998313"
-			}
-			desc := item.Description
-			if desc == "" {
-				desc = req.Description
-			}
-			unitPrice := item.UnitPrice
-			if unitPrice.IsZero() {
-				unitPrice = itemTaxable
-			}
-
-			items = append(items, map[string]any{
-				"Index":         idx,
-				"Description":   desc,
-				"HSN":           hsn,
-				"Quantity":      qty,
-				"UnitPrice":     formatMoney(unitPrice),
-				"TaxableAmount": formatMoney(itemTaxable),
-				"CGSTRate":      cgstRate,
-				"CGSTAmount":    formatMoney(itemCGST),
-				"SGSTRate":      sgstRate,
-				"SGSTAmount":    formatMoney(itemSGST),
-				"TotalAmount":   formatMoney(itemTotal),
-			})
-		}
-		totalMoney = taxableMoney.Add(cgstMoney).Add(sgstMoney)
-	} else {
-		taxableMoney = req.TaxableAmount
-		cgstMoney = percentageMoney(taxableMoney, req.CGSTRate)
-		sgstMoney = percentageMoney(taxableMoney, req.SGSTRate)
-		totalMoney = taxableMoney.Add(cgstMoney).Add(sgstMoney)
-
-		items = []map[string]any{
+	taxable := req.TaxableAmount
+	cgst := percentageMoney(taxable, req.CGSTRate)
+	sgst := percentageMoney(taxable, req.SGSTRate)
+	total := taxable.Add(cgst).Add(sgst)
+	return invoiceTotals{
+		taxable: taxable,
+		cgst:    cgst,
+		sgst:    sgst,
+		total:   total,
+		items: []map[string]any{
 			{
 				"Index":         1,
 				"Description":   req.Description,
 				"HSN":           "998313",
 				"Quantity":      1,
-				"UnitPrice":     formatMoney(taxableMoney),
-				"TaxableAmount": formatMoney(taxableMoney),
+				"UnitPrice":     formatMoney(taxable),
+				"TaxableAmount": formatMoney(taxable),
 				"CGSTRate":      req.CGSTRate,
-				"CGSTAmount":    formatMoney(cgstMoney),
+				"CGSTAmount":    formatMoney(cgst),
 				"SGSTRate":      req.SGSTRate,
-				"SGSTAmount":    formatMoney(sgstMoney),
-				"TotalAmount":   formatMoney(totalMoney),
+				"SGSTAmount":    formatMoney(sgst),
+				"TotalAmount":   formatMoney(total),
 			},
-		}
+		},
 	}
+}
 
-	totalInWords := fintech.InWords(totalMoney)
-
-	templateData := map[string]any{
+func buildTemplateData(req InvoiceRequest, supplier, buyer gstinDetails, totals invoiceTotals, now time.Time) map[string]any {
+	fy := fintech.CurrentFY()
+	dateStr := now.Format("02-Jan-2006")
+	return map[string]any{
 		"InvoiceNumber": req.InvoiceNumber,
-		"InvoiceDate":   time.Now().Format("02-Jan-2006"),
-		"DueDate":       time.Now().Add(15 * 24 * time.Hour).Format("02-Jan-2006"),
-		"PlaceOfSupply": supplierDetails.StateName,
+		"InvoiceDate":   dateStr,
+		"DueDate":       now.Add(15 * 24 * time.Hour).Format("02-Jan-2006"),
+		"PlaceOfSupply": supplier.StateName,
 		"ReverseCharge": false,
 		"IsInterState":  false,
 		"PONumber":      "PO-REF-2026",
-		"PODate":        time.Now().Format("02-Jan-2006"),
+		"PODate":        dateStr,
 		"PaymentTerms":  "Due on Receipt",
 		"FinancialYear": fy.Label(),
 		"Supplier": map[string]string{
 			"Name":      req.SupplierName,
 			"Address":   "Bandra Kurla Complex, Mumbai",
-			"GSTIN":     supplierDetails.GSTIN,
-			"StateName": supplierDetails.StateName,
-			"StateCode": supplierDetails.StateCode,
-			"PAN":       supplierDetails.PAN,
+			"GSTIN":     supplier.GSTIN,
+			"StateName": supplier.StateName,
+			"StateCode": supplier.StateCode,
+			"PAN":       supplier.PAN,
 			"Email":     "billing@supplier.com",
 		},
 		"Customer": map[string]string{
 			"Name":      req.BuyerName,
 			"Address":   "Cyber City, Gurugram, Haryana",
-			"GSTIN":     buyerDetails.GSTIN,
-			"StateName": buyerDetails.StateName,
-			"StateCode": buyerDetails.StateCode,
-			"PAN":       buyerDetails.PAN,
+			"GSTIN":     buyer.GSTIN,
+			"StateName": buyer.StateName,
+			"StateCode": buyer.StateCode,
+			"PAN":       buyer.PAN,
 		},
-		"Items":         items,
-		"SubTotal":      formatMoney(taxableMoney),
-		"TotalCGST":     formatMoney(cgstMoney),
-		"TotalSGST":     formatMoney(sgstMoney),
-		"GrandTotal":    formatMoney(totalMoney),
-		"AmountInWords": totalInWords,
+		"Items":         totals.items,
+		"SubTotal":      formatMoney(totals.taxable),
+		"TotalCGST":     formatMoney(totals.cgst),
+		"TotalSGST":     formatMoney(totals.sgst),
+		"GrandTotal":    formatMoney(totals.total),
+		"AmountInWords": fintech.InWords(totals.total),
 		"BankDetails": map[string]string{
 			"BankName":      req.BankName,
 			"AccountNumber": req.BankAccount,
@@ -261,18 +276,42 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, tx outboxpg.DBOpera
 			"Branch":        req.Branch,
 		},
 	}
+}
 
-	// 3. Compile PDF from Embedded Template
+func (s *InvoiceService) enqueueInvoiceEvent(ctx context.Context, tx outboxpg.DBOperator, invoiceNumber string, payload any) error {
+	outboxEvt, err := outbox.NewEvent("Invoice", invoiceNumber, "InvoiceIssued", payload)
+	if err != nil {
+		return fmt.Errorf("outbox event build failed: %w", err)
+	}
+	if err := s.outboxStore.Insert(ctx, tx, *outboxEvt); err != nil {
+		return fmt.Errorf("outbox insert failed: %w", err)
+	}
+	return nil
+}
+
+// ProcessInvoice executes end-to-end invoice creation, PDF generation, audit recording, and notifications.
+// It persists the domain event to the outbox store using the provided active database transaction.
+func (s *InvoiceService) ProcessInvoice(ctx context.Context, tx outboxpg.DBOperator, req InvoiceRequest) ([]byte, error) {
+	if tx == nil && req.Tx != nil {
+		tx = req.Tx
+	}
+	if err := validateRequest(req); err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	totals := calculateTotals(req)
+	templateData := buildTemplateData(req, parseGSTIN(req.SupplierGSTIN), parseGSTIN(req.BuyerGSTIN), totals, now)
+
 	pdfBuf, err := pdf.GenerateFromTemplate(pdf.GSTInvoiceTemplate, templateData, s.pdfOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compile invoice PDF: %w", err)
 	}
 
-	// 4. Record Compliance Audit Trail
 	auditEvt := audit.NewEvent(ctx, "INVOICE_GENERATED", "Invoice", req.InvoiceNumber, nil, map[string]any{
 		"invoice_number": req.InvoiceNumber,
-		"grand_total":    formatMoney(totalMoney),
-		"total_paise":    totalMoney.Paise(),
+		"grand_total":    formatMoney(totals.total),
+		"total_paise":    totals.total.Paise(),
 		"currency":       "INR",
 		"buyer_gstin":    req.BuyerGSTIN,
 	})
@@ -280,22 +319,20 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, tx outboxpg.DBOpera
 		return nil, fmt.Errorf("audit log recording failed: %w", err)
 	}
 
-	// 5. Enqueue Domain Event to Transactional Outbox
-	outboxEvt, _ := outbox.NewEvent("Invoice", req.InvoiceNumber, "InvoiceIssued", map[string]any{
+	outboxPayload := map[string]any{
 		"invoice_number": req.InvoiceNumber,
-		"grand_total":    formatMoney(totalMoney),
-		"total_paise":    totalMoney.Paise(),
+		"grand_total":    formatMoney(totals.total),
+		"total_paise":    totals.total.Paise(),
 		"currency":       "INR",
 		"buyer_email":    req.BuyerEmail,
-	})
-	if err := s.outboxStore.Insert(ctx, tx, *outboxEvt); err != nil {
-		return nil, fmt.Errorf("outbox insert failed: %w", err)
+	}
+	if err := s.enqueueInvoiceEvent(ctx, tx, req.InvoiceNumber, outboxPayload); err != nil {
+		return nil, err
 	}
 
-	// 6. Dispatch Customer Notification with PDF Attachment
 	notifMsg := notifications.Message{
 		Title:      fmt.Sprintf("Invoice %s Ready", req.InvoiceNumber),
-		Body:       fmt.Sprintf("Dear %s, your invoice for %s is ready. Total: ₹ %s", req.BuyerName, req.Description, formatMoney(totalMoney)),
+		Body:       fmt.Sprintf("Dear %s, your invoice for %s is ready. Total: ₹ %s", req.BuyerName, req.Description, formatMoney(totals.total)),
 		Priority:   notifications.PriorityHigh,
 		Recipients: []string{req.BuyerEmail},
 		Channels:   []notifications.Channel{notifications.ChannelEmail},
@@ -307,7 +344,9 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, tx outboxpg.DBOpera
 			},
 		},
 	}
-	_ = s.notificationBroker.SendAsync(ctx, notifMsg)
+	if err := s.notificationBroker.SendAsync(ctx, notifMsg); err != nil {
+		return nil, fmt.Errorf("notification dispatch failed: %w", err)
+	}
 
 	return pdfBuf.Bytes(), nil
 }

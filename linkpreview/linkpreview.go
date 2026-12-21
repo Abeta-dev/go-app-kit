@@ -35,26 +35,29 @@ const (
 var (
 	// ErrUnsafeURL is returned when the target or redirect URL fails SSRF or scheme validation.
 	ErrUnsafeURL = errors.New("linkpreview: unsafe or disallowed url")
-	// ErrEmptyURL wraps ErrUnsafeURL when the target or redirect URL is empty.
+	// ErrEmptyURL is returned (wrapped with ErrUnsafeURL) when the target or redirect URL is empty.
 	ErrEmptyURL = errors.New("linkpreview: empty url")
-	// ErrURLTooLong wraps ErrUnsafeURL when a URL exceeds the configured maximum length.
+	// ErrURLTooLong is returned (wrapped with ErrUnsafeURL) when a URL exceeds the configured maximum length.
 	ErrURLTooLong = errors.New("linkpreview: url exceeds maximum length")
-	// ErrInvalidURL wraps ErrUnsafeURL when URL syntax, port, or host is malformed.
+	// ErrInvalidURL is returned (wrapped with ErrUnsafeURL) when URL syntax, port, or host is malformed.
 	ErrInvalidURL = errors.New("linkpreview: invalid url")
-	// ErrSchemeNotAllowed wraps ErrUnsafeURL when the URL scheme is disallowed.
+	// ErrSchemeNotAllowed is returned (wrapped with ErrUnsafeURL) when the URL scheme is disallowed.
 	ErrSchemeNotAllowed = errors.New("linkpreview: url scheme not allowed")
-	// ErrUserInfoNotAllowed wraps ErrUnsafeURL when the URL embeds userinfo credentials.
+	// ErrUserInfoNotAllowed is returned (wrapped with ErrUnsafeURL) when the URL embeds userinfo credentials.
 	ErrUserInfoNotAllowed = errors.New("linkpreview: url userinfo not allowed")
-	// ErrHostNotAllowed wraps ErrUnsafeURL when the hostname is reserved, single-label, or disallowed.
+	// ErrHostNotAllowed is returned (wrapped with ErrUnsafeURL) when the hostname is reserved, single-label, or disallowed.
 	ErrHostNotAllowed = errors.New("linkpreview: host is not allowed")
-	// ErrBlockedIP wraps ErrUnsafeURL when the literal or resolved IP address is blocked.
+	// ErrBlockedIP is returned (wrapped with ErrUnsafeURL) when the literal or resolved IP address is blocked.
 	ErrBlockedIP = errors.New("linkpreview: target ip address is blocked")
-	// ErrResolutionFailed wraps ErrUnsafeURL when DNS resolution fails or yields no addresses.
+	// ErrResolutionFailed is returned (wrapped with ErrUnsafeURL) when DNS resolution fails or yields no addresses.
+	// Callers that distinguish transient DNS outages from policy rejections should check errors.Is(err, ErrResolutionFailed) before ErrUnsafeURL.
 	ErrResolutionFailed = errors.New("linkpreview: dns resolution failed")
-	// ErrTooManyRedirects wraps ErrUnsafeURL when redirects exceed WithMaxRedirects.
+	// ErrTooManyRedirects is returned (wrapped with ErrUnsafeURL) when redirects exceed WithMaxRedirects.
 	ErrTooManyRedirects = errors.New("linkpreview: too many redirects")
 	// ErrUnsupportedContentType is returned when the response Content-Type is not in the allowlist.
 	ErrUnsupportedContentType = errors.New("linkpreview: unsupported content type")
+	// ErrUnsupportedContentEncoding is returned when the response Content-Encoding is unsupported.
+	ErrUnsupportedContentEncoding = errors.New("linkpreview: unsupported content encoding")
 	// ErrHTTPStatus is returned when the remote server responds with a non-2xx HTTP status code.
 	ErrHTTPStatus = errors.New("linkpreview: unexpected http status")
 	// ErrInvalidConfig is returned when fetcher options are invalid.
@@ -66,8 +69,11 @@ type unsafeURLError struct {
 	cause    error
 }
 
+// Error intentionally formats only the package sentinels and omits raw underlying
+// causes (such as internal cluster DNS resolver IPs or raw redirect target URLs).
+// Callers needing server-side diagnostics can still inspect the cause via errors.Is/errors.As.
 func (e *unsafeURLError) Error() string {
-	return fmt.Sprintf("%s: %s", ErrUnsafeURL, e.cause)
+	return fmt.Sprintf("%s: %s", ErrUnsafeURL, e.sentinel)
 }
 
 func (e *unsafeURLError) Unwrap() []error {
@@ -89,11 +95,18 @@ var urlGuardErrMap = []struct {
 	{urlguard.ErrEmptyURL, ErrEmptyURL},
 }
 
-func wrapUnsafeURLError(err error) error {
+func mapURLGuardErr(err error) error {
 	for _, entry := range urlGuardErrMap {
 		if errors.Is(err, entry.src) {
 			return &unsafeURLError{sentinel: entry.target, cause: err}
 		}
+	}
+	return nil
+}
+
+func wrapUnsafeURLError(err error) error {
+	if mapped := mapURLGuardErr(err); mapped != nil {
+		return mapped
 	}
 	return fmt.Errorf("%w: %w", ErrUnsafeURL, err)
 }
@@ -384,7 +397,7 @@ func openBoundedBody(body io.Reader, contentEncoding string, maxBytes int64) (io
 		gz.Multistream(false)
 		return gz, func() { _ = gz.Close() }, nil
 	default:
-		return nil, nil, fmt.Errorf("linkpreview: unsupported content encoding %q", enc)
+		return nil, nil, fmt.Errorf("%w: %q", ErrUnsupportedContentEncoding, enc)
 	}
 }
 
@@ -456,7 +469,7 @@ func (f *HTTPFetcher) validateParsedURL(parsed *url.URL) error {
 	if scheme != "http" && scheme != "https" {
 		return &unsafeURLError{
 			sentinel: ErrSchemeNotAllowed,
-			cause:    fmt.Errorf("unsupported scheme %q", parsed.Scheme),
+			cause:    fmt.Errorf("%w: unsupported scheme %q", urlguard.ErrSchemeNotAllowed, parsed.Scheme),
 		}
 	}
 	return nil
@@ -542,10 +555,8 @@ func classifyFetchErr(ctx context.Context, err error) error {
 	if errors.Is(err, ErrUnsafeURL) {
 		return err
 	}
-	for _, entry := range urlGuardErrMap {
-		if errors.Is(err, entry.src) {
-			return &unsafeURLError{sentinel: entry.target, cause: err}
-		}
+	if mapped := mapURLGuardErr(err); mapped != nil {
+		return mapped
 	}
 	return fmt.Errorf("linkpreview: fetch failed: %w", err)
 }

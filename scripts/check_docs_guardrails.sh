@@ -280,6 +280,37 @@ if [ -n "${LIVE_DEP_VERS}" ]; then
   echo "   - Active deprecation 'Since vX.Y.Z' doc synchronization: verified ✅"
 fi
 
+# 10. Reject removed v0.18.0 symbols in active docs/portal/skills snippets (outside removal notices)
+REMOVED_V18_REGEX='outbox\.NewPGStore|audit\.NewPGRecorder|outbox\.DBOperator|audit\.DBOperator|outbox\.Store([^A-Za-z0-9_]|$)|audit\.WithActor|audit\.WithIP|RelayConfig\.Store'
+REMOVED_V18_HITS=""
+while IFS= read -r doc_file; do
+  [ -f "${doc_file}" ] || continue
+  case "${doc_file}" in
+    CHANGELOG.md|docs/VERSIONING.md|llms.txt|docs/llms.txt|scripts/*)
+      continue
+      ;;
+    *.md|docs/index.html)
+      ;;
+    *)
+      continue
+      ;;
+  esac
+  # Filter out explicit historical removal notices ("removed in v0.18.0", "retired in v0.18.0")
+  f_hits="$(grep -nE "${REMOVED_V18_REGEX}" "${doc_file}" 2>/dev/null | grep -Evi 'removed in `?v0\.18\.0`?|retired in `?v0\.18\.0`?' || true)"
+  if [ -n "${f_hits}" ]; then
+    REMOVED_V18_HITS="${REMOVED_V18_HITS}${doc_file}:
+${f_hits}
+"
+  fi
+done < <(git ls-files)
+
+if [ -n "${REMOVED_V18_HITS}" ]; then
+  fail_guard "Removed v0.18.0 symbols found in active documentation/portal/skill snippets:"
+  printf '%b' "${REMOVED_V18_HITS}" >&2
+else
+  echo "   - Removed v0.18.0 symbol hygiene across docs/portal/skills: 0 violations ✅"
+fi
+
 echo "========================================================"
 if [ "${FAILED}" -ne 0 ]; then
   echo "❌ PR documentation, llms.txt, CodeGraph & path guardrails failed!" >&2

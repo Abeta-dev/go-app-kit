@@ -1,11 +1,14 @@
 package audit_test
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -427,6 +430,191 @@ func TestMemoryStore_And_DriverAgnosticRecorder(t *testing.T) {
 		close(holdCh)
 		if err := <-doneHold; err != nil {
 			t.Fatalf("HOLD_LOCK failed: %v", err)
+		}
+	})
+}
+
+type stubChainLockerStore struct {
+	*audit.MemoryStore
+	lockEnabled bool
+	lockCalls   int
+}
+
+func (s *stubChainLockerStore) LockTenant(ctx context.Context, tenantID string, fn func(tx audit.Store) error) (bool, error) {
+	s.lockCalls++
+	if !s.lockEnabled {
+		return false, nil
+	}
+	return true, fn(s.MemoryStore)
+}
+
+func TestRecorder_PoCHardening_VersionOrderingTenantIsolation(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("WithHashVersion fails closed on unsupported version", func(t *testing.T) {
+		store := audit.NewMemoryStore()
+		if _, err := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersion(99))); !errors.Is(err, audit.ErrUnsupportedHashVersion) {
+			t.Fatalf("expected ErrUnsupportedHashVersion for HashVersion(99), got %v", err)
+		}
+	})
+
+	t.Run("V1 recorder unconditionally overwrites stale v2 metadata tag", func(t *testing.T) {
+		store := audit.NewMemoryStore()
+		rec, err := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersionV1))
+		if err != nil {
+			t.Fatalf("NewRecorder v1: %v", err)
+		}
+		defer rec.Close()
+
+		ev := audit.Event{
+			TenantID: "t-v1",
+			Action:   "LEGACY_OP",
+			Metadata: map[string]string{audit.MetadataHashVersionKey: "v2"},
+		}
+		if err := rec.Record(ctx, ev); err != nil {
+			t.Fatalf("Record v1: %v", err)
+		}
+		stored := store.EventsByTenant("t-v1")
+		if len(stored) != 1 || stored[0].Metadata[audit.MetadataHashVersionKey] != "v1" {
+			t.Fatalf("expected hash_version overwritten to v1, got %+v", stored)
+		}
+		if res := audit.VerifyChainAcrossEpochs(stored, ""); !res.Valid || res.FinalVersion != audit.HashVersionV1 {
+			t.Fatalf("VerifyChainAcrossEpochs failed on V1 event with stale v2 input tag: %+v", res)
+		}
+	})
+
+	t.Run("rapid burst same-microsecond events maintain strict (CreatedAt, ID) ordering", func(t *testing.T) {
+		store := audit.NewMemoryStore()
+		rec, err := audit.NewRecorder(store)
+		if err != nil {
+			t.Fatalf("NewRecorder: %v", err)
+		}
+		defer rec.Close()
+
+		fixedTS := time.Date(2026, 12, 19, 15, 0, 0, 123456000, time.UTC)
+		// Mix: rapid same-timestamp random UUIDv4s, UUIDv7s, and an out-of-order earlier timestamp
+		for i := range 25 {
+			ev := audit.Event{
+				ID:        uuid.New(), // random UUIDv4 to stress tie-breaking
+				TenantID:  "burst-tenant",
+				Action:    fmt.Sprintf("BURST_%d", i),
+				CreatedAt: fixedTS,
+			}
+			if i == 10 {
+				ev.CreatedAt = fixedTS.Add(-5 * time.Second) // earlier clock skew
+			}
+			if err := rec.Record(ctx, ev); err != nil {
+				t.Fatalf("Record %d: %v", i, err)
+			}
+		}
+
+		stored := store.EventsByTenant("burst-tenant")
+		if len(stored) != 25 {
+			t.Fatalf("expected 25 events, got %d", len(stored))
+		}
+		// Simulate SQL ORDER BY created_at ASC, id ASC
+		sorted := append([]audit.Event(nil), stored...)
+		slices.SortFunc(sorted, func(a, b audit.Event) int {
+			if c := cmp.Compare(a.CreatedAt.UnixNano(), b.CreatedAt.UnixNano()); c != 0 {
+				return c
+			}
+			return bytes.Compare(a.ID[:], b.ID[:])
+		})
+		for i := 1; i < len(sorted); i++ {
+			prev, cur := sorted[i-1], sorted[i]
+			if cur.CreatedAt.Before(prev.CreatedAt) || (cur.CreatedAt.Equal(prev.CreatedAt) && bytes.Compare(cur.ID[:], prev.ID[:]) <= 0) {
+				t.Fatalf("non-monotonic (CreatedAt, ID) at %d: prev=(%v,%s) cur=(%v,%s)", i, prev.CreatedAt, prev.ID, cur.CreatedAt, cur.ID)
+			}
+		}
+		if res := audit.VerifyChainAcrossEpochs(sorted, ""); !res.Valid || res.Checked != 25 {
+			t.Fatalf("SQL-sorted burst chain failed verification: %+v", res)
+		}
+	})
+
+	t.Run("per-tenant semaphore eliminates cross-tenant head-of-line blocking and explicit PrevHash does not hijack tail cache", func(t *testing.T) {
+		holdA := make(chan struct{})
+		enteredA := make(chan struct{})
+		fStore := &failingAuditStore{
+			inner: audit.NewMemoryStore(),
+			appendHook: func(_ context.Context, ev audit.Event) {
+				if ev.TenantID == "slow-tenant-a" && ev.Action == "HOLD_A" {
+					close(enteredA)
+					<-holdA
+				}
+			},
+		}
+		rec, err := audit.NewRecorder(fStore)
+		if err != nil {
+			t.Fatalf("NewRecorder: %v", err)
+		}
+		defer rec.Close()
+
+		doneA := make(chan error, 1)
+		go func() {
+			doneA <- rec.Record(ctx, audit.Event{TenantID: "slow-tenant-a", Action: "HOLD_A"})
+		}()
+		<-enteredA
+
+		// Tenant B must complete immediately while Tenant A is blocked inside Append!
+		bCtx, bCancel := context.WithTimeout(ctx, 2*time.Second)
+		defer bCancel()
+		if err := rec.Record(bCtx, audit.Event{TenantID: "fast-tenant-b", Action: "FAST_B_1"}); err != nil {
+			t.Fatalf("Tenant B was blocked by Tenant A: %v", err)
+		}
+		// Explicit PrevHash on Tenant B must NOT overwrite Tenant B's live tail cache!
+		if err := rec.Record(bCtx, audit.Event{TenantID: "fast-tenant-b", Action: "DETACHED", PrevHash: "external-seed"}); err != nil {
+			t.Fatalf("Record detached: %v", err)
+		}
+		if err := rec.Record(bCtx, audit.Event{TenantID: "fast-tenant-b", Action: "FAST_B_2"}); err != nil {
+			t.Fatalf("Record FAST_B_2: %v", err)
+		}
+
+		close(holdA)
+		if err := <-doneA; err != nil {
+			t.Fatalf("HOLD_A failed: %v", err)
+		}
+
+		bEvents := fStore.inner.EventsByTenant("fast-tenant-b")
+		if len(bEvents) != 3 {
+			t.Fatalf("expected 3 events for tenant B, got %d", len(bEvents))
+		}
+		// FAST_B_2 must link directly to FAST_B_1 (NOT DETACHED)!
+		if res := audit.VerifyChainV2([]audit.Event{bEvents[0], bEvents[2]}, ""); !res.Valid {
+			t.Fatalf("explicit PrevHash hijacked tenant tail cache: %+v", res)
+		}
+	})
+
+	t.Run("optional ChainLocker capability interface (locked=true and locked=false)", func(t *testing.T) {
+		lockedStore := &stubChainLockerStore{MemoryStore: audit.NewMemoryStore(), lockEnabled: true}
+		rec1, err := audit.NewRecorder(lockedStore)
+		if err != nil {
+			t.Fatalf("NewRecorder locked: %v", err)
+		}
+		defer rec1.Close()
+		if err := rec1.Record(ctx, audit.Event{TenantID: "t-lock", Action: "OP1"}); err != nil {
+			t.Fatalf("Record locked 1: %v", err)
+		}
+		if err := rec1.Record(ctx, audit.Event{TenantID: "t-lock", Action: "OP2"}); err != nil {
+			t.Fatalf("Record locked 2: %v", err)
+		}
+		if lockedStore.lockCalls != 2 {
+			t.Fatalf("expected 2 LockTenant calls, got %d", lockedStore.lockCalls)
+		}
+		if res := audit.VerifyChainV2(lockedStore.EventsByTenant("t-lock"), ""); !res.Valid || res.Checked != 2 {
+			t.Fatalf("locked chain invalid: %+v", res)
+		}
+
+		unlockedStore := &stubChainLockerStore{MemoryStore: audit.NewMemoryStore(), lockEnabled: false}
+		rec2, err := audit.NewRecorder(unlockedStore)
+		if err != nil {
+			t.Fatalf("NewRecorder unlocked: %v", err)
+		}
+		defer rec2.Close()
+		if err := rec2.Record(ctx, audit.Event{TenantID: "t-unlock", Action: "OP1"}); err != nil {
+			t.Fatalf("Record unlocked: %v", err)
+		}
+		if unlockedStore.lockCalls != 1 {
+			t.Fatalf("expected 1 LockTenant probe, got %d", unlockedStore.lockCalls)
 		}
 	})
 }

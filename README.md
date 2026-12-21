@@ -94,12 +94,17 @@ Guarantees at-least-once message delivery without dual-write race conditions:
 > **Driver-Agnostic Adapter & PostgreSQL Subpackage**: Core `outbox` is completely `pgx`-free and defines driver-agnostic `RelayStore`, `Enqueuer`, and optional `Rescheduler` interfaces plus `NewMemoryStore()` (with `DedupeKey` coalescing and `DeferUntil` support). Production PostgreSQL deployments import `github.com/abeta-dev/go-app-kit/outbox/pgstore` (`pgstore.NewStore`, implementing `SELECT FOR UPDATE SKIP LOCKED`, UUID `lease_token` fencing, `Reschedule`, and optional `DedupeKey` upsert coalescing via `ddl/003_outbox_dedupe_key.sql`). Legacy `outbox.NewPGStore` / `DBOperator` / `Store` / `RelayConfig.Store` were removed in `v0.18.0`.
 
 - **DDL** (`001_outbox_events.sql` & `002_outbox_concurrency_index.sql`): Production PostgreSQL schema with composite index `idx_outbox_poll ON outbox_events (status, next_retry_at, created_at)` for high-throughput, contention-free polling, `lease_token UUID` fencing, and `idx_outbox_aggregate ON outbox_events (aggregate_type, aggregate_id, created_at DESC)` for entity history lookups.
-- **PostgreSQL Exclusivity**: Operates exclusively with PostgreSQL via `github.com/jackc/pgx/v5` parameterized queries (`$1, $2, ...`). *(Note: No MySQL dialect support is implemented or supported at runtime).*
+- **PostgreSQL Adapter (`outbox/pgstore`)**: Core `outbox` is driver-agnostic and `pgx`-free; `outbox/pgstore` operates exclusively with PostgreSQL via `github.com/jackc/pgx/v5` parameterized queries (`$1, $2, ...`) and fails closed with `ErrDedupeKeyDisabled` if `DedupeKey` is supplied without `WithDedupeKeySupport(true)`.
 - **Relay Poller** (`NewRelay`): Queries ready events using `SELECT ... FOR UPDATE SKIP LOCKED` and atomic lease renewal (`WithLeaseDuration`) with fencing tokens to allow multiple service replicas to poll concurrently without duplicate dispatches or lease clobbering.
 - **Dead-Lettering & Backoff**: Full-jitter exponential backoff and configurable max retries transitioning unresolvable poison pills or exhausted retries to `DEAD_LETTER`.
 
 ```go
-import "github.com/abeta-dev/go-app-kit/outbox"
+import (
+    "github.com/abeta-dev/go-app-kit/outbox"
+    outboxpg "github.com/abeta-dev/go-app-kit/outbox/pgstore"
+)
+
+outboxStore, _ := outboxpg.NewStore(pool)
 
 // Transactionally write domain event inside database transaction
 evt, _ := outbox.NewEvent("Invoice", "INV-100", "InvoiceIssued", invoicePayload)
@@ -107,7 +112,7 @@ err := outboxStore.Insert(ctx, tx, *evt)
 
 // Autonomous background relay
 relay, _ := outbox.NewRelay(outbox.RelayConfig{
-    Store:        outboxStore,
+    RelayStore:   outboxStore,
     Publisher:    kafkaPublisher,
     PollInterval: 1 * time.Second,
 })
@@ -183,7 +188,7 @@ err := broker.SendAsync(ctx, notifications.Message{
 ### 4. `audit` - Audit Trail & State Diffing
 Structured audit logging with relational persistence, cryptographic hash-chaining, and change tracking:
 - **DDL** (`001_audit_logs.sql`): Partitioned by range on `created_at` with trigger-enforced append-only constraints (`trg_prevent_audit_log_modification`).
-- **Tamper-Evident Hash Chaining & Cross-Epoch Verification** (`ComputeHash`, `ComputeHashV2`, `ComputeHashForVersion`, `ResolveEventHashes`, `ResolveHashVersion`, `VerifyChain`, `VerifyChainV2`, `VerifyChainAcrossEpochs`, `ChainVerification`, `Event.PrevHash`, `Event.Hash`): Core `audit` is completely `pgx`-free and computes length-prefixed canonical SHA-256 v2 chains covering the full event envelope (`TenantID`, `Actor`, `BeforeState`, `AfterState`, `Diff`, `Metadata`, `PrevHash`) via driver-agnostic `audit.Store` + `audit.NewRecorder` (`audit.NewMemoryStore` or `github.com/abeta-dev/go-app-kit/audit/pgstore.NewRecorder`; legacy `audit.NewPGRecorder` / `DBOperator` removed in `v0.18.0`), verifies migrated `v1 -> v2` chains while forbidding downgrades (`ErrHashVersionDowngrade`), loads cold tail hashes, and advances in-memory state strictly after persistence succeeds.
+- **Tamper-Evident Hash Chaining & Cross-Epoch Verification** (`ComputeHash`, `ComputeHashV2`, `ComputeHashForVersion`, `ResolveEventHashes`, `ResolveHashVersion`, `VerifyChain`, `VerifyChainV2`, `VerifyChainAcrossEpochs`, `VerifyChainAcrossEpochsFrom`, `ChainVerification`, `ChainLocker`, `Event.PrevHash`, `Event.Hash`): Core `audit` is completely `pgx`-free and computes length-prefixed canonical SHA-256 v2 chains covering the full event envelope (`TenantID`, `Actor`, `BeforeState`, `AfterState`, `Diff`, `Metadata` including authenticated `MetadataHashEpochKey`, `PrevHash`) with `UseNumber()` JSON round-trip parity and monotonic UUIDv7 ordering via driver-agnostic `audit.Store` + `audit.NewRecorder` (`audit.NewMemoryStore` or `github.com/abeta-dev/go-app-kit/audit/pgstore.NewRecorder` with automatic multi-replica `pg_advisory_xact_lock`; legacy `audit.NewPGRecorder` / `DBOperator` removed in `v0.18.0`), verifies migrated `v1 -> v2` chains across pages (`VerifyChainAcrossEpochsFrom`) while forbidding downgrades (`ErrHashVersionDowngrade`), loads cold tail hashes, and advances tail state strictly after persistence succeeds.
 - **State Diffing** (`ComputeDiff`): Computes field-level property changes (`Old` vs `New`) between before and after JSON states.
 - **Context Extraction**: Pulls `Actor`, IP address, and comments from context without contaminating domain signatures.
 
@@ -192,10 +197,10 @@ import "github.com/abeta-dev/go-app-kit/audit"
 
 // Computes field-level differences and records asynchronously
 event := audit.NewEvent(ctx, "INVOICE_UPDATE", "Invoice", "INV-100", beforeState, afterState)
-recorder.RecordAsync(event)
+_ = recorder.RecordAsync(event)
 
-// Verify chronological audit rows (supports direct struct fields or rehydrated metadata JSONB)
-result := audit.VerifyChain(events, "")
+// Verify chronological audit rows across epochs or pages (direct struct fields or rehydrated metadata JSONB)
+result := audit.VerifyChainAcrossEpochsFrom(events, prevPageLastHash, prevPageFinalVersion)
 if !result.Valid {
     log.Printf("tamper detected at index %d (event %s): %v", result.FailedIndex, result.FailedEventID, result.Err)
 }
@@ -470,10 +475,10 @@ Coverage across packages in `go-app-kit` is measured using Go's statement-level 
 |---|---|---|
 | `export` | Low-memory streaming CSV exporter with Excel UTF-8 BOM & formula injection protection | **100.0%** |
 | `notifications` | Multi-channel notification broker (SMTP, Brevo, Resend tags/ID/`ProviderError`, Web Push VAPID, FCM HTTP v1, APNs `.p8`, WhatsApp, SMS, Slack, HMAC & Standard/Svix Webhooks, 24h cascade & `*time.Location` quiet-hours deferrer) | **100.0%** |
-| `outbox` | Driver-agnostic transactional outbox (`RelayStore`, `Enqueuer`, `Rescheduler`, `MemoryStore`, `DeferUntil`, `DedupeKey`) + legacy `PGStore` | **100.0%** |
+| `outbox` | Driver-agnostic, `pgx`-free transactional outbox (`RelayStore`, `Enqueuer`, `Rescheduler`, `MemoryStore`, `NormalizeEvent`, `DeferUntil`, `DedupeKey`, `Relay`) | **100.0%** |
 | `outbox/pgstore` | PostgreSQL `pgx/v5` transactional outbox adapter (`SKIP LOCKED`, UUID `lease_token` fencing, `Reschedule`, optional `DedupeKey` upsert) | **100.0%** |
-| `audit` | Compliance audit trail (`ComputeHashV2`/`VerifyChainV2`, driver-agnostic `Store`/`NewRecorder`/`MemoryStore`, JSON diffing, append-only DDL) | **100.0%** |
-| `audit/pgstore` | PostgreSQL `pgx/v5` audit `Store` & `NewRecorder` adapter with cold-start tail-hash loading and tenant-scoped chain lookups | **100.0%** |
+| `audit` | Driver-agnostic, `pgx`-free compliance audit trail (`ComputeHashV2`/`VerifyChainV2`/`VerifyChainAcrossEpochsFrom`, `Store`/`ChainLocker`/`NewRecorder`/`MemoryStore`, UUIDv7 ordering, JSON diffing, append-only DDL) | **100.0%** |
+| `audit/pgstore` | PostgreSQL `pgx/v5` audit `Store` & `NewRecorder` adapter with `pg_advisory_xact_lock` multi-replica serialization, `DecodeJSONMap`/`DecodeDiff` (`UseNumber()`), and tenant-scoped chain lookups | **100.0%** |
 | `pdf` | In-memory HTML-to-PDF compilation & embedded GST invoice templates | **100.0%** |
 | `storage` | Zero-leak object storage (memory, atomic 0600 local, `Copier`, `MaxObjectBytes()`, dual-scope router, checksum Promote & attachment-safe HMAC presigned URLs) | **100.0%** |
 | `storage/storagetest` | Zero-dependency reusable `storage.Store` & `storage.Copier` contract test suite (`RunStoreSuite`) | **100.0%** |
