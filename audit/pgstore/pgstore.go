@@ -1,6 +1,7 @@
 package pgstore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,11 +16,21 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// ErrMissingDB aliases audit.ErrMissingDB for symmetry with outbox/pgstore.ErrMissingDB.
+var ErrMissingDB = audit.ErrMissingDB
+
 // DBOperator abstracts PostgreSQL execution and single-row tail-hash lookup
 // across *pgxpool.Pool, *pgx.Conn, and pgx.Tx.
 type DBOperator interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// TxBeginner is optionally implemented by *pgxpool.Pool and *pgx.Conn so Store can
+// serialize multi-replica tail lookup + append inside a single PostgreSQL transaction
+// protected by pg_advisory_xact_lock(hashtext(tenant_id)).
+type TxBeginner interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
 }
 
 // Option configures a PostgreSQL audit Store.
@@ -37,22 +48,42 @@ func WithTableName(name string) Option {
 	}
 }
 
-// Store implements audit.Store backed by a range-partitioned PostgreSQL audit_logs table.
+// WithAdvisoryLock explicitly enables or disables PostgreSQL per-tenant advisory
+// transaction locking (SELECT pg_advisory_xact_lock(hashtext($1))) in LockTenant.
+// When db implements TxBeginner (such as *pgxpool.Pool or *pgx.Conn), advisory locking
+// is enabled automatically by default; pass WithAdvisoryLock(true) when wrapping an
+// already-open pgx.Tx to acquire the lock inside the caller's transaction.
+func WithAdvisoryLock(enable bool) Option {
+	return func(s *Store) {
+		s.advisoryLock = enable
+		s.advisoryLockSet = true
+	}
+}
+
+// Store implements audit.Store and audit.ChainLocker backed by a range-partitioned
+// PostgreSQL audit_logs table.
 type Store struct {
 	db              DBOperator
 	tableName       string
 	insertQuery     string
 	tailQuery       string
 	tenantTailQuery string
+	advisoryLock    bool
+	advisoryLockSet bool
 	initErr         error
 }
 
-var _ audit.Store = (*Store)(nil)
+var (
+	_ audit.Store       = (*Store)(nil)
+	_ audit.ChainLocker = (*Store)(nil)
+)
+
+const advisoryLockQuery = `SELECT pg_advisory_xact_lock(hashtext($1))`
 
 // NewStore creates a PostgreSQL audit.Store adapter backed by db.
 func NewStore(db DBOperator, opts ...Option) (*Store, error) {
 	if db == nil {
-		return nil, audit.ErrMissingDB
+		return nil, ErrMissingDB
 	}
 
 	s := &Store{
@@ -67,6 +98,9 @@ func NewStore(db DBOperator, opts ...Option) (*Store, error) {
 	if s.initErr != nil {
 		return nil, s.initErr
 	}
+	if !s.advisoryLockSet {
+		_, s.advisoryLock = db.(TxBeginner)
+	}
 
 	s.insertQuery = fmt.Sprintf(`
 		INSERT INTO %s (
@@ -80,21 +114,73 @@ func NewStore(db DBOperator, opts ...Option) (*Store, error) {
 		)
 	`, s.tableName)
 	s.tailQuery = fmt.Sprintf(
-		`SELECT COALESCE(metadata->>'hash', '') FROM %s WHERE COALESCE(metadata->>'tenant_id', '') = '' ORDER BY created_at DESC, id DESC LIMIT 1`,
+		`SELECT COALESCE(metadata->>'hash', '') FROM %s WHERE COALESCE(metadata->>'tenant_id', '') = '' AND COALESCE(metadata->>'hash', '') <> '' ORDER BY created_at DESC, id DESC LIMIT 1`,
 		s.tableName,
 	)
 	s.tenantTailQuery = fmt.Sprintf(
-		`SELECT COALESCE(metadata->>'hash', '') FROM %s WHERE metadata->>'tenant_id' = $1 ORDER BY created_at DESC, id DESC LIMIT 1`,
+		`SELECT COALESCE(metadata->>'hash', '') FROM %s WHERE metadata->>'tenant_id' = $1 AND COALESCE(metadata->>'hash', '') <> '' ORDER BY created_at DESC, id DESC LIMIT 1`,
 		s.tableName,
 	)
 
 	return s, nil
 }
 
+func (s *Store) withOperator(op DBOperator) *Store {
+	cp := *s
+	cp.db = op
+	cp.advisoryLock = false
+	cp.advisoryLockSet = true
+	return &cp
+}
+
+// LockTenant implements audit.ChainLocker, serializing multi-replica audit appends
+// per tenant via pg_advisory_xact_lock(hashtext(tenant_id)).
+//
+// When advisory locking is enabled and db implements TxBeginner, LockTenant opens a
+// PostgreSQL transaction, acquires the per-tenant advisory lock, executes fn against a
+// transaction-bound Store, and commits atomically (rolling back on error). When
+// WithAdvisoryLock(true) is configured on an existing transaction operator, it acquires
+// the advisory lock on s.db directly and executes fn(s). Otherwise it returns (false, nil).
+func (s *Store) LockTenant(ctx context.Context, tenantID string, fn func(tx audit.Store) error) (bool, error) {
+	if !s.advisoryLock {
+		return false, nil
+	}
+
+	if beginner, ok := s.db.(TxBeginner); ok {
+		tx, err := beginner.Begin(ctx)
+		if err != nil {
+			return true, fmt.Errorf("audit/pgstore: failed to begin audit transaction: %w", err)
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_ = tx.Rollback(ctx)
+			}
+		}()
+
+		if _, err := tx.Exec(ctx, advisoryLockQuery, tenantID); err != nil {
+			return true, fmt.Errorf("audit/pgstore: failed to acquire tenant advisory lock: %w", err)
+		}
+		if err := fn(s.withOperator(tx)); err != nil {
+			return true, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return true, fmt.Errorf("audit/pgstore: failed to commit audit transaction: %w", err)
+		}
+		committed = true
+		return true, nil
+	}
+
+	if _, err := s.db.Exec(ctx, advisoryLockQuery, tenantID); err != nil {
+		return true, fmt.Errorf("audit/pgstore: failed to acquire tenant advisory lock: %w", err)
+	}
+	return true, fn(s)
+}
+
 // Append persists a single hash-chained audit event into PostgreSQL.
 func (s *Store) Append(ctx context.Context, event audit.Event) error {
 	if event.ID == uuid.Nil {
-		event.ID = uuid.New()
+		event.ID = uuid.Must(uuid.NewV7())
 	}
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = time.Now().UTC()
@@ -103,17 +189,17 @@ func (s *Store) Append(ctx context.Context, event audit.Event) error {
 
 	var beforeJSON, afterJSON, diffJSON []byte
 	var err error
-	if event.BeforeState != nil {
+	if len(event.BeforeState) > 0 {
 		if beforeJSON, err = json.Marshal(event.BeforeState); err != nil {
 			return fmt.Errorf("audit/pgstore: failed to marshal before_state: %w", err)
 		}
 	}
-	if event.AfterState != nil {
+	if len(event.AfterState) > 0 {
 		if afterJSON, err = json.Marshal(event.AfterState); err != nil {
 			return fmt.Errorf("audit/pgstore: failed to marshal after_state: %w", err)
 		}
 	}
-	if event.Diff != nil {
+	if len(event.Diff) > 0 {
 		if diffJSON, err = json.Marshal(event.Diff); err != nil {
 			return fmt.Errorf("audit/pgstore: failed to marshal diff: %w", err)
 		}
@@ -159,8 +245,8 @@ func (s *Store) Append(ctx context.Context, event audit.Event) error {
 	return nil
 }
 
-// LastHash loads the most recent persisted audit hash for tenantID (or the global chain when tenantID is empty).
-// Returns ("", nil) when no prior rows exist.
+// LastHash loads the most recent persisted non-empty audit hash for tenantID
+// (or the global chain when tenantID is empty). Returns ("", nil) when no prior rows exist.
 func (s *Store) LastHash(ctx context.Context, tenantID string) (string, error) {
 	var row pgx.Row
 	if tenantID != "" {
@@ -177,6 +263,38 @@ func (s *Store) LastHash(ctx context.Context, tenantID string) (string, error) {
 		return "", fmt.Errorf("audit/pgstore: failed to query tail hash: %w", err)
 	}
 	return tail, nil
+}
+
+// DecodeJSONMap decodes a PostgreSQL JSONB object column (such as before_state or
+// after_state) using json.Decoder with UseNumber enabled so int64 values > 2^53
+// retain exact numeric precision for audit.ComputeHashV2 verification.
+func DecodeJSONMap(data []byte) (map[string]any, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var out map[string]any
+	if err := dec.Decode(&out); err != nil {
+		return nil, fmt.Errorf("audit/pgstore: failed to decode json map: %w", err)
+	}
+	return out, nil
+}
+
+// DecodeDiff decodes a PostgreSQL JSONB diff column using json.Decoder with
+// UseNumber enabled so int64 values > 2^53 retain exact numeric precision for
+// audit.ComputeHashV2 verification.
+func DecodeDiff(data []byte) (map[string]audit.FieldDiff, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var out map[string]audit.FieldDiff
+	if err := dec.Decode(&out); err != nil {
+		return nil, fmt.Errorf("audit/pgstore: failed to decode diff: %w", err)
+	}
+	return out, nil
 }
 
 // Config configures a PostgreSQL-backed audit.Recorder created via NewRecorder.

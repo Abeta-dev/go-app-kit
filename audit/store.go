@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -22,6 +23,18 @@ var ErrMissingStore = errors.New("audit: store is required")
 type Store interface {
 	Append(ctx context.Context, event Event) error
 	LastHash(ctx context.Context, tenantID string) (string, error)
+}
+
+// ChainLocker is an optional capability interface implemented by Store adapters
+// (such as PostgreSQL audit/pgstore.Store) that serialize tail lookup and append
+// atomically across multiple replicas using a database-level per-tenant lock
+// (for example, pg_advisory_xact_lock).
+//
+// When LockTenant returns locked=true, the adapter executed fn with a transaction-bound
+// Store and the recorder bypasses in-process tail caching for that call. Returning
+// locked=false falls back to the recorder's per-tenant in-process lock and tail cache.
+type ChainLocker interface {
+	LockTenant(ctx context.Context, tenantID string, fn func(tx Store) error) (locked bool, err error)
 }
 
 // MemoryStore is a thread-safe in-memory implementation of Store suitable for unit
@@ -201,12 +214,23 @@ func WithRecorderSyncFallbackTimeout(d time.Duration) RecorderOption {
 }
 
 // WithHashVersion selects HashVersionV1 or HashVersionV2 (default: HashVersionV2 for NewRecorder).
+// Passing an unsupported version fails closed in NewRecorder with ErrUnsupportedHashVersion.
 func WithHashVersion(v HashVersion) RecorderOption {
 	return func(c *storeRecorderConfig) {
-		if v == HashVersionV1 || v == HashVersionV2 {
-			c.hashVersion = v
-		}
+		c.hashVersion = v
 	}
+}
+
+type tenantLock struct {
+	sem  chan struct{}
+	refs int
+}
+
+type tenantState struct {
+	loaded   bool
+	lastHash string
+	lastTime time.Time
+	lastID   uuid.UUID
 }
 
 type storeRecorder struct {
@@ -215,16 +239,18 @@ type storeRecorder struct {
 	logger              *slog.Logger
 	queueFullPolicy     QueueFullPolicy
 	syncFallbackTimeout time.Duration
-	hashVersion         HashVersion
-	chainSem            chan struct{}
-	loaded              map[string]bool
-	lastHashes          map[string]string
+	codec               hashCodec
+
+	mu     sync.Mutex
+	locks  map[string]*tenantLock
+	states map[string]*tenantState
 }
 
 // NewRecorder creates a driver-agnostic audit Recorder backed by any Store adapter.
 // By default it computes HashVersionV2 chains, loads cold tail hashes from store.LastHash,
-// serializes chain updates under a context-cancelable semaphore, and only advances in-memory
-// tail state after store.Append commits cleanly.
+// serializes chain updates per tenant under context-cancelable ref-counted semaphores
+// (or via Store's optional ChainLocker for multi-replica database serialization), and only
+// advances tail state after store.Append commits cleanly.
 func NewRecorder(store Store, opts ...RecorderOption) (Recorder, error) {
 	if store == nil {
 		return nil, ErrMissingStore
@@ -244,60 +270,85 @@ func NewRecorder(store Store, opts ...RecorderOption) (Recorder, error) {
 		}
 	}
 
+	codec, err := lookupHashCodec(cfg.hashVersion)
+	if err != nil {
+		return nil, err
+	}
+
 	return &storeRecorder{
 		store:               store,
 		pool:                workerpool.New(cfg.workers, cfg.queueSize, workerpool.WithLogger(cfg.logger)),
 		logger:              cfg.logger,
 		queueFullPolicy:     cfg.queueFullPolicy,
 		syncFallbackTimeout: cfg.syncFallbackTimeout,
-		hashVersion:         cfg.hashVersion,
-		chainSem:            make(chan struct{}, 1),
-		loaded:              make(map[string]bool),
-		lastHashes:          make(map[string]string),
+		codec:               codec,
+		locks:               make(map[string]*tenantLock),
+		states:              make(map[string]*tenantState),
 	}, nil
 }
 
-// Record synchronously chains and persists event through the underlying Store.
-func (r *storeRecorder) Record(ctx context.Context, event Event) error {
-	if event.ID == uuid.Nil {
-		event.ID = uuid.New()
+func (r *storeRecorder) acquireTenantLock(ctx context.Context, tenantID string) (func(), error) {
+	r.mu.Lock()
+	tl := r.locks[tenantID]
+	if tl == nil {
+		tl = &tenantLock{sem: make(chan struct{}, 1)}
+		r.locks[tenantID] = tl
 	}
+	tl.refs++
+	r.mu.Unlock()
+
+	releaseRef := func() {
+		r.mu.Lock()
+		tl.refs--
+		if tl.refs == 0 {
+			delete(r.locks, tenantID)
+		}
+		r.mu.Unlock()
+	}
+
+	select {
+	case tl.sem <- struct{}{}:
+		return func() {
+			<-tl.sem
+			releaseRef()
+		}, nil
+	case <-ctx.Done():
+		releaseRef()
+		return nil, ctx.Err()
+	}
+}
+
+func (r *storeRecorder) tenantState(tenantID string) *tenantState {
+	r.mu.Lock()
+	st := r.states[tenantID]
+	if st == nil {
+		st = &tenantState{}
+		r.states[tenantID] = st
+	}
+	r.mu.Unlock()
+	return st
+}
+
+func normalizeMonotonicEvent(st *tenantState, event Event, explicitPrev bool) Event {
 	if event.CreatedAt.IsZero() {
 		event.CreatedAt = time.Now().UTC()
 	}
 	event.CreatedAt = event.CreatedAt.UTC().Truncate(time.Microsecond)
-
-	select {
-	case r.chainSem <- struct{}{}:
-		defer func() { <-r.chainSem }()
-	case <-ctx.Done():
-		return ctx.Err()
+	if event.ID == uuid.Nil {
+		event.ID = uuid.Must(uuid.NewV7())
 	}
-
-	prevHash := event.PrevHash
-	if prevHash == "" {
-		if !r.loaded[event.TenantID] {
-			tail, err := r.store.LastHash(ctx, event.TenantID)
-			if err != nil {
-				return fmt.Errorf("audit: failed to load tail hash: %w", err)
-			}
-			r.lastHashes[event.TenantID] = tail
-			r.loaded[event.TenantID] = true
+	if !explicitPrev && !st.lastTime.IsZero() {
+		if event.CreatedAt.Before(st.lastTime) {
+			event.CreatedAt = st.lastTime
 		}
-		prevHash = r.lastHashes[event.TenantID]
-	}
-
-	var hash string
-	var err error
-	if r.hashVersion == HashVersionV1 {
-		hash = ComputeHash(prevHash, event)
-	} else {
-		hash, err = ComputeHashV2(prevHash, event)
-		if err != nil {
-			return err
+		if event.CreatedAt.Equal(st.lastTime) && bytes.Compare(event.ID[:], st.lastID[:]) <= 0 {
+			event.CreatedAt = st.lastTime.Add(time.Microsecond)
 		}
 	}
+	return event
+}
 
+func buildPreparedEvent(event Event, prevHash, hash, versionTag string) Event {
 	prepared := cloneEvent(event)
 	prepared.PrevHash = prevHash
 	prepared.Hash = hash
@@ -306,17 +357,66 @@ func (r *storeRecorder) Record(ctx context.Context, event Event) error {
 	}
 	prepared.Metadata["prev_hash"] = prevHash
 	prepared.Metadata["hash"] = hash
-	if r.hashVersion == HashVersionV2 {
-		prepared.Metadata["hash_version"] = "v2"
+	prepared.Metadata[MetadataHashVersionKey] = versionTag
+	return prepared
+}
+
+func (r *storeRecorder) recordLocked(ctx context.Context, store Store, st *tenantState, event Event, freshTail bool) error {
+	explicitPrev := event.PrevHash != ""
+	event = normalizeMonotonicEvent(st, event, explicitPrev)
+
+	prevHash := event.PrevHash
+	if !explicitPrev {
+		if freshTail || !st.loaded {
+			tail, err := store.LastHash(ctx, event.TenantID)
+			if err != nil {
+				return fmt.Errorf("audit: failed to load tail hash: %w", err)
+			}
+			st.lastHash = tail
+			st.loaded = true
+		}
+		prevHash = st.lastHash
 	}
 
-	if err := r.store.Append(ctx, prepared); err != nil {
+	hash, err := r.codec.compute(prevHash, event)
+	if err != nil {
+		return err
+	}
+
+	prepared := buildPreparedEvent(event, prevHash, hash, r.codec.tag)
+	if err := store.Append(ctx, prepared); err != nil {
 		return fmt.Errorf("audit: failed to append event: %w", err)
 	}
 
-	r.lastHashes[event.TenantID] = hash
-	r.loaded[event.TenantID] = true
+	if !explicitPrev {
+		st.lastHash = hash
+		st.loaded = true
+		st.lastTime = prepared.CreatedAt
+		st.lastID = prepared.ID
+	}
 	return nil
+}
+
+// Record synchronously chains and persists event through the underlying Store.
+func (r *storeRecorder) Record(ctx context.Context, event Event) error {
+	unlock, err := r.acquireTenantLock(ctx, event.TenantID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	st := r.tenantState(event.TenantID)
+	if event.PrevHash == "" {
+		if locker, ok := r.store.(ChainLocker); ok {
+			locked, lockErr := locker.LockTenant(ctx, event.TenantID, func(tx Store) error {
+				return r.recordLocked(ctx, tx, st, event, true)
+			})
+			if locked {
+				return lockErr
+			}
+		}
+	}
+	return r.recordLocked(ctx, r.store, st, event, false)
 }
 
 // RecordAsync dispatches an audit record into the bounded workerpool according to QueueFullPolicy.

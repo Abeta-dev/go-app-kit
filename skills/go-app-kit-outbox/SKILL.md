@@ -14,7 +14,7 @@ Apply the DDL migrations in order before starting the PostgreSQL outbox store (`
 - `outbox/ddl/002_outbox_concurrency_index.sql` — Creates composite partial index `idx_outbox_poll` for contention-free `SKIP LOCKED` polling and `idx_outbox_aggregate` for entity history lookups.
 - `outbox/ddl/003_outbox_dedupe_key.sql` *(optional)* — Adds `dedupe_key TEXT` and partial unique index `idx_outbox_pending_dedupe_key` when enabling `pgstore.WithDedupeKeySupport(true)`.
 
-> **Driver-Agnostic Ports**: Core `outbox` defines driver-agnostic `RelayStore`, `Enqueuer`, optional `Rescheduler`, and `NewMemoryStore()` so MongoDB, SQLite, or custom backends plug in cleanly. For PostgreSQL, use `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore` (`outbox.NewPGStore` is deprecated since `v0.14.0`, remove in `>= v0.16.0`).
+> **Driver-Agnostic Ports**: Core `outbox` is `pgx`-free and defines driver-agnostic `RelayStore`, `Enqueuer`, optional `Rescheduler`, and `NewMemoryStore()` so MongoDB, SQLite, or custom backends plug in cleanly. For PostgreSQL, use `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore` (legacy `outbox.NewPGStore` / `DBOperator` / `Store` were removed in `v0.18.0`).
 
 ---
 
@@ -27,9 +27,10 @@ import (
 	"context"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/abeta-dev/go-app-kit/outbox"
+	outboxpg "github.com/abeta-dev/go-app-kit/outbox/pgstore"
 )
 
-func CreateInvoiceTx(ctx context.Context, pool *pgxpool.Pool, store outbox.Store, inv Invoice) error {
+func CreateInvoiceTx(ctx context.Context, pool *pgxpool.Pool, store *outboxpg.Store, inv Invoice) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -75,7 +76,7 @@ if err != nil {
 }
 
 relay, err := outbox.NewRelay(outbox.RelayConfig{
-	RelayStore:     store, // accepts any driver-agnostic outbox.RelayStore (or legacy Store)
+	RelayStore:     store, // accepts any driver-agnostic outbox.RelayStore (outbox/pgstore.Store, outbox.MemoryStore, mongo.OutboxStore)
 	Publisher:      myKafkaOrWebhookPublisher, // return outbox.DeferUntil(nextAt, "quiet_hours") to reschedule without incrementing retry_count
 	PollInterval:   500 * time.Millisecond,
 	PublishTimeout: 5 * time.Second,

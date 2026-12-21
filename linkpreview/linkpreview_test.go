@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -654,9 +655,9 @@ func TestFetcherGzipMultistreamAndWireBounds(t *testing.T) {
 		t.Fatalf("expected error on corrupt gzip body")
 	}
 
-	// 5. Unsupported Content-Encoding returns error
-	if _, err := f.Fetch(context.Background(), srv.URL+"/unsupported-enc"); err == nil || !strings.Contains(err.Error(), "unsupported content encoding") {
-		t.Fatalf("expected unsupported content encoding error, got %v", err)
+	// 5. Unsupported Content-Encoding returns ErrUnsupportedContentEncoding
+	if _, err := f.Fetch(context.Background(), srv.URL+"/unsupported-enc"); !errors.Is(err, ErrUnsupportedContentEncoding) {
+		t.Fatalf("expected ErrUnsupportedContentEncoding, got %v", err)
 	}
 }
 
@@ -994,5 +995,88 @@ func BenchmarkExtractHTMLMetadata(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		_ = extractHTMLMetadata(doc)
+	}
+}
+
+func TestURLGuardErrorTaxonomy(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		src  error
+		want error
+	}{
+		{urlguard.ErrBlockedIP, ErrBlockedIP},
+		{urlguard.ErrHostNotAllowed, ErrHostNotAllowed},
+		{urlguard.ErrSchemeNotAllowed, ErrSchemeNotAllowed},
+		{urlguard.ErrTooManyRedirects, ErrTooManyRedirects},
+		{urlguard.ErrResolutionFailed, ErrResolutionFailed},
+		{urlguard.ErrInvalidURL, ErrInvalidURL},
+		{urlguard.ErrUserInfoNotAllowed, ErrUserInfoNotAllowed},
+		{urlguard.ErrURLTooLong, ErrURLTooLong},
+		{urlguard.ErrEmptyURL, ErrEmptyURL},
+	}
+
+	for _, tc := range cases {
+		wrapped := wrapUnsafeURLError(tc.src)
+		if !strings.Contains(wrapped.Error(), ErrUnsafeURL.Error()) {
+			t.Fatalf("expected %q to contain %q", wrapped.Error(), ErrUnsafeURL.Error())
+		}
+		if !errors.Is(wrapped, ErrUnsafeURL) || !errors.Is(wrapped, tc.want) || !errors.Is(wrapped, tc.src) {
+			t.Fatalf("wrapped error %q must satisfy errors.Is for ErrUnsafeURL, %v, and %v", wrapped, tc.want, tc.src)
+		}
+		if got := classifyFetchErr(context.Background(), tc.src); !errors.Is(got, tc.want) {
+			t.Fatalf("classifyFetchErr(%v) = %v, want %v", tc.src, got, tc.want)
+		}
+	}
+
+	otherErr := errors.New("unrelated transport error")
+	if got := wrapUnsafeURLError(otherErr); !errors.Is(got, ErrUnsafeURL) || !errors.Is(got, otherErr) {
+		t.Fatalf("expected fallback ErrUnsafeURL wrap, got %v", got)
+	}
+
+	f, err := NewFetcher()
+	if err != nil {
+		t.Fatalf("NewFetcher: %v", err)
+	}
+	if _, err := f.Fetch(context.Background(), "ftp://example.com/file"); !errors.Is(err, ErrUnsafeURL) || !errors.Is(err, ErrSchemeNotAllowed) {
+		t.Fatalf("expected ErrUnsafeURL + ErrSchemeNotAllowed for ftp://, got %v", err)
+	}
+	if err := f.validateParsedURL(&url.URL{Scheme: "file", Path: "/etc/passwd"}); !errors.Is(err, ErrUnsafeURL) || !errors.Is(err, ErrSchemeNotAllowed) {
+		t.Fatalf("expected ErrUnsafeURL + ErrSchemeNotAllowed for file://, got %v", err)
+	}
+	if _, err := f.Fetch(context.Background(), "http://169.254.169.254/latest/meta-data/"); !errors.Is(err, ErrUnsafeURL) || !errors.Is(err, ErrBlockedIP) {
+		t.Fatalf("expected ErrUnsafeURL + ErrBlockedIP for metadata IP, got %v", err)
+	}
+
+	// PoC 1: DNS error must NOT leak internal cluster DNS resolver IP (e.g. 10.96.0.10:53) in .Error(),
+	// while retaining urlguard.ErrResolutionFailed and *net.DNSError via Unwrap() for server-side logs.
+	dnsCause := fmt.Errorf("%w: %w", urlguard.ErrResolutionFailed, &net.DNSError{
+		Err:    "no such host",
+		Name:   "evil.invalid",
+		Server: "10.96.0.10:53",
+	})
+	sanitized := classifyFetchErr(context.Background(), dnsCause)
+	if !errors.Is(sanitized, ErrUnsafeURL) || !errors.Is(sanitized, ErrResolutionFailed) || !errors.Is(sanitized, urlguard.ErrResolutionFailed) {
+		t.Fatalf("expected ErrUnsafeURL + ErrResolutionFailed + urlguard.ErrResolutionFailed, got %v", sanitized)
+	}
+	if strings.Contains(sanitized.Error(), "10.96.0.10") || strings.Contains(sanitized.Error(), "evil.invalid") {
+		t.Fatalf("internal DNS resolver IP or host leaked in Error(): %q", sanitized.Error())
+	}
+	var unwrappedDNS *net.DNSError
+	if !errors.As(sanitized, &unwrappedDNS) || unwrappedDNS.Server != "10.96.0.10:53" {
+		t.Fatalf("expected *net.DNSError accessible via errors.As for server diagnostics, got %v", unwrappedDNS)
+	}
+
+	// PoC 2: validateParsedURL preserves urlguard.ErrSchemeNotAllowed parity even when WithURLGuardOptions allows ftp
+	ftpFetcher, err := NewFetcher(WithURLGuardOptions(urlguard.WithAllowedSchemes("ftp")))
+	if err != nil {
+		t.Fatalf("NewFetcher ftp: %v", err)
+	}
+	_, ftpErr := ftpFetcher.Fetch(context.Background(), "ftp://example.com/secret.html")
+	if !errors.Is(ftpErr, ErrUnsafeURL) || !errors.Is(ftpErr, ErrSchemeNotAllowed) || !errors.Is(ftpErr, urlguard.ErrSchemeNotAllowed) {
+		t.Fatalf("expected ErrUnsafeURL + ErrSchemeNotAllowed + urlguard.ErrSchemeNotAllowed, got %v", ftpErr)
+	}
+	if strings.Contains(ftpErr.Error(), "secret.html") {
+		t.Fatalf("raw URL leaked in Error(): %q", ftpErr.Error())
 	}
 }

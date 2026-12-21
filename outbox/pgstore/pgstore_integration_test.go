@@ -1,10 +1,9 @@
 //go:build integration
 
-package outbox_test
+package pgstore_test
 
 import (
 	"context"
-	_ "embed"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,13 +21,15 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/abeta-dev/go-app-kit/outbox"
+	outboxpg "github.com/abeta-dev/go-app-kit/outbox/pgstore"
 )
 
-//go:embed ddl/001_outbox_events.sql
-var ddl001 string
-
-//go:embed ddl/002_outbox_concurrency_index.sql
-var ddl002 string
+func readDDL(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "ddl", name))
+	require.NoError(t, err)
+	return string(b)
+}
 
 var (
 	sharedTestPool *pgxpool.Pool
@@ -101,12 +102,12 @@ func getTestPGXPool(t *testing.T) *pgxpool.Pool {
 		}
 
 		// Apply DDL schemas: 001_outbox_events.sql and 002_outbox_concurrency_index.sql
-		if _, err := pool.Exec(ctx, ddl001); err != nil {
+		if _, err := pool.Exec(ctx, readDDL(t, "001_outbox_events.sql")); err != nil {
 			pool.Close()
 			poolInitErr = fmt.Errorf("failed to apply 001_outbox_events.sql: %w", err)
 			return
 		}
-		if _, err := pool.Exec(ctx, ddl002); err != nil {
+		if _, err := pool.Exec(ctx, readDDL(t, "002_outbox_concurrency_index.sql")); err != nil {
 			pool.Close()
 			poolInitErr = fmt.Errorf("failed to apply 002_outbox_concurrency_index.sql: %w", err)
 			return
@@ -137,9 +138,8 @@ func TestOutbox_Postgres_SkipLocked_ConcurrentLeasing(t *testing.T) {
 
 	resetOutboxTable(t, ctx, pool)
 
-	store := outbox.NewPGStore(pool,
-		outbox.WithLeaseDuration(10*time.Second),
-	)
+	store, err := outboxpg.NewStore(pool, outboxpg.WithLeaseDuration(10*time.Second))
+	require.NoError(t, err)
 
 	totalEvents := 100
 	for i := 0; i < totalEvents; i++ {
@@ -206,12 +206,11 @@ func TestOutbox_Postgres_ExpiredVsFreshLease_Refetchability(t *testing.T) {
 
 	resetOutboxTable(t, ctx, pool)
 
-	store := outbox.NewPGStore(pool,
-		outbox.WithLeaseDuration(10*time.Second),
-	)
+	store, err := outboxpg.NewStore(pool, outboxpg.WithLeaseDuration(10*time.Second))
+	require.NoError(t, err)
 
 	eventID := uuid.New()
-	err := store.Insert(ctx, pool, outbox.Event{
+	err = store.Insert(ctx, pool, outbox.Event{
 		ID:            eventID,
 		AggregateType: "invoice",
 		AggregateID:   "inv-101",
@@ -262,12 +261,11 @@ func TestOutbox_Postgres_StrictLeaseFencing_StaleLeaseholder(t *testing.T) {
 
 	resetOutboxTable(t, ctx, pool)
 
-	store := outbox.NewPGStore(pool,
-		outbox.WithLeaseDuration(10*time.Second),
-	)
+	store, err := outboxpg.NewStore(pool, outboxpg.WithLeaseDuration(10*time.Second))
+	require.NoError(t, err)
 
 	eventID := uuid.New()
-	err := store.Insert(ctx, pool, outbox.Event{
+	err = store.Insert(ctx, pool, outbox.Event{
 		ID:            eventID,
 		AggregateType: "payment",
 		AggregateID:   "pay-202",
@@ -335,12 +333,11 @@ func TestOutbox_Postgres_TimeoutAndCancellation_NoDoubleDelivery(t *testing.T) {
 
 	resetOutboxTable(t, ctx, pool)
 
-	store := outbox.NewPGStore(pool,
-		outbox.WithLeaseDuration(30*time.Second),
-	)
+	store, err := outboxpg.NewStore(pool, outboxpg.WithLeaseDuration(30*time.Second))
+	require.NoError(t, err)
 
 	eventID := uuid.New()
-	err := store.Insert(ctx, pool, outbox.Event{
+	err = store.Insert(ctx, pool, outbox.Event{
 		ID:            eventID,
 		AggregateType: "shipment",
 		AggregateID:   "ship-777",
@@ -367,7 +364,7 @@ func TestOutbox_Postgres_TimeoutAndCancellation_NoDoubleDelivery(t *testing.T) {
 	})
 
 	relay1, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:          store,
+		RelayStore:     store,
 		Publisher:      slowPublisher,
 		PublishTimeout: 100 * time.Millisecond,
 		LeaseDuration:  30 * time.Second,
@@ -407,7 +404,7 @@ func TestOutbox_Postgres_TimeoutAndCancellation_NoDoubleDelivery(t *testing.T) {
 	})
 
 	relay2, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:          store,
+		RelayStore:     store,
 		Publisher:      fastPublisher,
 		PublishTimeout: 2 * time.Second,
 		LeaseDuration:  30 * time.Second,
@@ -455,32 +452,9 @@ func TestOutbox_TableNameSanitization_SQLInjection(t *testing.T) {
 
 	for _, badName := range maliciousNames {
 		t.Run("malicious_"+badName, func(t *testing.T) {
-			s := outbox.NewPGStore(pool, outbox.WithTableName(badName))
-
-			// 1. Insert must be rejected
-			err := s.Insert(ctx, pool, outbox.Event{
-				ID:            uuid.New(),
-				AggregateType: "test",
-				AggregateID:   "t-1",
-				EventType:     "test.event",
-				Payload:       []byte(`{}`),
-				Status:        outbox.StatusPending,
-				CreatedAt:     time.Now().UTC(),
-			})
-			assert.ErrorIs(t, err, outbox.ErrInvalidTableName, "Insert with malicious table name must return ErrInvalidTableName")
-
-			// 2. FetchPendingBatch must be rejected
-			events, err := s.FetchPendingBatch(ctx, 10)
-			assert.ErrorIs(t, err, outbox.ErrInvalidTableName, "FetchPendingBatch with malicious table name must return ErrInvalidTableName")
-			assert.Nil(t, events)
-
-			// 3. MarkPublished must be rejected
-			err = s.MarkPublished(ctx, uuid.New())
-			assert.ErrorIs(t, err, outbox.ErrInvalidTableName, "MarkPublished with malicious table name must return ErrInvalidTableName")
-
-			// 4. MarkFailed must be rejected
-			err = s.MarkFailed(ctx, uuid.New(), "err", time.Now(), false)
-			assert.ErrorIs(t, err, outbox.ErrInvalidTableName, "MarkFailed with malicious table name must return ErrInvalidTableName")
+			s, err := outboxpg.NewStore(pool, outboxpg.WithTableName(badName))
+			assert.Nil(t, s)
+			assert.ErrorIs(t, err, outbox.ErrInvalidTableName, "NewStore with malicious table name must return ErrInvalidTableName")
 		})
 	}
 
@@ -497,7 +471,8 @@ func TestOutbox_TableNameSanitization_SQLInjection(t *testing.T) {
 		"custom_schema.events_partition_1",
 	}
 	for _, goodName := range validNames {
-		s := outbox.NewPGStore(pool, outbox.WithTableName(goodName))
+		s, err := outboxpg.NewStore(pool, outboxpg.WithTableName(goodName))
+		require.NoError(t, err)
 		assert.NotNil(t, s)
 	}
 }

@@ -8,8 +8,8 @@ applyTo: "**/*.go"
    - Follow `AGENTS.md` → `docs/ARCHITECTURE.md` → `docs/FLOWS.md` → matching `skills/go-app-kit-<pkg>/SKILL.md` → `docs/CODEGRAPH.md` → targeted `.go` source reads.
 2. **Ports & Adapters + Leaf-Import Isolation**:
    - Keep each of the 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) strictly independent with **zero cross-sibling imports** (`./scripts/check_leaf_imports.sh`).
-   - Lightweight packages (`avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `pdf`, `scheduler`, `storage`) must never import or transitively pull `github.com/jackc/pgx`, `github.com/gin-gonic/gin`, or `github.com/abeta-dev/go-fintech-india`.
-   - PostgreSQL packages (`audit`, `outbox`) may depend on `pgx/v5` only; never import `gin` or `go-fintech-india`.
+   - All 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) must never import or transitively pull `github.com/jackc/pgx`, `github.com/gin-gonic/gin`, or `github.com/abeta-dev/go-fintech-india`.
+   - PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`) may depend on `pgx/v5` only; never import `gin` or `go-fintech-india`.
    - Multi-package composition belongs in `examples/invoice_service`.
 3. **Concurrency, Resource Hygiene & Context Discipline**:
    - Pass `context.Context` as the first parameter for I/O, network, database, or subprocess operations (`noctx`, `context-as-argument`).

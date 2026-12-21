@@ -7,7 +7,7 @@ Guaranteed at-least-once domain event delivery eliminating the dual-write proble
 ## Reference Store vs. Custom Schemas
 
 > [!IMPORTANT]
-> `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore(db, opts...)` is the recommended PostgreSQL adapter for `ddl/001_outbox_events.sql`, `ddl/002_outbox_concurrency_index.sql`, and optional `ddl/003_outbox_dedupe_key.sql` (`outbox.NewPGStore` is deprecated since `v0.14.0`, remove in `>= v0.16.0`).
+> `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore(db, opts...)` is the PostgreSQL adapter for `ddl/001_outbox_events.sql`, `ddl/002_outbox_concurrency_index.sql`, and optional `ddl/003_outbox_dedupe_key.sql` (legacy `outbox.NewPGStore` / `outbox.DBOperator` / `outbox.Store` / `RelayConfig.Store` were removed in `v0.18.0`; core `outbox` is `pgx`-free).
 >
 > Core `outbox` also exposes driver-agnostic ports (`RelayStore`, `Enqueuer`, optional `Rescheduler`), an in-memory `NewMemoryStore()`, `DeferUntil`/`AsDeferUntil` retry-preserving deferral, and `Event.DedupeKey` pending coalescing so MongoDB, SQLite, or custom backends plug in cleanly.
 
@@ -24,7 +24,7 @@ Guaranteed at-least-once domain event delivery eliminating the dual-write proble
 
 ## Why It Is Written Like That
 
-1. **Transactional Atomicity (`DBOperator`)**: The `Store.Insert` method accepts an abstract `DBOperator`, allowing developers to pass an active `pgx.Tx` transaction. If the business entity write rolls back, the outbox event rolls back with it—guaranteeing zero phantom events.
+1. **Transactional Atomicity (`outbox/pgstore.DBOperator`)**: `pgstore.Store.Insert` accepts an abstract `DBOperator`, allowing developers to pass an active `pgx.Tx` transaction. If the business entity write rolls back, the outbox event rolls back with it—guaranteeing zero phantom events.
 2. **Non-Blocking Horizontal Concurrency (`FOR UPDATE SKIP LOCKED`)**: Polling queries execute `SELECT ... FOR UPDATE SKIP LOCKED ORDER BY status ASC, next_retry_at ASC, created_at ASC LIMIT $1`. Multiple workers across horizontally scaled microservice pods poll concurrently without lock contention, thread starvation, or duplicate event processing.
 3. **High-Efficiency Composite Index (`idx_outbox_poll`)**: Provided DDL defines `CREATE INDEX idx_outbox_poll ON outbox_events (status, next_retry_at, created_at)`. As processed and historical events accumulate to millions of records, the composite index eliminates slow table sequential scans and ensures sub-millisecond polling queries.
 4. **Jittered Exponential Backoff & Dead-Lettering**: Failed deliveries calculate the next attempt timestamp (`next_retry_at`) using full-jitter exponential backoff to prevent thundering herds on downstream services. When `max_retries` is reached or when a non-retryable poison pill error (e.g. malformed JSON or schema validation error) is encountered, the record is immediately moved to `StatusDeadLetter` (`"dead_letter"`) and `last_error` is preserved for operational alerting.
@@ -213,7 +213,7 @@ func main() {
         BackoffBase:  1 * time.Second,
         BackoffMax:   30 * time.Second,
         Concurrency:  4, // 4 parallel worker goroutines with FOR UPDATE SKIP LOCKED
-        Store:        outboxStore,
+        RelayStore:   outboxStore,
         Publisher: outbox.PublisherFunc(func(ctx context.Context, e outbox.Event) error {
             // Publish to Kafka, RabbitMQ, SQS, etc.
             return nil

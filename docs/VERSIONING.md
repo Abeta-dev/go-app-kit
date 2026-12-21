@@ -1,14 +1,14 @@
 # Versioning Policy, Leaf-Import Isolation & Deprecation Contract
 
-This document defines the Semantic Versioning contract, the 12-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.17.0`, toolchain baseline: `Go 1.26.0`).
+This document defines the Semantic Versioning contract, the 12-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.18.0`, toolchain baseline: `Go 1.26.0`).
 
 ---
 
-## 1. Semantic Versioning Contract (`v0.17.0`)
+## 1. Semantic Versioning Contract (`v0.18.0`)
 
 `go-app-kit` adheres to [Semantic Versioning 2.0.0](https://semver.org/):
 
-- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.17.0` (built on `github.com/abeta-dev/go-libs` `v0.15.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.11.0`).
+- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.18.0` (built on `github.com/abeta-dev/go-libs` `v0.15.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.11.0`).
 - **Minor Releases (`v0.X.0`)**: Introduce new enterprise application capabilities, package enhancements, or scheduled removals of deprecated symbols whose `N + 2` minor-release deprecation window has elapsed.
 - **Patch Releases (`v0.x.Y`)**: Strictly reserved for backward-compatible bug fixes, security hardening, and performance optimizations. Zero breaking API changes or symbol removals are permitted in patch releases.
 - **Changelog Symbol Parity**: Enforced automatically on every commit by `./scripts/verify_changelog_symbols.sh` and `./scripts/check_version.sh`.
@@ -38,8 +38,13 @@ From Day 1, `go-app-kit` enforces a deterministic, machine-verified **`N + 2` Mi
 | `StatusFailed` | `outbox` | `// Deprecated: Since v0.1.0 (remove in >= v0.8.0). Use StatusDeadLetter instead.` | `v0.1.0` | `v0.8.0` | `outbox.StatusDeadLetter` |
 | `WkhtmlRenderer` | `pdf` | `// Deprecated: Since v0.8.0 (remove in >= v0.10.0). Use ChromiumRenderer or PureGoRenderer instead.` | `v0.8.0` | `v0.10.0` | `pdf.ChromiumRenderer` / `pdf.PureGoRenderer` |
 | `NewWkhtmlRenderer` | `pdf` | `// Deprecated: Since v0.8.0 (remove in >= v0.10.0). Use NewChromiumRenderer or NewPureGoRenderer instead.` | `v0.8.0` | `v0.10.0` | `pdf.NewChromiumRenderer` / `pdf.NewPureGoRenderer` |
-| `NewPGRecorder` | `audit` | `// Deprecated: Since v0.14.0 (remove in >= v0.16.0). Use github.com/abeta-dev/go-app-kit/audit/pgstore.NewRecorder instead.` | `v0.14.0` | `v0.16.0` | `audit/pgstore.NewRecorder` |
-| `NewPGStore` | `outbox` | `// Deprecated: Since v0.14.0 (remove in >= v0.16.0). Use github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore instead.` | `v0.14.0` | `v0.16.0` | `outbox/pgstore.NewStore` |
+
+### `v0.18.0` Migration Notes (`pgx` Removal from Core `audit` & `outbox`)
+
+- `audit.NewPGRecorder`, `audit.DBOperator`, `audit.Config`, `audit.Option`, `audit.WithTableName`, and `audit.WithSyncFallbackTimeout` (previously deprecated in `v0.14.0`, eligible in `>= v0.16.0`) were **removed in `v0.18.0`**. Replace with `github.com/abeta-dev/go-app-kit/audit/pgstore.NewRecorder` (or `audit.NewRecorder` with any `audit.Store`).
+- `outbox.NewPGStore`, `outbox.DBOperator`, `outbox.Store`, `outbox.StoreOption`, `outbox.Dialect`, `outbox.DialectPostgres`, `outbox.WithDialect`, `outbox.WithTableName`, `outbox.WithLeaseDuration`, and `outbox.RelayConfig.Store` (previously deprecated in `v0.14.0`, eligible in `>= v0.16.0`) were **removed in `v0.18.0`**. Replace with `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore` and `outbox.RelayConfig.RelayStore`.
+- Core `audit` and `outbox` now have zero `pgx` transitive dependencies (enforced by `./scripts/check_leaf_imports.sh`). Root `go.mod` continues to list `github.com/jackc/pgx/v5` solely because `audit/pgstore`, `outbox/pgstore`, `examples/invoice_service`, and `outbox/pgstore/pgstore_integration_test.go` remain in the root module (splitting `pgstore` into nested `go.mod` submodules requires a published root release first).
+- Audit chains migrating from v1 to v2 can keep persisted v1 rows untouched and verify the full timeline across the epoch boundary (including paginated compliance queries) using `audit.VerifyChainAcrossEpochs` and `audit.VerifyChainAcrossEpochsFrom(events, prev.LastHash, prev.FinalVersion)` (marking the first v2 row with authenticated `audit.MetadataHashEpochKey: audit.HashEpochV1ToV2`; any monotonic `HashVersion` downgrade fails with `audit.ErrHashVersionDowngrade`).
 
 ---
 
@@ -49,15 +54,15 @@ Every core package in `go-app-kit` is designed as an independent, self-contained
 
 - **Gate 1 — Zero Cross-Package Sibling Coupling**: None of the 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any sibling `github.com/abeta-dev/go-app-kit/*` package across production, internal test, or external test files. Multi-package composition lives exclusively in reference applications such as `examples/invoice_service`.
 - **Gate 2 — Heavy Dependency & Domain Isolation**: Verified via both `go list -deps` and isolated temporary `go.mod` consumer sandboxes (`go mod init` + `go mod edit -replace` + `go mod tidy`):
-  - Importing `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `pdf`, `notifications`, `storage`, or `scheduler` never drags PostgreSQL drivers (`github.com/jackc/pgx`), web frameworks (`github.com/gin-gonic/gin`), or Indian statutory primitives (`github.com/abeta-dev/go-fintech-india`) into a consumer's dependency graph or `go.sum`.
-  - Importing `audit` or `outbox` never drags `github.com/gin-gonic/gin` or `github.com/abeta-dev/go-fintech-india` into a consumer's dependency graph or `go.sum`.
+  - Importing any of the 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) or `storage/storagetest` never drags PostgreSQL drivers (`github.com/jackc/pgx`), web frameworks (`github.com/gin-gonic/gin`), or Indian statutory primitives (`github.com/abeta-dev/go-fintech-india`) into a consumer's dependency graph or `go.sum`.
+  - Importing PostgreSQL driver adapters (`audit/pgstore` or `outbox/pgstore`) never drags `github.com/gin-gonic/gin` or `github.com/abeta-dev/go-fintech-india` into a consumer's dependency graph or `go.sum`.
 
 | Package | Maturity Tier | Measured Coverage | Sibling `go-app-kit` Imports | Forbidden Transitive Dependencies (`check_leaf_imports.sh`) | API Status & Production Guarantee |
 | :--- | :--- | :---: | :---: | :--- | :--- |
-| **`audit`** (+ `audit/pgstore`) | **Stable** | **100.0%** | `0` | Zero `gin`, zero `go-fintech-india` | Compliance audit trail (`Store`, `NewRecorder`, `NewMemoryStore`, `audit/pgstore`), canonical length-prefixed `ComputeHashV2`/`VerifyChainV2` & legacy `ComputeHash`/`VerifyChain`, JSON `ComputeDiff`, append-only trigger DDL. |
+| **`audit`** (+ `audit/pgstore`) | **Stable** | **100.0%** | `0` | Core `audit`: Zero `pgx`, zero `gin`, zero `go-fintech-india` (`audit/pgstore`: zero `gin`, zero `go-fintech-india`) | Driver-agnostic compliance audit trail (`Store`, `ChainLocker`, `NewRecorder`, `NewMemoryStore`, `audit/pgstore`), UUIDv7 monotonic ordering, canonical `UseNumber()` `ComputeHashV2`/`VerifyChainV2`/`VerifyChainAcrossEpochsFrom`, JSON `ComputeDiff`, append-only trigger & advisory-lock DDL. |
 | **`export`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Constant-memory RFC 4180 CSV streaming (`CSVStreamer[T]`, `RenderCSVBytes[T]`, `SanitizeCSVRow`, `StreamHTTP[T]`, `StreamHTTPCompressed[T]`, `NegotiateEncoding`), Brotli/Gzip pool hygiene, Excel UTF-8 BOM, hardened CWE-1236 formula-injection defense. |
 | **`notifications`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Multi-channel broker (`Send`, `SendWithFallback`, `SendAsync`), pure-stdlib RFC 8291/8292 Web Push (`NewWebPushSender`), FCM HTTP v1 (`NewFCMSender`), direct APNs HTTP/2 `.p8` (`NewAPNSSender`), `PushDispatcher`, recipient-timezone `QuietHours` (`IsQuietIn`/`NextAllowedTimeIn`), 24h cascade router, SMTP, Brevo v3, Resend HTTP API (`ResendTag`, `SendWithResult`, PII-free `*ProviderError`), WhatsApp Cloud API, Indian DLT SMS, Slack, and HMAC-SHA256 + Standard Webhooks / Svix verification (`StandardWebhookVerifier`). |
-| **`outbox`** (+ `outbox/pgstore`) | **Stable** | **100.0%** | `0` | Zero `gin`, zero `go-fintech-india` | Driver-agnostic transactional outbox (`RelayStore`, `Enqueuer`, `Rescheduler`, `MemoryStore`, `DeferUntil`, `DedupeKey`, `Relay`) and PostgreSQL `outbox/pgstore` (`SELECT FOR UPDATE SKIP LOCKED`, UUID `lease_token` fencing, full-jitter exponential backoff). |
+| **`outbox`** (+ `outbox/pgstore`) | **Stable** | **100.0%** | `0` | Core `outbox`: Zero `pgx`, zero `gin`, zero `go-fintech-india` (`outbox/pgstore`: zero `gin`, zero `go-fintech-india`) | Driver-agnostic transactional outbox (`RelayStore`, `Enqueuer`, `Rescheduler`, `MemoryStore`, `NormalizeEvent`, `DeferUntil`, `DedupeKey`, `Relay`) and PostgreSQL `outbox/pgstore` (`SELECT FOR UPDATE SKIP LOCKED`, UUID `lease_token` fencing, full-jitter exponential backoff). |
 | **`pdf`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Pluggable `Renderer` (`NewChromiumRenderer` headless Chromium with loopback SSRF guard, `NewPureGoRenderer` zero-dep PDF 1.4 with `RenderLines` & page numbers, legacy `NewWkhtmlRenderer`), bounded concurrency semaphore, and embedded GST Tax Invoice & Receipt templates. |
 | **`storage`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Zero-leak object storage (`Store`, `Copier`, `NewLocalStore` atomic 0600 filesystem, `NewMemoryStore`, dual-scope `NewScopedStore` + zero-RAM `Promote`, `ValidateKey`), SHA-256 content digests, bounded size limits, and attachment-safe HMAC-SHA256 presigned URLs returning `ErrInvalidSignature` on invalid signatures. |
 | **`scheduler`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Distributed & local OS flock/PID lease-fenced periodic job scheduler (`Scheduler`, `LeaseStore`, `LeaseRenewer`, `WithJitter`, `WithLeaseRenewInterval`, `WithReleaseOnComplete`, `NewFileLeaseStore`, `NewMemoryLeaseStore`) with panic recovery and graceful in-flight draining. |

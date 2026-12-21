@@ -10,7 +10,6 @@ import (
 
 	"github.com/abeta-dev/go-app-kit/outbox"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -21,7 +20,7 @@ func TestRelay_ProcessBatch_PanickingPublisher(t *testing.T) {
 
 	evt, err := outbox.NewEvent("Order", "ORD-123", "OrderCreated", map[string]string{"user": "alice"})
 	require.NoError(t, err)
-	err = store.Insert(ctx, nil, *evt)
+	err = store.Enqueue(ctx, *evt)
 	require.NoError(t, err)
 
 	panickingPublisher := outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
@@ -29,7 +28,7 @@ func TestRelay_ProcessBatch_PanickingPublisher(t *testing.T) {
 	})
 
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:          store,
+		RelayStore:     store,
 		Publisher:      panickingPublisher,
 		BatchSize:      10,
 		PollInterval:   50 * time.Millisecond,
@@ -78,8 +77,8 @@ func TestRelay_ProcessBatch_MarkFailedError_DoesNotStallBatch(t *testing.T) {
 	evt2, err := outbox.NewEvent("Order", "ORD-2", "OrderCreated", map[string]string{"id": "2"})
 	require.NoError(t, err)
 
-	require.NoError(t, baseStore.Insert(ctx, nil, *evt1))
-	require.NoError(t, baseStore.Insert(ctx, nil, *evt2))
+	require.NoError(t, baseStore.Enqueue(ctx, *evt1))
+	require.NoError(t, baseStore.Enqueue(ctx, *evt2))
 
 	store := &stallTestStore{
 		mockStore:      baseStore,
@@ -94,7 +93,7 @@ func TestRelay_ProcessBatch_MarkFailedError_DoesNotStallBatch(t *testing.T) {
 	})
 
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:          store,
+		RelayStore:     store,
 		Publisher:      publisher,
 		BatchSize:      10,
 		PollInterval:   50 * time.Millisecond,
@@ -140,12 +139,12 @@ func TestRelay_ProcessBatch_MarkPublishedError_ContinuesBatch_AndSurvivesCancel(
 	require.NoError(t, err)
 	evt2, err := outbox.NewEvent("Order", "ORD-PUB-2", "OrderCreated", map[string]string{"id": "2"})
 	require.NoError(t, err)
-	require.NoError(t, baseStore.Insert(ctx, nil, *evt1))
-	require.NoError(t, baseStore.Insert(ctx, nil, *evt2))
+	require.NoError(t, baseStore.Enqueue(ctx, *evt1))
+	require.NoError(t, baseStore.Enqueue(ctx, *evt2))
 
 	store := &markPubFailOnceStore{mockStore: baseStore, failID: evt1.ID}
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:          store,
+		RelayStore:     store,
 		Publisher:      outbox.PublisherFunc(func(context.Context, outbox.Event) error { return nil }),
 		BatchSize:      10,
 		PublishTimeout: 2 * time.Second,
@@ -215,7 +214,7 @@ func TestRelay_RunWorker_RecoversFromPanic(t *testing.T) {
 	})
 
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:          store,
+		RelayStore:     store,
 		Publisher:      dummyPublisher,
 		BatchSize:      5,
 		PollInterval:   20 * time.Millisecond,
@@ -236,7 +235,7 @@ func TestRelay_RunWorker_TransientPanicDoesNotKillWorker(t *testing.T) {
 	base := newMockStore()
 	evt, err := outbox.NewEvent("Order", "ORD-SURVIVE", "OrderCreated", map[string]string{"ok": "1"})
 	require.NoError(t, err)
-	require.NoError(t, base.Insert(context.Background(), nil, *evt))
+	require.NoError(t, base.Enqueue(context.Background(), *evt))
 
 	store := &panickingStore{mockStore: base}
 	store.panicOnce.Store(true)
@@ -246,7 +245,7 @@ func TestRelay_RunWorker_TransientPanicDoesNotKillWorker(t *testing.T) {
 
 	var published atomic.Int32
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:        store,
+		RelayStore:   store,
 		PollInterval: 15 * time.Millisecond,
 		Concurrency:  1,
 		Publisher: outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
@@ -272,7 +271,7 @@ func TestRelay_PublishContextCappedByLeaseDeadline(t *testing.T) {
 	var hasDeadline bool
 
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:          store,
+		RelayStore:     store,
 		PublishTimeout: 5 * time.Second,
 		LeaseDuration:  60 * time.Second,
 		Publisher: outbox.PublisherFunc(func(ctx context.Context, event outbox.Event) error {
@@ -304,49 +303,10 @@ func TestBackoffWithJitter_HighAttemptsAndMaxInt64Overflow(t *testing.T) {
 	assert.GreaterOrEqual(t, dOverflow, time.Duration(0))
 }
 
-func TestPGStore_InsertAndMark_ZeroTimesAndDBErrors(t *testing.T) {
-	execCalls := 0
-	mockOp := &mockDBOperator{
-		execFunc: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-			execCalls++
-			if execCalls > 1 {
-				return pgconn.CommandTag{}, errors.New("simulated db exec error")
-			}
-			return pgconn.NewCommandTag("INSERT 0 1"), nil
-		},
-	}
-
-	store := outbox.NewPGStore(mockOp)
-	// 1. Insert with zero ScheduledAt and NextRetryAt (and op == nil)
-	err := store.Insert(context.Background(), nil, outbox.Event{
-		ID:            uuid.New(),
-		AggregateType: "Order",
-		AggregateID:   "ORD-ZERO",
-		EventType:     "OrderCreated",
-		Payload:       []byte(`{}`),
-		Status:        outbox.StatusPending,
-	})
-	require.NoError(t, err)
-
-	// 2. MarkPublished DB error
-	err = store.MarkPublished(context.Background(), uuid.New())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to mark outbox event as published")
-
-	// 3. MarkFailed DB error
-	err = store.MarkFailed(context.Background(), uuid.New(), "err", time.Now(), false)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to update failed outbox event")
-}
-
 type nilLeaseStore struct {
 	events       []outbox.Event
 	publishedIDs []uuid.UUID
 	failedIDs    []uuid.UUID
-}
-
-func (n *nilLeaseStore) Insert(ctx context.Context, op outbox.DBOperator, event outbox.Event) error {
-	return nil
 }
 
 func (n *nilLeaseStore) FetchPendingBatch(ctx context.Context, limit int) ([]outbox.Event, error) {
@@ -378,8 +338,8 @@ func TestRelay_ProcessBatch_NilLeaseToken(t *testing.T) {
 	})
 
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:     store,
-		Publisher: publisher,
+		RelayStore: store,
+		Publisher:  publisher,
 	})
 	require.NoError(t, err)
 
@@ -396,8 +356,8 @@ func TestRelay_ProcessBatch_NilLeaseToken(t *testing.T) {
 		return nil
 	})
 	relayCancel, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:     &nilLeaseStore{events: []outbox.Event{*evt1, *evt2}},
-		Publisher: midCancelPublisher,
+		RelayStore: &nilLeaseStore{events: []outbox.Event{*evt1, *evt2}},
+		Publisher:  midCancelPublisher,
 	})
 	require.NoError(t, err)
 	partialCount, err := relayCancel.ProcessBatch(batchCtx)
@@ -408,10 +368,6 @@ func TestRelay_ProcessBatch_NilLeaseToken(t *testing.T) {
 type cancelOnDrainStore struct {
 	cancel context.CancelFunc
 	calls  int
-}
-
-func (c *cancelOnDrainStore) Insert(ctx context.Context, op outbox.DBOperator, event outbox.Event) error {
-	return nil
 }
 
 func (c *cancelOnDrainStore) FetchPendingBatch(ctx context.Context, limit int) ([]outbox.Event, error) {
@@ -444,7 +400,7 @@ func TestRelay_RunWorker_DrainContextCancelled(t *testing.T) {
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
 		BatchSize:    1,
 		PollInterval: 5 * time.Millisecond,
-		Store:        store,
+		RelayStore:   store,
 		Publisher:    publisher,
 	})
 	require.NoError(t, err)

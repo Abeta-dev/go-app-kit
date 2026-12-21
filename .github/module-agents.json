@@ -20,9 +20,9 @@
       ],
       "rules": [
         "100.0% statement coverage across audit and audit/pgstore packages (audit.go, store.go, verify.go, pgstore.go)",
-        "Tamper-evident SHA-256 hash chaining (ComputeHash, ComputeHashV2), constant-time verification (VerifyChain, VerifyChainV2, ResolveEventHashes, ChainVerification), driver-agnostic Store (NewRecorder, MemoryStore, pgstore.NewStore/NewRecorder), and field-level JSON diffing (ComputeDiff)",
+        "Tamper-evident SHA-256 hash chaining (ComputeHash, ComputeHashV2, ComputeHashForVersion), constant-time verification (VerifyChain, VerifyChainV2, VerifyChainAcrossEpochs, ResolveEventHashes, ResolveHashVersion, ChainVerification), driver-agnostic Store (NewRecorder, MemoryStore, pgstore.NewStore/NewRecorder), and field-level JSON diffing (ComputeDiff)",
         "PostgreSQL range-partitioned schema and append-only immutability trigger preservation (audit/ddl/001_audit_logs.sql) with serialized commit-after-persist tail-hash safety",
-        "Zero data races under go test -race across async workerpool recording (NewRecorder, NewPGRecorder, RecordAsync)"
+        "Zero data races under go test -race across async workerpool recording (NewRecorder, RecordAsync)"
       ]
     },
     {

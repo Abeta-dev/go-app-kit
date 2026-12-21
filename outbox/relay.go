@@ -38,8 +38,7 @@ type RelayConfig struct {
 	BackoffBase    time.Duration
 	BackoffMax     time.Duration
 	Concurrency    int        // Number of parallel poller worker goroutines (default: 1)
-	Store          Store      // Legacy Store (satisfies RelayStore; used when RelayStore is nil)
-	RelayStore     RelayStore // Driver-agnostic adapter (takes precedence over Store when both are set)
+	RelayStore     RelayStore // Driver-agnostic outbox persistence adapter
 	Publisher      Publisher
 	Logger         *slog.Logger
 }
@@ -50,9 +49,6 @@ type Relay struct {
 }
 
 func validateConfig(cfg *RelayConfig) error {
-	if cfg.RelayStore == nil {
-		cfg.RelayStore = cfg.Store
-	}
 	if cfg.RelayStore == nil {
 		return ErrMissingStore
 	}

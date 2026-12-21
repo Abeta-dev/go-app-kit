@@ -16,11 +16,12 @@ set -euo pipefail
 #   2. Gate 2 — Heavy Dependency & Domain Isolation per Package:
 #      Verified via both `go list -deps` and isolated temporary `go.mod`
 #      consumer sandboxes:
-#        - avscan, consent, dataport, expirywatch, export, linkpreview, pdf,
-#          notifications, storage, scheduler never pull github.com/jackc/pgx,
-#          github.com/gin-gonic/gin, or github.com/abeta-dev/go-fintech-india
-#          into a consumer's dependency graph or go.sum.
-#        - audit, audit/pgstore, outbox, outbox/pgstore never pull github.com/gin-gonic/gin or
+#        - audit, avscan, consent, dataport, expirywatch, export, linkpreview,
+#          outbox, pdf, notifications, storage, scheduler never pull
+#          github.com/jackc/pgx, github.com/gin-gonic/gin, or
+#          github.com/abeta-dev/go-fintech-india into a consumer's dependency
+#          graph or go.sum.
+#        - audit/pgstore, outbox/pgstore never pull github.com/gin-gonic/gin or
 #          github.com/abeta-dev/go-fintech-india into a consumer's dependency
 #          graph or go.sum.
 #
@@ -73,11 +74,11 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 
 for pkg in "${ALL_CHECKED_PACKAGES[@]}"; do
   case "${pkg}" in
-    avscan|consent|dataport|expirywatch|export|linkpreview|pdf|notifications|storage|storage/storagetest|scheduler)
+    audit|avscan|consent|dataport|expirywatch|export|linkpreview|outbox|pdf|notifications|storage|storage/storagetest|scheduler)
       FORBIDDEN_PATTERN='github\.com/jackc/pgx|github\.com/gin-gonic/gin|github\.com/abeta-dev/go-fintech-india'
       FORBIDDEN_DESC='pgx, gin, go-fintech-india'
       ;;
-    audit|audit/pgstore|outbox|outbox/pgstore)
+    audit/pgstore|outbox/pgstore)
       FORBIDDEN_PATTERN='github\.com/gin-gonic/gin|github\.com/abeta-dev/go-fintech-india'
       FORBIDDEN_DESC='gin, go-fintech-india'
       ;;

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-19
+
+### Added
+- audit: Added v1-to-v2 hash-chain migration, paginated epoch verification, and multi-replica locking primitives (`MetadataHashVersionKey`, `MetadataHashEpochKey`, `HashEpochV1ToV2`, `ResolveHashVersion`, `ComputeHashForVersion`, `VerifyChainAcrossEpochs`, `VerifyChainAcrossEpochsFrom`, `ChainLocker`, `ErrUnsupportedHashVersion`, `ErrHashVersionDowngrade`, plus `ChainVerification.FinalVersion`/`LastHash`) using a cohesive Strategy codec registry, monotonic UUIDv7 event IDs with strictly non-decreasing per-tenant `(CreatedAt, ID)`, per-tenant cancelable ref-counted semaphores, `UseNumber()` canonical JSON round-trip parity across empty maps/`int64 > 2^53`/nested structs, authenticated `MetadataHashEpochKey`, struct-vs-metadata hash conflict checks, fail-closed `WithHashVersion`, and stack-buffered zero-alloc framing, covered by `audit/testdata/v1_chain.json`.
+- audit/pgstore: Added multi-replica PostgreSQL advisory-lock serialization (`TxBeginner`, `WithAdvisoryLock`, `LockTenant` executing `pg_advisory_xact_lock(hashtext(tenant_id))`), `UseNumber()` JSONB decoders (`DecodeJSONMap`, `DecodeDiff`), `ErrMissingDB` alias, non-empty hash filtering in `LastHash`, and tenant chain tail / partition fork-protection indexes in `audit/ddl/001_audit_logs.sql`.
+- outbox: Added `NormalizeEvent` helper (with UTC normalization for all non-zero timestamps) so store adapters (`MemoryStore`, `outbox/pgstore.Store`, and optional submodules) share a single event-defaulting implementation.
+- outbox/pgstore: Added fail-closed `ErrDedupeKeyDisabled` sentinel when `Event.DedupeKey` is supplied without `WithDedupeKeySupport(true)`, unified fetch CTE generation, and standardized `"outbox/pgstore: "` error prefixes across all operations.
+- linkpreview: Added adapter-friendly URL/SSRF and content-encoding taxonomy sentinel errors (`ErrEmptyURL`, `ErrURLTooLong`, `ErrInvalidURL`, `ErrSchemeNotAllowed`, `ErrUserInfoNotAllowed`, `ErrHostNotAllowed`, `ErrBlockedIP`, `ErrResolutionFailed`, `ErrTooManyRedirects`, `ErrUnsupportedContentEncoding`) wrapped via `Unwrap() []error` alongside `ErrUnsafeURL` and the underlying `urlguard.Err*` cause (sanitizing internal DNS resolver IPs and raw redirect URLs out of `.Error()` while preserving `errors.Is`/`errors.As` diagnostics and `urlguard.ErrSchemeNotAllowed` parity).
+
+### Changed
+- outbox/pgstore: Inlined PostgreSQL query, scan, and lease-fencing logic directly into `outbox/pgstore` (`Store`), removing delegation to deprecated `outbox.NewPGStore`.
+- examples/invoice_service: Migrated `InvoiceRequest`, `InvoiceService`, and `NewInvoiceService` from removed `outbox.DBOperator`/`outbox.Store` to `outbox/pgstore.DBOperator` and a local `OutboxStore` interface, decomposed `ProcessInvoice` into focused SRP helpers, unified clock reads, and propagated `outbox.NewEvent` and `SendAsync` errors.
+- governance: Promoted core `audit` and `outbox` to the zero-`pgx` dependency tier in `scripts/check_leaf_imports.sh` (only `audit/pgstore` and `outbox/pgstore` allow `pgx/v5`), scoped `REMOVED_SYMBOLS` per package in `scripts/verify_changelog_symbols.sh`, and added a removed-`v0.18.0`-symbol documentation guardrail in `scripts/check_docs_guardrails.sh`.
+
+### Removed
+- audit: Removed N+2 deprecated PostgreSQL shim (`NewPGRecorder`, `DBOperator`, `Config`, `Option`, `WithTableName`, `WithSyncFallbackTimeout`; deprecated since `v0.14.0`, eligible in `>= v0.16.0`). Use `github.com/abeta-dev/go-app-kit/audit/pgstore.NewRecorder` instead.
+- outbox: Removed N+2 deprecated PostgreSQL shim (`NewPGStore`, `DBOperator`, `Store`, `StoreOption`, `Dialect`, `DialectPostgres`, `WithDialect`, `WithTableName`, `WithLeaseDuration`, and `RelayConfig.Store`; deprecated since `v0.14.0`, eligible in `>= v0.16.0`). Use `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore` and `RelayConfig.RelayStore` instead. Note: root `go.mod` still retains `github.com/jackc/pgx/v5` solely because `audit/pgstore`, `outbox/pgstore`, `examples/invoice_service`, and `outbox/pgstore/pgstore_integration_test.go` live inside the root module.
+
+### Documentation
+- docs: Added `v0.18.0` migration notes in `docs/VERSIONING.md`, updated `README.md`, `AGENTS.md`, `SECURITY.md` (`0.18.x` Active / Current, `v0.18.0`), `docs/{ARCHITECTURE,FLOWS,CODEGRAPH,index.html,llms.txt}`, `llms.txt`, and `skills/go-app-kit-{audit,outbox,linkpreview}/SKILL.md` to `v0.18.0`.
+
 ## [0.17.0] - 2026-12-19
 
 ### Added
