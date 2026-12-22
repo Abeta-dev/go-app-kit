@@ -4,33 +4,49 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [ main, 'feat/**', 'stack/**' ]
+    branches: [main, 'feat/**', 'stack/**']
+  pull_request_review:
+    types: [submitted, edited, dismissed]
 
 permissions:
   contents: read
+  pull-requests: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 concurrency:
-  group: aidlc-gates-${{ github.ref }}
+  group: aidlc-gates-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   hygiene-and-skills:
-    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-hygiene-gate.yml@cae6bc84942e9512873970a0f90482128865638a # v0.4.1
+    if: github.event_name != 'pull_request_review'
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-hygiene-gate.yml@c15687d630ec53e7a01d12aa9345d9c9e06b55e3 # v0.6.0
     with:
       check_llms_parity: true
       check_skills_and_ide_configs: true
 
   wire-parity:
-    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-wire-parity.yml@cae6bc84942e9512873970a0f90482128865638a # v0.4.1
+    if: github.event_name != 'pull_request_review'
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-wire-parity.yml@c15687d630ec53e7a01d12aa9345d9c9e06b55e3 # v0.6.0
     with:
       repo_id: go-app-kit
+      strict_parity: true
+      harness_ref: c15687d630ec53e7a01d12aa9345d9c9e06b55e3
 
   ruthless-pr-audit:
-    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-ruthless-pr-review.yml@cae6bc84942e9512873970a0f90482128865638a # v0.4.1
+    if: github.event_name != 'pull_request_review'
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-ruthless-pr-review.yml@c15687d630ec53e7a01d12aa9345d9c9e06b55e3 # v0.6.0
     with:
       stack: go
       base_ref: origin/main
       fail_on: high
+      harness_ref: c15687d630ec53e7a01d12aa9345d9c9e06b55e3
+
+  pr-review-integrity:
+    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-pr-review-gate.yml@c15687d630ec53e7a01d12aa9345d9c9e06b55e3 # v0.6.0
+    with:
+      pr_number: "${{ github.event.pull_request.number }}"
+      harness_ref: c15687d630ec53e7a01d12aa9345d9c9e06b55e3
