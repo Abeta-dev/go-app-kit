@@ -115,7 +115,15 @@
 /upload/                @umesh0492
 
 # ------------------------------------------------------------------------------
-# 15. @go-app-kit-platform-governance-agent (skills/go-app-kit/SKILL.md)
+# 15. @go-app-kit-privacy-agent (skills/go-app-kit-privacy/SKILL.md)
+#     Zero-dependency DPDP/GDPR data-subject portability exporter (JSON/ZIP with
+#     secret-leak audit guard & MaxBytes cap) and fail-closed legal-hold-aware
+#     ordered idempotent erasure orchestrator.
+# ------------------------------------------------------------------------------
+/privacy/               @umesh0492
+
+# ------------------------------------------------------------------------------
+# 16. @go-app-kit-platform-governance-agent (skills/go-app-kit/SKILL.md)
 #    Cross-package composition (examples/invoice_service), CI/CD workflows,
 #    truth gates, companion skills, documentation, and dependency governance.
 # ------------------------------------------------------------------------------

@@ -10,9 +10,9 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 
 `go-app-kit` sits in the **Application Infrastructure Layer** above `github.com/abeta-dev/go-libs` and alongside `github.com/abeta-dev/go-fintech-india`:
 
-- **14 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 14 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`, `upload`) may import any other sibling package inside `go-app-kit`.
+- **15 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 15 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `privacy`, `scheduler`, `storage`, `upload`) may import any other sibling package inside `go-app-kit`.
 - **Strict Dependency Isolation**: Enforced on every PR by `./scripts/check_leaf_imports.sh` via `go list -deps` and isolated temporary consumer `go.mod` sandboxes.
-- **Ports & Adapters**: Every external boundary (`outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `outbox.Publisher`, `audit.Store`/`Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`/`Copier`/`OptionCopier`/`CrossBucketCopier`/`VerifiedSHA256Store`/`DefaultCacheControlProvider`, `scheduler.LeaseStore`/`LeaseRenewer`, `dataport.JobStore`, `avscan.Scanner`, `linkpreview.Fetcher`, `upload.Store`/`ObjectStore`/`PostPresigner`/`ObjectStatter`/`CacheControlPresigner`/`CacheControlObjectStore`/`AVScanner`/`LegalHoldChecker`) is defined as a minimal Go interface with production (`audit/pgstore`, `outbox/pgstore`, `avscan.ClamAVScanner`, `linkpreview.HTTPFetcher`) and zero-dependency in-memory/local implementations.
+- **Ports & Adapters**: Every external boundary (`outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `outbox.Publisher`, `audit.Store`/`Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`/`Copier`/`OptionCopier`/`CrossBucketCopier`/`VerifiedSHA256Store`/`DefaultCacheControlProvider`, `scheduler.LeaseStore`/`LeaseRenewer`, `dataport.JobStore`, `avscan.Scanner`, `linkpreview.Fetcher`, `upload.Store`/`ObjectStore`/`PostPresigner`/`ObjectStatter`/`CacheControlPresigner`/`CacheControlObjectStore`/`AVScanner`/`LegalHoldChecker`, `privacy.SectionCollector`/`LegalHoldChecker`/`ErasureStep`) is defined as a minimal Go interface with production (`audit/pgstore`, `outbox/pgstore`, `avscan.ClamAVScanner`, `linkpreview.HTTPFetcher`) and zero-dependency in-memory/local implementations.
 - **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.19.0`, `github.com/abeta-dev/go-fintech-india v0.14.0`); local multi-module work uses a caller-owned `go.work`.
 - **Strict `N + 2` Deprecation Contract**: Legacy `pdf.WkhtmlRenderer` / `pdf.NewWkhtmlRenderer` (deprecated since `v0.8.0`, remove in `>= v0.10.0`) is enforced by `./scripts/check_deprecation.sh` and [`docs/VERSIONING.md`](VERSIONING.md). Legacy `audit.NewPGRecorder` and `outbox.NewPGStore` (previously deprecated in `v0.14.0`) were retired in `v0.18.0`.
 
@@ -22,7 +22,7 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 
 ```mermaid
 flowchart TB
-    subgraph "14 Independent Core Packages (Zero Cross-Sibling Imports, Zero pgx, Zero gin, Zero go-fintech-india)"
+    subgraph "15 Independent Core Packages (Zero Cross-Sibling Imports, Zero pgx, Zero gin, Zero go-fintech-india)"
         direction LR
         Outbox["outbox\n(RelayStore + MemoryStore +\nRelay + NormalizeEvent)"]
         Audit["audit\n(Store + ChainLocker + SHA-256 v2\nVerifyChainAcrossEpochsFrom)"]
@@ -38,6 +38,7 @@ flowchart TB
         LinkPrev["linkpreview\n(HTTPFetcher + urlguard SSRF +\nBounded O(n) OpenGraph Parser)"]
         LGTM["lgtmclient\n(ProbeStack + PromQL/LogQL/\nAlertmanager + HostStats)"]
         Upload["upload\n(Pipeline + fileguard + ScanWorker +\nLegal-Hold Fail-Closed GCWorker)"]
+        Privacy["privacy\n(Exporter JSON/ZIP Secret Guard +\nLegalHold + Idempotent Erasure)"]
     end
 
     subgraph "Adapter & Contract Subpackages (Parent Package Only)"
@@ -74,6 +75,7 @@ flowchart TB
 | **`linkpreview`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-linkpreview/SKILL.md`](../skills/go-app-kit-linkpreview/SKILL.md) |
 | **`lgtmclient`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-lgtmclient/SKILL.md`](../skills/go-app-kit-lgtmclient/SKILL.md) |
 | **`upload`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-upload/SKILL.md`](../skills/go-app-kit-upload/SKILL.md) |
+| **`privacy`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-privacy/SKILL.md`](../skills/go-app-kit-privacy/SKILL.md) |
 | **`audit`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
 | **`audit/pgstore`** | Parent `audit` only | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
 | **`outbox`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-outbox/SKILL.md`](../skills/go-app-kit-outbox/SKILL.md) |
@@ -103,6 +105,7 @@ Heavy drivers are isolated in nested Go modules instead of the root module: `mon
 | **`linkpreview`** | `Fetcher` (`Fetch`) | `HTTPFetcher` (`NewFetcher`), `CachedFetcher` (`NewCachedFetcher`) | Built atop `go-libs/urlguard` + Go stdlib only; SSRF validation via `urlguard.Validate` + `SafeDialFunc` (`WithDialFunc`) + `SafeCheckRedirect` + single-label hostname blocking, `WithSkipHosts`/`WithHostPolicy` domain-only fallbacks, bounded LRU positive/negative TTL caching with singleflight coalescing, redirect credential stripping, bounded `</head>` scanning (`MaxBodyBytes`), `SanitizePreview`, `ExtractFirstURL`, and extracted URL re-validation (`http`/`https` only). |
 | **`lgtmclient`** | Concrete `Client` (`New`, `ProbeStack`, `QueryPrometheusInstant`, `QueryLokiLogs`, `ActiveAlerts`, `ReadHostStats`) | Hardened HTTP client (`urlguard.SafeDialContext`, redirect blocking) + `os.OpenRoot` procfs reader | Built atop `go-libs/urlguard` + Go stdlib only; SSRF-safe by default with explicit `WithAllowPrivateNetworks(true)` opt-in for internal clusters, bounded response caps (`DefaultMaxResponseBytes = 2 MiB`), redacted errors, singleflight-cached concurrent `ProbeStack`, and portable `NodeExporter` + injectable `WithProcRoot` fallback host metrics. |
 | **`upload`** | `Store`, `ObjectStore`, `PostPresigner`, `ObjectStatter`, `CacheControlPresigner`, `CacheControlObjectStore`, `AVScanner`, `LegalHoldChecker` | `Pipeline`, `ScanWorker`, `GCWorker`, `MemoryStore`, `AVScannerFunc`, `LegalHoldCheckerFunc` | Built atop `go-libs/fileguard` + Go stdlib only; non-overlapping non-public staging/final/quarantine prefixes, `QuarantineCacheControl` (`"private, no-store"`), R2-safe POST/PUT presign fallback, MIME-vs-extension & percent-traversal blocking, pre-read `ObjectStatter` + bounded `fileguard` verification, fail-closed owner/tenant binding on `Complete`, constant-time SHA-256 verification across promotion and tail-drained `ScanWorker` scans, CAS-race-safe and panic-safe uncommitted object cleanup, and fail-closed legal-hold `GCWorker` (`RunOnce`/`Delete`). |
+| **`privacy`** | `SectionCollector`, `LegalHoldChecker`, `ErasureStep` | `Exporter`, `SectionFunc`, `ErasureOrchestrator`, `LegalHoldCheckFunc`, `StepFunc` | Pure Go standard library; immutable registration-time section/step name capture, streaming `MaxBytes`-bounded section encoding (`ErrExportTooLarge`), streaming JSON token secret-leak auditing (delimited keys, expanded credential set, PEM private-key detection, `ErrSecretLeakDetected` without echoing values), deterministic JSON (with embedded digests) and non-executable `0644` ZipSlip-guarded ZIP archives, optional fail-closed tenant (`WithRequireTenant`/`WithErasureRequireTenant`) and legal-hold wiring (`WithRequireLegalHoldChecker`), per-subject context-cancelable erasure locking, fail-closed `LegalHoldChecker` evaluation (`ErrLegalHoldActive`), and ordered idempotent `ModePseudonymize`/`ModeHardDelete` pipelines with persisted `StepStatus`/`FailedStep`/`PendingSteps` retry recovery and post-erasure hooks. |
 
 ---
 
