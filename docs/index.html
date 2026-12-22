@@ -1234,7 +1234,7 @@
           <div class="stat-lbl">Vulnerabilities (govulncheck)</div>
         </div>
         <div class="stat-card">
-          <div class="stat-val">12</div>
+          <div class="stat-val">13</div>
           <div class="stat-lbl">Core Enterprise Modules</div>
         </div>
         <div class="stat-card">
@@ -1368,6 +1368,13 @@
             </div>
             <div class="module-summary">SSRF-hardened OpenGraph, Twitter Card, and HTML link metadata fetcher atop go-libs/urlguard with bounded head scanning and URL sanitization.</div>
           </div>
+          <div class="module-item">
+            <div class="module-item-top">
+              <span class="module-name">privacy</span>
+              <span class="module-cov">100.0%</span>
+            </div>
+            <div class="module-summary">Zero-dependency DPDP/GDPR data portability exporter (JSON/ZIP with secret-leak audit guard &amp; MaxBytes cap) and fail-closed legal-hold-aware idempotent erasure orchestrator.</div>
+          </div>
         </div>
       </div>
 
@@ -1426,7 +1433,7 @@
     </div>
   </section>
 
-  <!-- 12 Interactive Feature Cards + Companion Spotlight -->
+  <!-- 13 Interactive Feature Cards + Companion Spotlight -->
   <section id="features" class="container" style="padding: 40px 0;">
     <div class="section-head">
       <h2>Core Business Accelerators</h2>
@@ -1437,7 +1444,7 @@
     <div class="filter-bar">
       <input type="text" id="featSearch" class="search-input" aria-label="Search capabilities, algorithms, and exported types" placeholder="🔍 Search capabilities, algorithms, exported types (e.g. GSTIN, SKIP LOCKED, Money, BOM, PresignGet, LeaseStore, DryRun, ClamAV, OpenGraph)...">
       <div class="category-pills">
-        <button class="pill-btn active" onclick="filterFeat('all', this)">All (12 Modules + Companion)</button>
+        <button class="pill-btn active" onclick="filterFeat('all', this)">All (13 Modules + Companion)</button>
         <button class="pill-btn" onclick="filterFeat('persistence', this)">Persistence &amp; Security (outbox, audit, storage, avscan, mongo, storage/s3)</button>
         <button class="pill-btn" onclick="filterFeat('messaging', this)">Messaging, Documents &amp; Previews (notifications, pdf, linkpreview)</button>
         <button class="pill-btn" onclick="filterFeat('export', this)">Streaming, Migration &amp; Scheduling (export, dataport, scheduler)</button>
@@ -1811,6 +1818,36 @@
         </div>
         <div class="feat-action">
           <span style="font-size: 0.8rem; color: var(--text-muted);">SSRF-Hardened Link Previews</span>
+          <button class="feat-btn" onclick="selectCodeTab(0)">View Code ➔</button>
+        </div>
+      </div>
+
+      <!-- 13. privacy -->
+      <div class="feat-card" data-cat="audit" data-keywords="privacy dpdp gdpr portability export json zip secret leak legal hold erasure pseudonymize hard delete idempotent">
+        <div>
+          <div class="feat-header">
+            <div class="feat-title-group">
+              <div class="feat-icon">🛡️</div>
+              <div>
+                <div class="feat-name">privacy</div>
+              </div>
+            </div>
+            <span class="feat-badge">100.0% Coverage</span>
+          </div>
+          <div class="feat-import">
+            <span>import "github.com/abeta-dev/go-app-kit/privacy"</span>
+          </div>
+          <p class="feat-desc">
+            Zero-dependency DPDP/GDPR data portability exporter with fail-closed secret-leak auditing and legal-hold-aware ordered idempotent erasure orchestration.
+          </p>
+          <ul class="feat-highlights">
+            <li><strong>Secret-Leak Audit Guard:</strong> Streaming JSON token inspection blocks built-in and custom secret keys (nested maps, slices, duplicate keys) with <code>ErrSecretLeakDetected</code> before writing any bytes.</li>
+            <li><strong>Deterministic Bounded Bundles:</strong> Enforces <code>WithMaxBytes</code> (25 MiB default) across deterministic <code>FormatJSON</code> bundles and <code>FormatZIP</code> archives (<code>manifest.json</code> + <code>sections/&lt;name&gt;.json</code>) with SHA-256 digests.</li>
+            <li><strong>Fail-Closed Legal Holds &amp; Erasure:</strong> Blocks on active hold or checker error (<code>ErrLegalHoldActive</code>) before any <code>ModePseudonymize</code> / <code>ModeHardDelete</code> step runs, returning partial <code>ErasureReport</code> for safe retry.</li>
+          </ul>
+        </div>
+        <div class="feat-action">
+          <span style="font-size: 0.8rem; color: var(--text-muted);">DPDP/GDPR Export &amp; Erasure</span>
           <button class="feat-btn" onclick="selectCodeTab(0)">View Code ➔</button>
         </div>
       </div>
@@ -2518,6 +2555,12 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
           <tr>
+            <td><strong><code>privacy</code></strong></td>
+            <td>Zero-dependency DPDP/GDPR portability exporter (JSON/ZIP, secret-leak audit guard, <code>MaxBytes</code> cap) &amp; fail-closed legal-hold idempotent erasure orchestrator</td>
+            <td>Zero external</td>
+            <td><span class="badge-pill badge-green">100.0%</span></td>
+          </tr>
+          <tr>
             <td><strong><code>examples/invoice_service</code></strong></td>
             <td>Reference microservice with end-to-end integration test & exact paise math</td>
             <td>Internal integration</td>
@@ -2572,6 +2615,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
             <li><a href="#features">dataport (CSV Migration FSM)</a></li>
             <li><a href="#features">avscan (ClamAV Malware)</a></li>
             <li><a href="#features">linkpreview (SSRF Previews)</a></li>
+            <li><a href="#features">privacy (DPDP/GDPR)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (Companion) ↗</a></li>
           </ul>
         </div>
@@ -2581,7 +2625,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <ul>
             <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (64 Packages · v0.18.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (26 Domain Files · v0.13.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (12 Core + 2 PG Adapters · v0.19.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (13 Core + 2 PG Adapters · v0.19.0)</a></li>
             <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.7.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>

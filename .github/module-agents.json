@@ -239,6 +239,25 @@
       ]
     },
     {
+      "id": "go-app-kit-privacy-agent",
+      "name": "DPDP/GDPR Data Portability & Idempotent Erasure Module Agent",
+      "handle": "@go-app-kit-privacy-agent",
+      "skill": "skills/go-app-kit-privacy/SKILL.md",
+      "owner": "@umesh0492",
+      "paths": [
+        "privacy/"
+      ],
+      "packages": [
+        "./privacy"
+      ],
+      "rules": [
+        "100.0% statement coverage across privacy package (doc.go, types.go, audit_guard.go, exporter.go, erasure.go)",
+        "Zero external dependencies and zero sibling imports verified by scripts/check_leaf_imports.sh",
+        "Fail-closed secret-leak JSON token audit guard (ErrSecretLeakDetected) without secret-value echoing, hard MaxBytes bounds (ErrExportTooLarge), and deterministic JSON/ZIP portability exports",
+        "Fail-closed legal hold evaluation (ErrLegalHoldActive on held=true or checker errors before any mutating step runs), ordered ModePseudonymize/ModeHardDelete idempotent steps with partial ErasureReport recovery, and zero data races under go test -race"
+      ]
+    },
+    {
       "id": "go-app-kit-mongo-agent",
       "name": "MongoDB Adapter Submodule Agent",
       "handle": "@go-app-kit-mongo-agent",
@@ -288,7 +307,7 @@
         "./examples/invoice_service"
       ],
       "rules": [
-        "100.0% statement coverage across examples/invoice_service, all 12 core packages, and adapter subpackages (./scripts/check_coverage.sh)",
+        "100.0% statement coverage across examples/invoice_service, all 13 core packages, and adapter subpackages (./scripts/check_coverage.sh)",
         "Bash 3.2 static compatibility across all scripts/*.sh (./scripts/test_bash_compat.sh)",
         "Version, symbol inventory, and dependency truth gates (go-libs v0.18.0, go-fintech-india v0.13.0, zero replace directives in go.mod)",
         "SHA-pinned GitHub Actions with least-privilege permissions, Node 24 runtime enforcement, and fork-safe GitHub Agents (.github/copilot-instructions.md, .github/instructions/, .github/agents/, copilot-setup-steps.yml, ai-pr-review.yml, issue-triage.yml)"

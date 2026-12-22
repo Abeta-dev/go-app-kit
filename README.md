@@ -15,7 +15,7 @@
 
 **Production-grade enterprise application and domain accelerator kit for Go.**
 
-While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero-dependency microservice systems engineering (resilience, concurrency pools, rate limiting, SRE golden signals), **`go-app-kit`** delivers 12 core enterprise application infrastructure packages: **transactional outbox with PostgreSQL DDL, PDF document generation with GST invoice templates, multi-channel notifications (SMTP, WhatsApp, SMS, Slack, Webhooks, 24h cascade router), partitioned compliance audit logging, streaming data exports, zero-leak object storage with HMAC-SHA256 presigned URLs, distributed & local OS flock lease-fenced periodic job scheduling, document/license expiry compliance evaluation, DPDP/GDPR digital consent receipts, staged CSV data migration with FSM-enforced commit/rollback lifecycles, zero-dependency pluggable ClamAV malware scanning, and SSRF-hardened OpenGraph/HTML link metadata previews** (composing seamlessly with statutory companion [`go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)).
+While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero-dependency microservice systems engineering (resilience, concurrency pools, rate limiting, SRE golden signals), **`go-app-kit`** delivers 13 core enterprise application infrastructure packages: **transactional outbox with PostgreSQL DDL, PDF document generation with GST invoice templates, multi-channel notifications (SMTP, WhatsApp, SMS, Slack, Webhooks, 24h cascade router), partitioned compliance audit logging, streaming data exports, zero-leak object storage with HMAC-SHA256 presigned URLs, distributed & local OS flock lease-fenced periodic job scheduling, document/license expiry compliance evaluation, DPDP/GDPR digital consent receipts, staged CSV data migration with FSM-enforced commit/rollback lifecycles, zero-dependency pluggable ClamAV malware scanning, SSRF-hardened OpenGraph/HTML link metadata previews, and zero-dependency DPDP/GDPR data portability export & legal-hold-aware idempotent erasure** (composing seamlessly with statutory companion [`go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)).
 
 ---
 
@@ -42,7 +42,8 @@ While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero
 │   ├── consent/       Consent Ledger     │  │                                   │
 │   ├── dataport/      CSV Migration FSM  │  │                                   │
 │   ├── avscan/        ClamAV Malware     │  │                                   │
-│   └── linkpreview/   SSRF Link Previews │  │                                   │
+│   ├── linkpreview/   SSRF Link Previews │  │                                   │
+│   └── privacy/       DPDP/GDPR Privacy  │  │                                   │
 └────────────────────┬────────────────────┘  └───────────────────────────────────┘
                      │ builds upon
                      ▼
@@ -78,7 +79,7 @@ go work init ./go-app-kit ./go-libs
 With `go.work` in place, any changes in `go-libs` are immediately reflected in `go-app-kit` during compilation, testing, and debugging.
 
 ### Standard Distribution & Versioning Contract
-`go-app-kit` contains no local `replace` directives. Published builds resolve `github.com/abeta-dev/go-libs` and `github.com/abeta-dev/go-fintech-india` from the Go proxy. The repository's immutable release and isolated-consumer verification are documented in [Release Baseline](docs/RELEASE_BASELINE.md), and the 12-Package Leaf-Import Isolation Matrix and strict **`N + 2` Minor-Release Deprecation Window Policy** are documented in [Versioning Policy](docs/VERSIONING.md).
+`go-app-kit` contains no local `replace` directives. Published builds resolve `github.com/abeta-dev/go-libs` and `github.com/abeta-dev/go-fintech-india` from the Go proxy. The repository's immutable release and isolated-consumer verification are documented in [Release Baseline](docs/RELEASE_BASELINE.md), and the 13-Package Leaf-Import Isolation Matrix and strict **`N + 2` Minor-Release Deprecation Window Policy** are documented in [Versioning Policy](docs/VERSIONING.md).
 
 ### Concurrency Architecture & Dependency on `go-libs/workerpool`
 `go-app-kit`'s asynchronous background execution in `notifications` (async multi-channel fan-out) and `audit` (asynchronous audit log ingestion) imports [`go-libs/workerpool`](https://github.com/abeta-dev/go-libs/tree/main/workerpool) directly. It leverages bounded concurrency, graceful draining, panic resilience, and Prometheus saturation metrics without maintaining any duplicated forks.
@@ -395,6 +396,28 @@ _, _ = preview, err
 
 ---
 
+### 13. `privacy` - DPDP/GDPR Data Portability Exporter & Legal-Hold-Aware Erasure
+Zero-dependency data-subject portability export (`Exporter`, `SectionCollector`, `SectionFunc`) and ordered idempotent erasure orchestration (`ErasureOrchestrator`, `LegalHoldChecker`, `ErasureStep`, `StepFunc`) built purely on the Go standard library:
+- **Fail-Closed Secret-Leak Audit Guard & Bounded Output (`NewExporter`, `Export`)**: Executes registered section collectors in deterministic registration order, iteratively audits every serialized JSON key (nested maps, slices, duplicate keys, camel/snake/kebab variants, and Unicode format-char smuggling) against `DefaultForbiddenKeys()` + `WithForbiddenKeys(...)` failing closed with `ErrSecretLeakDetected` without echoing secret values, enforces hard `WithMaxBytes` caps (`DefaultMaxExportBytes` 25 MiB, `ErrExportTooLarge`), and writes atomic deterministic `FormatJSON` bundles or `FormatZIP` archives (`manifest.json` + sanitized `sections/<name>.json`) returning `ExportManifest` with SHA-256 digests.
+- **Fail-Closed Legal Holds & Ordered Idempotent Erasure (`NewErasureOrchestrator`, `Erase`)**: Evaluates every `LegalHoldChecker` before any mutation (`held == true` or checker error blocks with `ErrLegalHoldActive`), executes ordered `ModePseudonymize` and `ModeHardDelete` steps, returns partial `ErasureReport` progress on step failure for safe idempotent retry, and invokes `WithOnStepComplete` / `WithOnComplete` hooks for audit logging, job cancellation, or session revocation.
+
+```go
+import "github.com/abeta-dev/go-app-kit/privacy"
+
+exp, _ := privacy.NewExporter(privacy.WithFormat(privacy.FormatZIP))
+_ = exp.Register(privacy.NewSectionFunc("profile", collectProfile))
+manifest, err := exp.Export(ctx, privacy.Subject{ID: "user-1", TenantID: "t-1"}, &buf)
+_, _ = manifest, err
+
+orch, _ := privacy.NewErasureOrchestrator(privacy.WithLegalHoldCheckers(checkDisputes))
+_ = orch.RegisterStep(privacy.NewStepFunc("pseudonymize_msgs", privacy.ModePseudonymize, pseudoMsgs))
+_ = orch.RegisterStep(privacy.NewStepFunc("delete_prefs", privacy.ModeHardDelete, deletePrefs))
+report, err := orch.Erase(ctx, privacy.Subject{ID: "user-1", TenantID: "t-1"})
+_, _ = report, err
+```
+
+---
+
 ### Optional Adapter Submodules
 
 Heavy third-party drivers never enter the root module. They ship as separate Go modules (own `go.mod`, versioned with nested-module tags such as `mongo/vX.Y.Z`) that implement the core ports:
@@ -451,6 +474,7 @@ if fintech.IsValidAadhaar("234567890128") {
 | **Staged CSV Data Migrations** | `go-app-kit/dataport` | Bounded CSV dry-run validation with 1-based row exceptions, FSM-enforced `dry_run -> committed -> rolled_back` transitions, and reversible batch rollbacks. |
 | **Upload Malware Scanning** | `go-app-kit/avscan` | Zero-dependency ClamAV TCP (`zPING`/`zINSTREAM`) scanner port with fail-closed defaults, bounded streaming, and immediate `context.AfterFunc` cancellation. |
 | **Safe Rich Link Previews** | `go-app-kit/linkpreview` | SSRF-hardened OpenGraph/HTML metadata fetcher atop `go-libs/urlguard` with bounded `</head>` reads, redirect header stripping, and extracted URL sanitization. |
+| **DPDP/GDPR Export & Erasure** | `go-app-kit/privacy` | Zero-dependency deterministic JSON/ZIP portability exporter with fail-closed secret-leak JSON auditing & byte caps, plus fail-closed legal-hold-aware ordered idempotent erasure orchestration. |
 
 ---
 
@@ -488,6 +512,7 @@ Coverage across packages in `go-app-kit` is measured using Go's statement-level 
 | `dataport` | Staged CSV data migration with dry-run validation, FSM lifecycle transitions & reversible rollbacks | **100.0%** |
 | `avscan` | Zero-dependency pluggable malware/antivirus scanner (ClamAV TCP `zPING`/`zINSTREAM`, fail-closed defaults, `NoopScanner`, `FuncScanner`) | **100.0%** |
 | `linkpreview` | SSRF-hardened OpenGraph/HTML link metadata fetcher atop `go-libs/urlguard` with bounded `</head>` scanning & URL sanitization | **100.0%** |
+| `privacy` | Zero-dependency DPDP/GDPR data portability exporter (JSON/ZIP, secret-leak audit guard, `MaxBytes` cap) & fail-closed legal-hold idempotent erasure orchestrator | **100.0%** |
 | `examples/invoice_service` | Reference microservice with end-to-end integration test & exact paise math | **100.0%** |
 | **Total Statement Coverage** | **Cumulative across all packages** | **100.0%** |
 
@@ -513,6 +538,7 @@ Coverage across packages in `go-app-kit` is measured using Go's statement-level 
 | **`go-app-kit-dataport`** | [`skills/go-app-kit-dataport/SKILL.md`](skills/go-app-kit-dataport/SKILL.md) | Staged CSV data migration & reversible lifecycle FSM (`Engine[T]`, `DryRun`, `Commit`, `Rollback`, `NewLifecycleMachine`, `MemoryJobStore`) |
 | **`go-app-kit-avscan`** | [`skills/go-app-kit-avscan/SKILL.md`](skills/go-app-kit-avscan/SKILL.md) | Zero-dependency pluggable malware/antivirus scanner (`Scanner`, `ClamAVScanner`, `NewClamAVScanner`, `zPING`/`zINSTREAM`, `NoopScanner`, `FuncScanner`) |
 | **`go-app-kit-linkpreview`** | [`skills/go-app-kit-linkpreview/SKILL.md`](skills/go-app-kit-linkpreview/SKILL.md) | SSRF-hardened OpenGraph/HTML link metadata fetcher (`Fetcher`, `HTTPFetcher`, `NewFetcher`, `Preview`, `go-libs/urlguard` dial/redirect/URL guards) |
+| **`go-app-kit-privacy`** | [`skills/go-app-kit-privacy/SKILL.md`](skills/go-app-kit-privacy/SKILL.md) | Zero-dependency DPDP/GDPR data portability exporter (`Exporter`, `FormatJSON`/`FormatZIP`, secret-leak audit guard) & fail-closed legal-hold-aware idempotent erasure (`ErasureOrchestrator`, `LegalHoldChecker`, `ErasureStep`) |
 
 Machine-readable LLM context index: [`llms.txt`](llms.txt) (published at [`https://abeta-dev.github.io/go-app-kit/llms.txt`](https://abeta-dev.github.io/go-app-kit/llms.txt)).
 
@@ -524,7 +550,7 @@ Machine-readable LLM context index: [`llms.txt`](llms.txt) (published at [`https
 | :--- | :--- | :--- | :--- |
 | **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.18.0`) | Low-level microservice systems engineering (64 foundational packages: `workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `etag`, `sse`, `urlguard`, `fileguard`, `oauthstate`, `revocation`, `tokenmgr`, `batcher`, `runtimesettings`, `idgen`, `buildinfo`, `loopbackguard`, `tenantguard`, `featureflag`, `impersonation`, `piimask`, `cryptoutil`, `fieldcrypto`, `configlayer`, `markdownutil`, `ginmw`, `httpmw`, `httpclient`, `db`, `sqlite`, `rbac`, `jwks`, `telemetry`, `logger`) | [`abeta-dev.github.io/go-libs`](https://abeta-dev.github.io/go-libs/) | [`pkg.go.dev/github.com/abeta-dev/go-libs`](https://pkg.go.dev/github.com/abeta-dev/go-libs) |
 | **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.13.0`) | Zero-dependency Indian FinTech & statutory compliance engine (26 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff $D_5$, IFSC, VPA/UPI, overflow-safe `Money` paise math, stateless & inclusive GST/CGST Rule 35/Section 170 rounding & GST 2.0 `GSTSlab40`, TDS incl. `CalculateBaseTDS`/Section 194R/Rule 119A(c) & FY-aware thresholds, ITA 1961 ↔ ITA 2025 `taxref`, EPF/ESIC, Form 24Q, Tally Prime XML, PII redaction, FY & AP/AR aging) | [`abeta-dev.github.io/go-fintech-india`](https://abeta-dev.github.io/go-fintech-india/) | [`pkg.go.dev/github.com/abeta-dev/go-fintech-india`](https://pkg.go.dev/github.com/abeta-dev/go-fintech-india) |
-| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.19.0`) | Enterprise application infrastructure (12 core packages + `audit/pgstore` & `outbox/pgstore` adapters: driver-agnostic `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Web Push VAPID/FCM HTTP v1/direct APNs HTTP/2 `.p8`/Resend/Brevo/Standard Webhooks & Svix/24h cascade/quiet hours, compliance `audit` with SHA-256 `ComputeHashV2`/`VerifyChainV2`, streaming CSV `export`, `CacheControl`/`CrossBucketCopier`/atomic/dual-scope/presigned `storage`, jittered lease-renewing `scheduler`, `expirywatch`, `consent` ledger, staged CSV migration `dataport`, zero-dep ClamAV `avscan`, and SSRF-hardened `linkpreview`) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
+| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.19.0`) | Enterprise application infrastructure (13 core packages + `audit/pgstore` & `outbox/pgstore` adapters: driver-agnostic `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Web Push VAPID/FCM HTTP v1/direct APNs HTTP/2 `.p8`/Resend/Brevo/Standard Webhooks & Svix/24h cascade/quiet hours, compliance `audit` with SHA-256 `ComputeHashV2`/`VerifyChainV2`, streaming CSV `export`, `CacheControl`/`CrossBucketCopier`/atomic/dual-scope/presigned `storage`, jittered lease-renewing `scheduler`, `expirywatch`, `consent` ledger, staged CSV migration `dataport`, zero-dep ClamAV `avscan`, SSRF-hardened `linkpreview`, and zero-dep DPDP/GDPR `privacy`) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
 | **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.7.0`) | Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices | [`abeta-dev.github.io/cloud-native-observability`](https://abeta-dev.github.io/cloud-native-observability/) | [`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability) |
 
 ---
@@ -562,7 +588,7 @@ make lint
 make vulncheck
 ```
 
-- **Leaf-Import & Dependency Isolation Gate ([`scripts/check_leaf_imports.sh`](scripts/check_leaf_imports.sh))**: Guarantees zero cross-package sibling coupling across all 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies in isolated temporary `go.mod` sandboxes that importing any of the 12 core packages never pulls `pgx`, `gin`, or `go-fintech-india` into a consumer's dependency graph or `go.sum`, and importing `audit/pgstore` or `outbox/pgstore` never pulls `gin` or `go-fintech-india`.
+- **Leaf-Import & Dependency Isolation Gate ([`scripts/check_leaf_imports.sh`](scripts/check_leaf_imports.sh))**: Guarantees zero cross-package sibling coupling across all 13 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `privacy`, `scheduler`, `storage`) and verifies in isolated temporary `go.mod` sandboxes that importing any of the 13 core packages never pulls `pgx`, `gin`, or `go-fintech-india` into a consumer's dependency graph or `go.sum`, and importing `audit/pgstore` or `outbox/pgstore` never pulls `gin` or `go-fintech-india`.
 - **Strict `N + 2` Minor-Release Deprecation Window Gate ([`scripts/check_deprecation.sh`](scripts/check_deprecation.sh) & [`docs/VERSIONING.md`](docs/VERSIONING.md))**: Enforces that every `// Deprecated:` annotation in non-test `.go` files follows `// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.` with at least a 2-minor-release deprecation window (`N + 2`), and verifies against the previous Git release tag that no deprecated symbol is removed before `CHANGELOG.md` reaches `>= vA.B.C`.
 
 ---
