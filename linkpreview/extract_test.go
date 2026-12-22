@@ -1,6 +1,7 @@
 package linkpreview
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -144,6 +145,21 @@ func TestExtractFirstURL(t *testing.T) {
 			name: "first of multiple urls returned",
 			text: "First https://first.example.com/1 then https://second.example.com/2",
 			want: "https://first.example.com/1",
+		},
+		{
+			name: "balanced curly braces preserved and unmatched trailing brace stripped",
+			text: "Template {https://example.com/items/{id}}.",
+			want: "https://example.com/items/{id}",
+		},
+		{
+			name: "skips backslash and out-of-range ports to find next valid url",
+			text: `Bad https://foo\bar/x and https://example.com:99999/bad and https://example.com:0/bad then https://valid.example.com:443/ok`,
+			want: "https://valid.example.com:443/ok",
+		},
+		{
+			name: "linear O(n) pathological trailing closers stripped quickly",
+			text: "Pathological https://example.com/ok" + strings.Repeat(")", 50_000),
+			want: "https://example.com/ok",
 		},
 	}
 

@@ -129,10 +129,23 @@ func TestFetcherSkipHostsValidation(t *testing.T) {
 		"https://example.com",
 		"example.com/path",
 		"example.com:443",
+		"[2001:4860:4860::8888]:443",
+		"fe80::1%eth0",
 		"*.example.com",
 		"bad host.com",
 		"bad\x00host.com",
+		"bad\u202ehost.com",
+		"bad\xffhost.com",
+		"bad\u00a0host.com",
 		"example.com?q=1",
+		"example.com#frag",
+		"example.com%20",
+		"example.com[1]",
+		"-bad.example.com",
+		"bad-.example.com",
+		"216.34",
+		"184.216.34",
+		strings.Repeat("a", 64) + ".com",
 		`example.com\foo`,
 	}
 	for _, host := range invalid {
@@ -143,13 +156,19 @@ func TestFetcherSkipHostsValidation(t *testing.T) {
 		})
 	}
 
-	// Blank entries are ignored and duplicates/case/leading-trailing dots normalize cleanly.
-	f, err := NewFetcher(WithSkipHosts("", "   ", "Example.COM.", ".example.com", "Sub.Org"))
+	// Blank entries are ignored; duplicates/case/dots/IPv6/IPv4-mapped IPv6 normalize cleanly.
+	f, err := NewFetcher(WithSkipHosts("", "   ", "Example.COM.", ".example.com", "Sub.Org", "münchen.de", "[::ffff:93.184.216.34]", "[2001:4860:4860::8888]"))
 	if err != nil {
 		t.Fatalf("expected valid normalized skip hosts, got %v", err)
 	}
-	if len(f.skipHosts) != 2 || f.skipHosts[0] != "example.com" || f.skipHosts[1] != "sub.org" {
-		t.Fatalf("unexpected normalized skipHosts: %v", f.skipHosts)
+	want := []string{"example.com", "sub.org", "münchen.de", "93.184.216.34", "2001:4860:4860::8888"}
+	if len(f.skipHosts) != len(want) {
+		t.Fatalf("unexpected normalized skipHosts: got %v want %v", f.skipHosts, want)
+	}
+	for i := range want {
+		if f.skipHosts[i] != want[i] {
+			t.Fatalf("skipHosts[%d] = %q, want %q", i, f.skipHosts[i], want[i])
+		}
 	}
 }
 
@@ -304,6 +323,98 @@ func TestFetcherWithSkipHostsAndHostPolicy(t *testing.T) {
 	if pNormal.Title != "Scraped From Server" || dialCalls.Load() != 1 {
 		t.Fatalf("expected normal HTTP fetch, got %+v calls=%d", pNormal, dialCalls.Load())
 	}
+
+	// IPv4 dot-suffix spoofing must NEVER match IP targets; IPv4-mapped IPv6 matches canonical IPv4;
+	// domain ending in IP pattern must NEVER suffix-match an IP pattern.
+	ipSkipFetcher, err := NewFetcher(
+		WithURLGuardOptions(urlguard.WithResolver(publicResolver)),
+		WithDialFunc(countingDial),
+		WithSkipHosts("93.184.216.34"),
+	)
+	if err != nil {
+		t.Fatalf("NewFetcher ip skip: %v", err)
+	}
+	if ipSkipFetcher.matchesSkipHost("93.184.216.99") {
+		t.Fatalf("IPv4 target must never match a different IP pattern")
+	}
+	if ipSkipFetcher.matchesSkipHost("sub.93.184.216.34") {
+		t.Fatalf("domain must never suffix-match an IP literal pattern")
+	}
+	dialCalls.Store(0)
+	pIP, err := ipSkipFetcher.Fetch(context.Background(), "http://[::ffff:93.184.216.34]:8443/doc")
+	if err != nil {
+		t.Fatalf("Fetch IPv4-mapped IPv6 skip: %v", err)
+	}
+	if pIP.SiteName != "93.184.216.34" || dialCalls.Load() != 0 {
+		t.Fatalf("expected IPv4-mapped IPv6 to match canonical IPv4 skip with 0 dials, got %+v calls=%d", pIP, dialCalls.Load())
+	}
+
+	// Redirect bypass defense: HTTP redirect to a skipped host MUST stop before dialing the skipped target!
+	redirTargets := map[string]string{
+		"/to-domain": "http://WALLED.ORG./secret",
+		"/to-port":   "http://walled.org:8443/secret",
+		"/to-ipv6":   "http://[2001:4860:4860::8888]/secret",
+	}
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if loc, ok := redirTargets[r.URL.Path]; ok {
+			http.Redirect(w, r, loc, http.StatusFound)
+			return
+		}
+		t.Errorf("unexpected outbound request to skipped redirect target: %s%s", r.Host, r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer redirSrv.Close()
+
+	var (
+		redirDials atomic.Int32
+		redirMu    sync.Mutex
+		redirAddrs []string
+	)
+	redirFetcher, err := NewFetcher(
+		WithURLGuardOptions(urlguard.WithResolver(publicResolver)),
+		WithDialFunc(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			redirDials.Add(1)
+			redirMu.Lock()
+			redirAddrs = append(redirAddrs, addr)
+			redirMu.Unlock()
+			return (&net.Dialer{}).DialContext(ctx, network, redirSrv.Listener.Addr().String())
+		}),
+		WithSkipHosts("walled.org", "2001:4860:4860::8888"),
+	)
+	if err != nil {
+		t.Fatalf("NewFetcher redirect skip: %v", err)
+	}
+	for _, tc := range []struct {
+		path     string
+		wantURL  string
+		wantSite string
+	}{
+		{path: "/to-domain", wantURL: "http://walled.org/secret", wantSite: "walled.org"},
+		{path: "/to-port", wantURL: "http://walled.org:8443/secret", wantSite: "walled.org"},
+		{path: "/to-ipv6", wantURL: "http://[2001:4860:4860::8888]/secret", wantSite: "2001:4860:4860::8888"},
+	} {
+		got, err := redirFetcher.Fetch(context.Background(), "http://short.example.com"+tc.path)
+		if err != nil {
+			t.Fatalf("redirect skip %s: %v", tc.path, err)
+		}
+		if got.URL != tc.wantURL || got.SiteName != tc.wantSite {
+			t.Fatalf("redirect skip %s: got %+v, want URL=%q Site=%q", tc.path, got, tc.wantURL, tc.wantSite)
+		}
+	}
+	redirMu.Lock()
+	gotRedirAddrs := append([]string(nil), redirAddrs...)
+	redirMu.Unlock()
+	if redirDials.Load() == 0 {
+		t.Fatalf("expected initial shortener request to dial once")
+	}
+	for _, a := range gotRedirAddrs {
+		if a != "93.184.216.34:80" {
+			t.Fatalf("redirect skip dialed unexpected skipped target %q (all=%v)", a, gotRedirAddrs)
+		}
+	}
+	if (&skipHostRedirectError{}).Error() == "" {
+		t.Fatalf("skipHostRedirectError.Error() must be non-empty")
+	}
 }
 
 func TestSanitizePreview(t *testing.T) {
@@ -386,8 +497,22 @@ func TestSanitizePreview(t *testing.T) {
 		t.Fatalf("valid preview fields were unexpectedly altered: %+v", valid)
 	}
 
-	// ContentType containing BiDi/control characters is cleared.
+	// ContentType containing BiDi/control characters or invalid UTF-8 is cleared; invalid UTF-8 URLs & vbscript/scheme-relative cleared.
 	if ct := SanitizePreview(Preview{ContentType: "text/html\r\nX-Injected: 1"}).ContentType; ct != "" {
 		t.Fatalf("expected CRLF ContentType cleared, got %q", ct)
+	}
+	unsafeExtra := SanitizePreview(Preview{
+		URL:          "https://example.com/\xffbad",
+		CanonicalURL: "//evil.example.com/scheme-relative",
+		ImageURL:     "vbscript:msgbox(1)",
+		FaviconURL:   "https://example.com/ok\xff.ico",
+		Title:        strings.Repeat("🚀", DefaultMaxTitleLength+10),
+		ContentType:  "text/html\xff",
+	})
+	if unsafeExtra.URL != "" || unsafeExtra.CanonicalURL != "" || unsafeExtra.ImageURL != "" || unsafeExtra.FaviconURL != "" || unsafeExtra.ContentType != "" {
+		t.Fatalf("expected invalid UTF-8 / vbscript / scheme-relative fields cleared, got %+v", unsafeExtra)
+	}
+	if !utf8.ValidString(unsafeExtra.Title) || utf8.RuneCountInString(unsafeExtra.Title) != DefaultMaxTitleLength {
+		t.Fatalf("expected rune-safe UTF-8 truncation, got valid=%v len=%d", utf8.ValidString(unsafeExtra.Title), utf8.RuneCountInString(unsafeExtra.Title))
 	}
 }

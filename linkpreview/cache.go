@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +19,8 @@ const (
 	DefaultPositiveTTL = 24 * time.Hour
 	// DefaultNegativeTTL is the default cache TTL for failed preview fetches.
 	DefaultNegativeTTL = 15 * time.Minute
+
+	maxCacheKeyBytes = 4096
 )
 
 var errInflightAborted = errors.New("linkpreview: in-flight fetch aborted")
@@ -117,6 +121,34 @@ func NewCachedFetcher(base Fetcher, opts ...CacheOption) *CachedFetcher {
 	return c
 }
 
+func normalizeCacheKey(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if len(trimmed) > maxCacheKeyBytes {
+		return trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return trimmed
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return trimmed
+	}
+	u.Scheme = scheme
+	u.Fragment = ""
+	u.RawFragment = ""
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if ip, ipErr := netip.ParseAddr(host); ipErr == nil {
+		host = ip.Unmap().String()
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	u.Host = formatCanonicalHostPort(host, port)
+	return u.String()
+}
+
 // Fetch returns a cached Preview/error when unexpired, coalesces concurrent
 // misses for the same URL via singleflight (respecting each waiter's context),
 // and caches completed results using the configured positive or negative TTL.
@@ -128,7 +160,10 @@ func (c *CachedFetcher) Fetch(ctx context.Context, rawURL string) (Preview, erro
 		return Preview{}, fmt.Errorf("%w: base fetcher must not be nil", ErrInvalidConfig)
 	}
 
-	key := strings.TrimSpace(rawURL)
+	key := normalizeCacheKey(rawURL)
+	if len(key) > maxCacheKeyBytes {
+		return c.base.Fetch(ctx, rawURL)
+	}
 
 	for {
 		c.mu.Lock()
@@ -210,6 +245,16 @@ func (c *CachedFetcher) storeLocked(key string, preview Preview, err error, allo
 		return
 	}
 
+	expiresAt := c.now().Add(ttl)
+	if existing, ok := c.entries[key]; ok {
+		entry := existing.Value.(*cacheEntry)
+		entry.preview = preview
+		entry.err = err
+		entry.expiresAt = expiresAt
+		c.lru.MoveToFront(existing)
+		return
+	}
+
 	for c.lru.Len() >= c.maxEntries {
 		oldest := c.lru.Back()
 		c.lru.Remove(oldest)
@@ -220,7 +265,7 @@ func (c *CachedFetcher) storeLocked(key string, preview Preview, err error, allo
 		key:       key,
 		preview:   preview,
 		err:       err,
-		expiresAt: c.now().Add(ttl),
+		expiresAt: expiresAt,
 	})
 	c.entries[key] = elem
 }

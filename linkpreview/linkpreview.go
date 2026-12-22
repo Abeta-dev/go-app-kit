@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/abeta-dev/go-libs/urlguard"
 )
@@ -263,56 +262,14 @@ func WithSkipHosts(hosts ...string) Option {
 }
 
 // WithHostPolicy installs a per-host skip policy evaluated after URL validation
-// and before any outbound network request. When fn returns skip=true, Fetch
-// returns the sanitized fallback Preview (defaulting empty URL to the validated
-// target URL and empty SiteName to the canonical host) without dialing.
+// and before any outbound network request (including every redirect hop). When
+// fn returns skip=true, Fetch returns the sanitized fallback Preview (defaulting
+// empty URL to the validated target URL and empty SiteName to the canonical host)
+// without dialing.
 func WithHostPolicy(fn func(host string) (skip bool, fallback Preview)) Option {
 	return func(c *fetcherConfig) {
 		c.hostPolicy = fn
 	}
-}
-
-// SanitizePreview sanitizes a persisted or client-supplied Preview by trimming
-// and collapsing whitespace, stripping control and Unicode BiDi override/isolate
-// runes, clamping Title/SiteName to DefaultMaxTitleLength and Description to
-// DefaultMaxDescriptionLength, normalizing ContentType, and validating URL,
-// CanonicalURL, ImageURL, and FaviconURL as safe http/https URLs (clearing
-// unsafe javascript:/data:/file: schemes and blocked private/internal hosts).
-func SanitizePreview(p Preview) Preview {
-	return sanitizePreviewWith(p, DefaultMaxTitleLength, DefaultMaxDescriptionLength, sanitizeDefaultURL)
-}
-
-func sanitizePreviewWith(p Preview, maxTitleLen, maxDescLen int, cleanURL func(string) string) Preview {
-	return Preview{
-		URL:          cleanURL(p.URL),
-		CanonicalURL: cleanURL(p.CanonicalURL),
-		Title:        sanitizeText(p.Title, maxTitleLen),
-		Description:  sanitizeText(p.Description, maxDescLen),
-		ImageURL:     cleanURL(p.ImageURL),
-		SiteName:     sanitizeText(p.SiteName, maxTitleLen),
-		FaviconURL:   cleanURL(p.FaviconURL),
-		ContentType:  sanitizeContentType(p.ContentType),
-	}
-}
-
-func sanitizeDefaultURL(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || containsUnsafeTextRune(trimmed) {
-		return ""
-	}
-	return urlguard.Clean(trimmed, defaultSanitizeGuardOpts...)
-}
-
-func sanitizeContentType(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || containsUnsafeTextRune(trimmed) {
-		return ""
-	}
-	mediaType, _, err := mime.ParseMediaType(trimmed)
-	if err != nil || mediaType == "" {
-		return ""
-	}
-	return strings.ToLower(mediaType)
 }
 
 // HTTPFetcher implements Fetcher using go-libs/urlguard SSRF guards and a
@@ -398,44 +355,6 @@ func validateFetcherConfig(cfg fetcherConfig) (allowedTypes map[string]struct{},
 		return nil, nil, err
 	}
 	return allowedTypes, skipHosts, nil
-}
-
-func normalizeSkipHosts(rawHosts []string) ([]string, error) {
-	if len(rawHosts) == 0 {
-		return nil, nil
-	}
-	seen := make(map[string]struct{}, len(rawHosts))
-	out := make([]string, 0, len(rawHosts))
-	for _, raw := range rawHosts {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			continue
-		}
-		host := strings.ToLower(trimmed)
-		host = strings.TrimPrefix(host, ".")
-		host = strings.TrimSuffix(host, ".")
-		if !isValidSkipHost(host) {
-			return nil, fmt.Errorf("%w: invalid skip host %q", ErrInvalidConfig, raw)
-		}
-		if _, dup := seen[host]; dup {
-			continue
-		}
-		seen[host] = struct{}{}
-		out = append(out, host)
-	}
-	return out, nil
-}
-
-func isValidSkipHost(host string) bool {
-	if host == "" || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") || strings.Contains(host, "..") {
-		return false
-	}
-	for _, r := range host {
-		if unicode.IsControl(r) || unicode.IsSpace(r) || strings.ContainsRune("/:@\\*?", r) {
-			return false
-		}
-	}
-	return true
 }
 
 func validateNumericConfig(cfg fetcherConfig) error {
@@ -557,9 +476,12 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, rawURL string) (Preview, error)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")
 	req.Header.Set("Accept-Encoding", "gzip")
 
-	resp, err := f.client.Do(req) //nolint:gosec // target URL and dialer are strictly SSRF-guarded via urlguard
+	resp, skippedFallback, skipped, err := f.doFetchRequest(ctx, req)
 	if err != nil {
-		return Preview{}, classifyFetchErr(ctx, err)
+		return Preview{}, err
+	}
+	if skipped {
+		return skippedFallback, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -590,57 +512,19 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, rawURL string) (Preview, error)
 	return f.buildPreview(finalURL, mediaType, extractHTMLMetadata(body)), nil
 }
 
-func (f *HTTPFetcher) evaluateHostPolicy(targetURL *url.URL) (Preview, bool) {
-	host := strings.ToLower(strings.TrimSuffix(targetURL.Hostname(), "."))
-	if f.hostPolicy != nil {
-		if skip, fallback := f.hostPolicy(host); skip {
-			return f.sanitizeFallbackPreview(fallback, targetURL, host), true
-		}
+func (f *HTTPFetcher) doFetchRequest(ctx context.Context, req *http.Request) (*http.Response, Preview, bool, error) {
+	resp, err := f.client.Do(req) //nolint:gosec // target URL and dialer are strictly SSRF-guarded via urlguard
+	if err == nil {
+		return resp, Preview{}, false, nil
 	}
-	if f.matchesSkipHost(host) {
-		return Preview{
-			URL:      targetURL.String(),
-			SiteName: sanitizeText(host, f.maxTitleLen),
-		}, true
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
 	}
-	return Preview{}, false
-}
-
-func (f *HTTPFetcher) sanitizeFallbackPreview(fallback Preview, targetURL *url.URL, host string) Preview {
-	sanitized := sanitizePreviewWith(fallback, f.maxTitleLen, f.maxDescLen, f.validateURLString)
-	if sanitized.URL == "" {
-		sanitized.URL = targetURL.String()
+	var skipErr *skipHostRedirectError
+	if errors.As(err, &skipErr) {
+		return nil, skipErr.fallback, true, nil
 	}
-	if sanitized.SiteName == "" {
-		sanitized.SiteName = sanitizeText(host, f.maxTitleLen)
-	}
-	return sanitized
-}
-
-func (f *HTTPFetcher) validateURLString(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || containsUnsafeTextRune(trimmed) {
-		return ""
-	}
-	validated, err := f.validateTargetURL(trimmed)
-	if err != nil {
-		return ""
-	}
-	return validated.String()
-}
-
-func (f *HTTPFetcher) matchesSkipHost(host string) bool {
-	for _, pattern := range f.skipHosts {
-		if host == pattern {
-			return true
-		}
-		if len(host) > len(pattern) &&
-			host[len(host)-len(pattern)-1] == '.' &&
-			strings.HasSuffix(host, pattern) {
-			return true
-		}
-	}
-	return false
+	return nil, Preview{}, false, classifyFetchErr(ctx, err)
 }
 
 func (f *HTTPFetcher) validateTargetURL(rawURL string) (*url.URL, error) {
@@ -671,6 +555,9 @@ func (f *HTTPFetcher) checkRedirect(req *http.Request, via []*http.Request) erro
 	}
 	if err := f.validateParsedURL(req.URL); err != nil {
 		return err
+	}
+	if fallback, skipped := f.evaluateHostPolicy(canonicalURLCopy(req.URL)); skipped {
+		return &skipHostRedirectError{fallback: fallback}
 	}
 	req.Header.Del("Authorization")
 	req.Header.Del("Cookie")

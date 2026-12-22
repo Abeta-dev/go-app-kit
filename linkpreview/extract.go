@@ -2,6 +2,7 @@ package linkpreview
 
 import (
 	"net/url"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -77,15 +78,23 @@ func isHardURLStopRune(r rune) bool {
 
 func trimURLTrailingPunctuation(raw string) string {
 	s := raw
+	var lastMatched [3]int
+	computed := false
 	for s != "" {
 		r, size := utf8.DecodeLastRuneInString(s)
 		if isTrailingURLPunctuation(r) {
 			s = s[:len(s)-size]
 			continue
 		}
-		if open, closeByte, isCloser := matchingOpenBracket(r); isCloser && isUnmatchedTrailingCloser(s, open, closeByte) {
-			s = s[:len(s)-1]
-			continue
+		if pair, isCloser := closerBracketPair(r); isCloser {
+			if !computed {
+				lastMatched = computeLastMatchedClosers(s)
+				computed = true
+			}
+			if len(s)-1 > lastMatched[pair] {
+				s = s[:len(s)-1]
+				continue
+			}
 		}
 		break
 	}
@@ -101,41 +110,69 @@ func isTrailingURLPunctuation(r rune) bool {
 	}
 }
 
-func matchingOpenBracket(r rune) (open, closeByte byte, ok bool) {
+func closerBracketPair(r rune) (int, bool) {
 	switch r {
 	case ')':
-		return '(', ')', true
+		return 0, true
 	case ']':
-		return '[', ']', true
+		return 1, true
 	case '}':
-		return '{', '}', true
+		return 2, true
 	default:
-		return 0, 0, false
+		return 0, false
 	}
 }
 
-func isUnmatchedTrailingCloser(s string, open, closeByte byte) bool {
-	depth := 0
-	for i := 0; i < len(s)-1; i++ {
+func computeLastMatchedClosers(s string) [3]int {
+	lastMatched := [3]int{-1, -1, -1}
+	var depth [3]int
+	for i := 0; i < len(s); i++ {
 		switch s[i] {
-		case open:
-			depth++
-		case closeByte:
-			if depth > 0 {
-				depth--
+		case '(':
+			depth[0]++
+		case ')':
+			if depth[0] > 0 {
+				depth[0]--
+				lastMatched[0] = i
+			}
+		case '[':
+			depth[1]++
+		case ']':
+			if depth[1] > 0 {
+				depth[1]--
+				lastMatched[1] = i
+			}
+		case '{':
+			depth[2]++
+		case '}':
+			if depth[2] > 0 {
+				depth[2]--
+				lastMatched[2] = i
 			}
 		}
 	}
-	return depth == 0
+	return lastMatched
 }
 
 func isValidExtractedURL(raw string) bool {
+	if strings.ContainsRune(raw, '\\') {
+		return false
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return false
 	}
 	scheme := strings.ToLower(u.Scheme)
-	return (scheme == "http" || scheme == "https") && u.Hostname() != ""
+	if (scheme != "http" && scheme != "https") || u.Hostname() == "" {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return false
+		}
+	}
+	return true
 }
 
 func isASCIILetterOrDigit(b byte) bool {

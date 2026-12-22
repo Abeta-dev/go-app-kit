@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -398,5 +399,71 @@ func TestCachedFetcherWaiterCancelLeaderCancelAndPanic(t *testing.T) {
 	}
 	if p, err := cfPanic.Fetch(context.Background(), "https://example.com/panic"); err != nil || p.Title != "AfterPanic" {
 		t.Fatalf("expected clean fetch after panic recovery, got preview=%+v err=%v", p, err)
+	}
+}
+
+func TestCachedFetcherKeyCanonicalizationOversizedBypassAndOverwrite(t *testing.T) {
+	clk := &fakeClock{now: time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)}
+	var calls atomic.Int32
+	cf := NewCachedFetcher(
+		stubFetcherFunc(func(ctx context.Context, rawURL string) (Preview, error) {
+			n := calls.Add(1)
+			return Preview{URL: rawURL, Title: fmt.Sprintf("Fetch-%d", n)}, nil
+		}),
+		WithCacheClock(clk.Now),
+		WithPositiveTTL(time.Hour),
+		WithCacheMaxEntries(4),
+	)
+
+	// Case, trailing dot, default port (:443), and #fragment variants coalesce to ONE cache key.
+	p1, err := cf.Fetch(context.Background(), "https://example.com/doc")
+	if err != nil || p1.Title != "Fetch-1" {
+		t.Fatalf("initial fetch: %+v err=%v", p1, err)
+	}
+	for _, variant := range []string{
+		"HTTPS://EXAMPLE.COM.:443/doc#section-1",
+		"https://example.com/doc#section-2",
+		"  https://Example.Com/doc  ",
+	} {
+		p, err := cf.Fetch(context.Background(), variant)
+		if err != nil || p.Title != "Fetch-1" || calls.Load() != 1 {
+			t.Fatalf("variant %q should hit canonical cache entry, got %+v err=%v calls=%d", variant, p, err, calls.Load())
+		}
+	}
+
+	// Non-default ports, IPv6, IPv4-mapped IPv6, non-HTTP schemes, and malformed URLs normalize cleanly.
+	if got := normalizeCacheKey("http://example.com:8080/p#frag"); got != "http://example.com:8080/p" {
+		t.Fatalf("unexpected non-default port key: %q", got)
+	}
+	if got := normalizeCacheKey("http://[2001:4860:4860::8888]:80/p"); got != "http://[2001:4860:4860::8888]/p" {
+		t.Fatalf("unexpected IPv6 key: %q", got)
+	}
+	if got := normalizeCacheKey("http://[::ffff:93.184.216.34]/p"); got != "http://93.184.216.34/p" {
+		t.Fatalf("unexpected IPv4-mapped IPv6 key: %q", got)
+	}
+	if got := normalizeCacheKey("ftp://example.com/file"); got != "ftp://example.com/file" {
+		t.Fatalf("unexpected non-http key: %q", got)
+	}
+	if got := normalizeCacheKey("http://[::1"); got != "http://[::1" {
+		t.Fatalf("unexpected malformed URL key: %q", got)
+	}
+
+	// Oversized keys (> maxCacheKeyBytes) bypass cache entirely to prevent OOM bombs.
+	hugeURL := "https://example.com/" + strings.Repeat("x", maxCacheKeyBytes+100)
+	beforeHuge := calls.Load()
+	_, _ = cf.Fetch(context.Background(), hugeURL)
+	_, _ = cf.Fetch(context.Background(), hugeURL)
+	if calls.Load() != beforeHuge+2 {
+		t.Fatalf("oversized key must bypass cache on every call, got %d new calls", calls.Load()-beforeHuge)
+	}
+
+	// Direct storeLocked overwrite updates existing entry in place without creating LRU orphans.
+	cf.mu.Lock()
+	cf.storeLocked("https://example.com/doc", Preview{Title: "Updated"}, nil, true)
+	lruLen := cf.lru.Len()
+	mapLen := len(cf.entries)
+	cf.mu.Unlock()
+	if lruLen != mapLen || lruLen != 1 {
+		t.Fatalf("storeLocked overwrite must preserve lruLen == mapLen == 1, got lru=%d map=%d", lruLen, mapLen)
 	}
 }
