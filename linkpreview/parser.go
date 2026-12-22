@@ -309,12 +309,19 @@ func normalizeText(raw string, maxRunes int) string {
 	if raw == "" {
 		return ""
 	}
-	unescaped := strings.ToValidUTF8(html.UnescapeString(raw), "")
+	return sanitizeText(html.UnescapeString(raw), maxRunes)
+}
+
+func sanitizeText(raw string, maxRunes int) string {
+	if raw == "" {
+		return ""
+	}
+	valid := strings.ToValidUTF8(raw, "")
 	var sb strings.Builder
-	sb.Grow(min(len(unescaped), maxRunes*4))
+	sb.Grow(min(len(valid), maxRunes*4))
 	inSpace := true
 	runeCount := 0
-	for _, r := range unescaped {
+	for _, r := range valid {
 		if unicode.IsSpace(r) {
 			inSpace = true
 			continue
@@ -337,6 +344,15 @@ func normalizeText(raw string, maxRunes int) string {
 		inSpace = false
 	}
 	return sb.String()
+}
+
+func containsUnsafeTextRune(s string) bool {
+	for _, r := range s {
+		if isUnsafeTextRune(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func isUnsafeTextRune(r rune) bool {

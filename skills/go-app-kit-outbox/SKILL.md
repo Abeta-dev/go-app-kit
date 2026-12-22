@@ -81,6 +81,8 @@ relay, err := outbox.NewRelay(outbox.RelayConfig{
 	PollInterval:   500 * time.Millisecond,
 	PublishTimeout: 5 * time.Second,
 	LeaseDuration:  30 * time.Second,
+	// Optional BackoffFunc overrides BackoffWithJitter when non-nil (negative durations clamp to 0):
+	// BackoffFunc: func(attempt int) time.Duration { ... },
 	BatchSize:      50,
 	Concurrency:    2,
 })

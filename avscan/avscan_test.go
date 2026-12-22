@@ -277,14 +277,14 @@ func TestClamAVScannerPingEdgeCases(t *testing.T) {
 		t.Fatalf("expected ErrInvalidResponse for oversized reply, got %v", err)
 	}
 
-	// EOF-terminated PONG without NUL byte
+	// EOF-terminated PONG without NUL byte must fail closed with ErrScannerUnavailable
 	eofAddr := startMockClamd(t, func(conn net.Conn) {
 		_, _ = readMockClamCommand(conn)
 		_, _ = conn.Write([]byte("PONG\n"))
 	})
 	eofScanner, _ := NewClamAVScanner(eofAddr)
-	if err := eofScanner.Ping(context.Background()); err != nil {
-		t.Fatalf("expected EOF-terminated PONG to succeed, got %v", err)
+	if err := eofScanner.Ping(context.Background()); !errors.Is(err, ErrScannerUnavailable) || !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("expected ErrScannerUnavailable wrapping io.ErrUnexpectedEOF for unterminated PONG, got %v", err)
 	}
 
 	// Dial failure on Ping (even when WithFailOpen is true, Ping must fail!)
@@ -994,4 +994,252 @@ func TestClamAVScanner_BufferClearedAndWriteFullShortWrite(t *testing.T) {
 	if _, err := readClamResponse(zeroProgressReader{}); !errors.Is(err, io.ErrNoProgress) {
 		t.Fatalf("expected io.ErrNoProgress from readClamResponse on zero-progress reader, got %v", err)
 	}
+}
+
+func TestClamAVScannerRequiresNULTerminator(t *testing.T) {
+	t.Run("truncated stream OK without NUL fails closed", func(t *testing.T) {
+		mockAddr := startMockClamd(t, func(conn net.Conn) {
+			_, _ = readMockClamCommand(conn)
+			_, _ = readMockInstreamPayload(conn)
+			_, _ = conn.Write([]byte("stream: OK"))
+		})
+		sc, err := NewClamAVScanner(mockAddr)
+		if err != nil {
+			t.Fatalf("new scanner: %v", err)
+		}
+		res, err := sc.Scan(context.Background(), strings.NewReader("payload"))
+		if !errors.Is(err, ErrScannerUnavailable) || !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("expected ErrScannerUnavailable wrapping io.ErrUnexpectedEOF, got %v (res=%+v)", err, res)
+		}
+		if res.Clean {
+			t.Fatalf("truncated OK without NUL terminator must never pass as clean: %+v", res)
+		}
+		if strings.Count(err.Error(), ErrScannerUnavailable.Error()) != 1 {
+			t.Fatalf("expected single ErrScannerUnavailable prefix without double wrapping, got %q", err.Error())
+		}
+	})
+
+	t.Run("truncated FOUND without NUL fails closed as unavailable", func(t *testing.T) {
+		mockAddr := startMockClamd(t, func(conn net.Conn) {
+			_, _ = readMockClamCommand(conn)
+			_, _ = readMockInstreamPayload(conn)
+			_, _ = conn.Write([]byte("stream: " + testEICARSignature + " FOUND"))
+		})
+		sc, _ := NewClamAVScanner(mockAddr)
+		res, err := sc.Scan(context.Background(), strings.NewReader("payload"))
+		if !errors.Is(err, ErrScannerUnavailable) || !errors.Is(err, io.ErrUnexpectedEOF) || res.Clean {
+			t.Fatalf("expected ErrScannerUnavailable and unclean result, got res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("empty immediate EOF fails closed and triggers fail-open when enabled", func(t *testing.T) {
+		mockAddr := startMockClamd(t, func(conn net.Conn) {
+			_, _ = readMockClamCommand(conn)
+			_, _ = readMockInstreamPayload(conn)
+			// Close immediately without writing a response or NUL terminator.
+		})
+		closedScanner, _ := NewClamAVScanner(mockAddr)
+		res, err := closedScanner.Scan(context.Background(), strings.NewReader("payload"))
+		if !errors.Is(err, ErrScannerUnavailable) || !errors.Is(err, io.ErrUnexpectedEOF) || res.Clean {
+			t.Fatalf("expected ErrScannerUnavailable (not ErrInvalidResponse) on empty EOF, got res=%+v err=%v", res, err)
+		}
+		if errors.Is(err, ErrInvalidResponse) {
+			t.Fatalf("empty immediate EOF must not be misclassified as ErrInvalidResponse: %v", err)
+		}
+
+		openScanner, _ := NewClamAVScanner(mockAddr, WithFailOpen(true))
+		openRes, openErr := openScanner.Scan(context.Background(), strings.NewReader("payload"))
+		if openErr != nil || !openRes.Clean || openRes.RawResponse != "fail-open: scanner unavailable" {
+			t.Fatalf("expected WithFailOpen(true) to fail open cleanly on immediate EOF, got res=%+v err=%v", openRes, openErr)
+		}
+	})
+
+	t.Run("truncated stream OK with WithFailOpen triggers unavailable fail-open not clean reply", func(t *testing.T) {
+		mockAddr := startMockClamd(t, func(conn net.Conn) {
+			_, _ = readMockClamCommand(conn)
+			_, _ = readMockInstreamPayload(conn)
+			_, _ = conn.Write([]byte("stream: OK"))
+		})
+		openScanner, _ := NewClamAVScanner(mockAddr, WithFailOpen(true))
+		res, err := openScanner.Scan(context.Background(), strings.NewReader("payload"))
+		if err != nil || !res.Clean || res.RawResponse != "fail-open: scanner unavailable" {
+			t.Fatalf("expected fail-open unavailable result, got res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("truncated PONG and empty EOF on Ping fail with ErrScannerUnavailable", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			reply []byte
+		}{
+			{name: "truncated PONG", reply: []byte("PONG")},
+			{name: "empty immediate EOF", reply: nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				mockAddr := startMockClamd(t, func(conn net.Conn) {
+					_, _ = readMockClamCommand(conn)
+					if len(tc.reply) > 0 {
+						_, _ = conn.Write(tc.reply)
+					}
+				})
+				sc, _ := NewClamAVScanner(mockAddr, WithFailOpen(true))
+				err := sc.Ping(context.Background())
+				if !errors.Is(err, ErrScannerUnavailable) || !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("expected ErrScannerUnavailable wrapping io.ErrUnexpectedEOF, got %v", err)
+				}
+				if strings.Count(err.Error(), ErrScannerUnavailable.Error()) != 1 {
+					t.Fatalf("expected single ErrScannerUnavailable prefix without double wrapping, got %q", err.Error())
+				}
+			})
+		}
+	})
+
+	t.Run("NUL-terminated empty response remains ErrInvalidResponse and never fails open", func(t *testing.T) {
+		mockAddr := startMockClamd(t, func(conn net.Conn) {
+			_, _ = readMockClamCommand(conn)
+			_, _ = readMockInstreamPayload(conn)
+			_, _ = conn.Write([]byte{0})
+		})
+		sc, _ := NewClamAVScanner(mockAddr, WithFailOpen(true))
+		res, err := sc.Scan(context.Background(), strings.NewReader("payload"))
+		if !errors.Is(err, ErrInvalidResponse) || res.Clean {
+			t.Fatalf("expected ErrInvalidResponse on empty NUL-terminated reply, got res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("valid NUL-terminated OK and FOUND replies including single read with EOF", func(t *testing.T) {
+		okResp, err := readClamResponse(strings.NewReader("stream: OK\x00"))
+		if err != nil || okResp != "stream: OK" {
+			t.Fatalf("expected NUL-terminated OK with trailing EOF to succeed, got resp=%q err=%v", okResp, err)
+		}
+		foundResp, err := readClamResponse(strings.NewReader("stream: " + testEICARSignature + " FOUND\x00"))
+		if err != nil || foundResp != "stream: "+testEICARSignature+" FOUND" {
+			t.Fatalf("expected NUL-terminated FOUND with trailing EOF to succeed, got resp=%q err=%v", foundResp, err)
+		}
+
+		// Multi-chunk wire delivery where the NUL terminator arrives in a separate packet.
+		splitAddr := startMockClamd(t, func(conn net.Conn) {
+			_, _ = readMockClamCommand(conn)
+			payload, err := readMockInstreamPayload(conn)
+			if err != nil {
+				return
+			}
+			if bytes.Contains(payload, []byte("INFECTED")) {
+				_, _ = conn.Write([]byte("stream: " + testEICARSignature))
+				_, _ = conn.Write([]byte(" FOUND\x00"))
+				return
+			}
+			_, _ = conn.Write([]byte("stream: OK"))
+			_, _ = conn.Write([]byte{0})
+		})
+		sc, _ := NewClamAVScanner(splitAddr)
+		cleanRes, cleanErr := sc.Scan(context.Background(), strings.NewReader("clean"))
+		if cleanErr != nil || !cleanRes.Clean || cleanRes.RawResponse != "stream: OK" {
+			t.Fatalf("expected split NUL-terminated OK to pass, got res=%+v err=%v", cleanRes, cleanErr)
+		}
+		infRes, infErr := sc.Scan(context.Background(), strings.NewReader("INFECTED"))
+		if !errors.Is(infErr, ErrInfected) || infRes.Clean || infRes.Signature != testEICARSignature {
+			t.Fatalf("expected split NUL-terminated FOUND to return ErrInfected, got res=%+v err=%v", infRes, infErr)
+		}
+	})
+
+	t.Run("truncated early OK without NUL after write error fails closed", func(t *testing.T) {
+		sc, _ := NewClamAVScanner("127.0.0.1:3310",
+			WithChunkSize(MinChunkSize),
+			WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return &faultConn{
+					failWriteOnCall: 2,
+					writeErr:        errors.New("broken pipe"),
+					readData:        []byte("stream: OK"),
+				}, nil
+			}),
+		)
+		res, err := sc.Scan(context.Background(), bytes.NewReader(bytes.Repeat([]byte("a"), MinChunkSize+10)))
+		if !errors.Is(err, ErrScannerUnavailable) || res.Clean {
+			t.Fatalf("truncated early OK without NUL must not pass as clean, got res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("canceled context on premature EOF returns ctx.Err even with WithFailOpen", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		sc, _ := NewClamAVScanner("127.0.0.1:3310",
+			WithFailOpen(true),
+			WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return &cancelOnReadConn{cancel: cancel, readData: []byte("stream: OK")}, nil
+			}),
+		)
+		if _, err := sc.Scan(ctx, strings.NewReader("abc")); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled on canceled premature EOF, got %v", err)
+		}
+	})
+
+	t.Run("embedded NUL or trailing bytes after NUL fail closed with ErrInvalidResponse even with WithFailOpen", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			reply []byte
+		}{
+			{name: "trailing garbage after OK", reply: []byte("stream: OK\x00EXTRA")},
+			{name: "smuggled FOUND after OK", reply: []byte("stream: OK\x00stream: " + testEICARSignature + " FOUND\x00")},
+			{name: "double NUL after OK", reply: []byte("stream: OK\x00\x00")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sc, _ := NewClamAVScanner("127.0.0.1:3310",
+					WithFailOpen(true),
+					WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+						return &faultConn{readData: tc.reply}, nil
+					}),
+				)
+				res, err := sc.Scan(context.Background(), strings.NewReader("payload"))
+				if !errors.Is(err, ErrInvalidResponse) || res.Clean {
+					t.Fatalf("expected ErrInvalidResponse and unclean result for %q, got res=%+v err=%v", tc.reply, res, err)
+				}
+			})
+		}
+	})
+
+	t.Run("non-EOF read error returned alongside NUL-terminated bytes fails closed", func(t *testing.T) {
+		_, err := readClamResponse(&dataAndErrReader{
+			data: []byte("stream: OK\x00"),
+			err:  errors.New("connection reset"),
+		})
+		if err == nil || !strings.Contains(err.Error(), "connection reset") {
+			t.Fatalf("expected transport error alongside NUL bytes to fail closed, got %v", err)
+		}
+	})
+
+	t.Run("exact MaxResponseBytes payload with NUL succeeds and Unix truncated reply fails closed", func(t *testing.T) {
+		exact := append(bytes.Repeat([]byte("A"), MaxResponseBytes), 0)
+		got, err := readClamResponse(bytes.NewReader(exact))
+		if err != nil || len(got) != MaxResponseBytes {
+			t.Fatalf("expected exact MaxResponseBytes reply to succeed, got len=%d err=%v", len(got), err)
+		}
+
+		unixScanner, err := NewClamAVScanner("unix:///var/run/clamav/clamd.ctl", WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				defer func() { _ = server.Close() }()
+				_, _ = readMockClamCommand(server)
+				_, _ = readMockInstreamPayload(server)
+				_, _ = server.Write([]byte("stream: OK"))
+			}()
+			return client, nil
+		}))
+		if err != nil {
+			t.Fatalf("new unix scanner: %v", err)
+		}
+		res, err := unixScanner.Scan(context.Background(), strings.NewReader("payload"))
+		if !errors.Is(err, ErrScannerUnavailable) || !errors.Is(err, io.ErrUnexpectedEOF) || res.Clean {
+			t.Fatalf("expected unix truncated reply without NUL to fail closed, got res=%+v err=%v", res, err)
+		}
+	})
+}
+
+type dataAndErrReader struct {
+	data []byte
+	err  error
+}
+
+func (r *dataAndErrReader) Read(p []byte) (int, error) {
+	n := copy(p, r.data)
+	return n, r.err
 }

@@ -7,7 +7,7 @@ Zero-dependency pluggable malware and antivirus scanning port (`Scanner`) with a
 ## When to Use
 
 - **Upload Malware Quarantine Pipelines**: Stream uploaded files through `clamd` (`zINSTREAM`) before promoting objects from quarantine to live storage.
-- **Fail-Closed Security by Default**: Refuses uploads when the scanner is unreachable (`ErrScannerUnavailable`), oversized (`ErrMaxSizeExceeded`), or detects a signature (`ErrInfected`), recovering early `clamd` `FOUND` / size-limit replies on stream write errors so opt-in `WithFailOpen(true)` never bypasses detected malware or size caps.
+- **Fail-Closed Security by Default**: Refuses uploads when the scanner is unreachable (`ErrScannerUnavailable`), oversized (`ErrMaxSizeExceeded`), or detects a signature (`ErrInfected`), requires `clamd`'s mandatory `\x00` NUL framing terminator before `io.EOF` on `zPING`/`zINSTREAM` replies (failing closed with `ErrScannerUnavailable` on truncated or premature-EOF streams so partial replies never falsely pass as clean or misclassify as `ErrInvalidResponse`), and recovers early `clamd` `FOUND` / size-limit replies on stream write errors so opt-in `WithFailOpen(true)` never bypasses detected malware or size caps.
 - **Immediate Cancellation, Pooled Buffers & Zero Leaks**: Interrupts in-flight TCP/Unix scans immediately via `context.AfterFunc`, reuses `4 + chunkSize` frame buffers via `sync.Pool`, and bounds `NoopScanner` with `DefaultMaxBytes` and per-chunk cancellation checks.
 - **Zero External Dependencies**: Uses exclusively the Go standard library (`net`, `io`, `encoding/binary`, `context`) — zero `pgx`, zero `gin`, zero `go-fintech-india`, and zero sibling `go-app-kit` imports.
 
