@@ -4,7 +4,9 @@ package privacy
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -298,8 +300,19 @@ func TestErasurePartialFailureAndIdempotentRetry(t *testing.T) {
 	if !errors.Is(err, transientErr) {
 		t.Fatalf("attempt 1 expected transientErr, got %v", err)
 	}
-	if rep1.Completed || len(rep1.Steps) != 2 || rep1.TotalRows != 4 {
+	if rep1.Completed || len(rep1.Steps) != 2 || rep1.TotalRows != 4 || rep1.FailedStep != "pseudonymize_messages" {
 		t.Fatalf("unexpected partial report: %+v", rep1)
+	}
+	if rep1.Steps[0].Status != StepStatusSucceeded || rep1.Steps[1].Status != StepStatusFailed {
+		t.Fatalf("unexpected step statuses: %+v", rep1.Steps)
+	}
+	if len(rep1.PendingSteps) != 1 || rep1.PendingSteps[0] != "delete_vault" {
+		t.Fatalf("unexpected pending steps: %+v", rep1.PendingSteps)
+	}
+	// Verify JSON persistence unambiguously distinguishes succeeded vs failed steps.
+	rawReport, mErr := json.Marshal(rep1)
+	if mErr != nil || !strings.Contains(string(rawReport), `"status":"failed"`) || !strings.Contains(string(rawReport), `"failed_step":"pseudonymize_messages"`) {
+		t.Fatalf("expected persisted JSON partial failure state, got %s (err=%v)", rawReport, mErr)
 	}
 	if rep1.Steps[0].Err != nil || !errors.Is(rep1.Steps[1].Err, transientErr) {
 		t.Fatalf("unexpected step errors: %+v", rep1.Steps)
@@ -313,7 +326,7 @@ func TestErasurePartialFailureAndIdempotentRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("attempt 2 failed: %v", err)
 	}
-	if !rep2.Completed || len(rep2.Steps) != 3 || rep2.TotalRows != 8 {
+	if !rep2.Completed || len(rep2.Steps) != 3 || rep2.TotalRows != 8 || rep2.FailedStep != "" || len(rep2.PendingSteps) != 0 {
 		t.Fatalf("unexpected retry report: %+v", rep2)
 	}
 	if rep2.Steps[0].Affected != 0 || rep2.Steps[1].Affected != 6 || rep2.Steps[2].Affected != 2 {
@@ -352,18 +365,43 @@ func TestErasureHookErrorsAndContextCancel(t *testing.T) {
 		t.Fatalf("expected stepHookErr halting before s2, got rep=%+v err=%v", rep, err)
 	}
 
-	// OnComplete error returns completed report alongside wrapped error.
+	// OnComplete error returns Completed=false on returned report while OnComplete received Completed=true + cloned Steps.
 	completeHookErr := errors.New("audit write failed")
-	completeHookOrch, _ := NewErasureOrchestrator(WithOnComplete(func(context.Context, ErasureReport) error {
+	var hookSawCompleted bool
+	completeHookOrch, _ := NewErasureOrchestrator(WithOnComplete(func(_ context.Context, r ErasureReport) error {
+		hookSawCompleted = r.Completed
+		if len(r.Steps) > 0 {
+			r.Steps[0].Name = "mutated-by-hook"
+		}
 		return completeHookErr
 	}))
 	_ = completeHookOrch.RegisterStep(NewStepFunc("s1", ModeHardDelete, func(context.Context, Subject) (int64, error) { return 2, nil }))
 	rep, err = completeHookOrch.Erase(context.Background(), Subject{ID: "u1"})
-	if !errors.Is(err, completeHookErr) || !rep.Completed || rep.TotalRows != 2 {
-		t.Fatalf("expected completed report with completeHookErr, got rep=%+v err=%v", rep, err)
+	if !errors.Is(err, completeHookErr) || !hookSawCompleted || rep.Completed || !rep.CompletedAt.IsZero() || rep.TotalRows != 2 || rep.Steps[0].Name != "s1" {
+		t.Fatalf("expected Completed=false on OnComplete failure with unmutated Steps, got rep=%+v err=%v", rep, err)
 	}
 
-	// Context canceled before step runs.
+	// WithErasureRequireTenant & WithRequireLegalHoldChecker fail-closed checks.
+	strictOrch, err := NewErasureOrchestrator(WithErasureRequireTenant(), WithRequireLegalHoldChecker())
+	if err != nil {
+		t.Fatalf("NewErasureOrchestrator strict: %v", err)
+	}
+	_ = strictOrch.RegisterStep(NewStepFunc("s1", ModeHardDelete, func(context.Context, Subject) (int64, error) { return -5, nil }))
+	if _, err := strictOrch.Erase(context.Background(), Subject{ID: "u1"}); !errors.Is(err, ErrInvalidSubject) {
+		t.Fatalf("expected ErrInvalidSubject for missing tenant, got %v", err)
+	}
+	if _, err := strictOrch.Erase(context.Background(), Subject{ID: "u1", TenantID: "t1"}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for missing legal hold checker, got %v", err)
+	}
+	_ = strictOrch.RegisterLegalHoldChecker(LegalHoldCheckFunc(func(context.Context, Subject) (bool, string, error) { return false, "", nil }))
+	_ = strictOrch.RegisterStep(NewStepFunc("s2", ModeHardDelete, func(context.Context, Subject) (int64, error) { return math.MaxInt64, nil }))
+	_ = strictOrch.RegisterStep(NewStepFunc("s3", ModeHardDelete, func(context.Context, Subject) (int64, error) { return 10, nil }))
+	strictRep, err := strictOrch.Erase(context.Background(), Subject{ID: "u1", TenantID: "t1"})
+	if err != nil || strictRep.Steps[0].Affected != 0 || strictRep.TotalRows != math.MaxInt64 {
+		t.Fatalf("expected negative affected clamped to 0 and saturating TotalRows, got (%+v, %v)", strictRep, err)
+	}
+
+	// Context canceled before lock acquisition, before step runs, and while waiting on per-subject lock.
 	cancelOrch, _ := NewErasureOrchestrator()
 	_ = cancelOrch.RegisterStep(NewStepFunc("s1", ModeHardDelete, func(context.Context, Subject) (int64, error) { return 1, nil }))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -371,6 +409,75 @@ func TestErasureHookErrorsAndContextCancel(t *testing.T) {
 	if _, err := cancelOrch.Erase(ctx, Subject{ID: "u1"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
+
+	// Context canceled between first and second legal hold checker.
+	holdCancelCtx, holdCancel := context.WithCancel(context.Background())
+	holdCancelOrch, _ := NewErasureOrchestrator(
+		WithLegalHoldCheckers(
+			LegalHoldCheckFunc(func(context.Context, Subject) (bool, string, error) {
+				holdCancel()
+				return false, "", nil
+			}),
+			LegalHoldCheckFunc(func(context.Context, Subject) (bool, string, error) {
+				return false, "", nil
+			}),
+		),
+	)
+	_ = holdCancelOrch.RegisterStep(NewStepFunc("s1", ModeHardDelete, func(context.Context, Subject) (int64, error) { return 1, nil }))
+	if _, err := holdCancelOrch.Erase(holdCancelCtx, Subject{ID: "u-hold-cancel"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled between legal hold checkers, got %v", err)
+	}
+
+	// Failure on the final step leaves PendingSteps empty (nil).
+	lastFailOrch, _ := NewErasureOrchestrator()
+	_ = lastFailOrch.RegisterStep(NewStepFunc("only_step", ModeHardDelete, func(context.Context, Subject) (int64, error) {
+		return 0, errors.New("last step failed")
+	}))
+	lastFailRep, lastFailErr := lastFailOrch.Erase(context.Background(), Subject{ID: "u-last-fail"})
+	if lastFailErr == nil || lastFailRep.FailedStep != "only_step" || len(lastFailRep.PendingSteps) != 0 {
+		t.Fatalf("expected failed final step with empty PendingSteps, got (%+v, %v)", lastFailRep, lastFailErr)
+	}
+
+	// Context canceled mid-pipeline between step 1 and step 2 populates PendingSteps.
+	midCtx, midCancel := context.WithCancel(context.Background())
+	midOrch, _ := NewErasureOrchestrator()
+	_ = midOrch.RegisterStep(NewStepFunc("m1", ModeHardDelete, func(context.Context, Subject) (int64, error) {
+		midCancel()
+		return 1, nil
+	}))
+	_ = midOrch.RegisterStep(NewStepFunc("m2", ModeHardDelete, func(context.Context, Subject) (int64, error) { return 1, nil }))
+	midRep, midErr := midOrch.Erase(midCtx, Subject{ID: "u-mid"})
+	if !errors.Is(midErr, context.Canceled) || len(midRep.PendingSteps) != 1 || midRep.PendingSteps[0] != "m2" {
+		t.Fatalf("expected mid-pipeline cancel with pending m2, got (%+v, %v)", midRep, midErr)
+	}
+
+	// Context cancellation while waiting on another goroutine holding the per-subject lock.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	lockOrch, _ := NewErasureOrchestrator()
+	_ = lockOrch.RegisterStep(NewStepFunc("slow", ModeHardDelete, func(context.Context, Subject) (int64, error) {
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		<-release
+		return 1, nil
+	}))
+	var holdWG sync.WaitGroup
+	holdWG.Add(1)
+	go func() {
+		defer holdWG.Done()
+		_, _ = lockOrch.Erase(context.Background(), Subject{ID: "u-lock", TenantID: "t-lock"})
+	}()
+	<-started
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer waitCancel()
+	if _, err := lockOrch.Erase(waitCtx, Subject{ID: "u-lock", TenantID: "t-lock"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded waiting on per-subject lock, got %v", err)
+	}
+	close(release)
+	holdWG.Wait()
 }
 
 func TestErasureConcurrentRaceSafety(t *testing.T) {

@@ -12,19 +12,45 @@ import (
 	"unicode"
 )
 
-const maxAuditJSONDepth = 256
+const (
+	maxAuditJSONDepth      = 256
+	maxAuditSegmentBytes   = 64
+	maxAuditPathTotalBytes = 256
+)
 
 var defaultForbiddenKeys = [...]string{
 	"password",
+	"passwd",
 	"password_hash",
+	"hashed_password",
+	"password_digest",
+	"password_salt",
 	"secret",
+	"secret_key",
 	"client_secret",
+	"webhook_secret",
+	"totp_secret",
+	"mfa_secret",
+	"otp_secret",
+	"signing_secret",
+	"csrf_secret",
+	"jwt_secret",
 	"access_token",
 	"refresh_token",
-	"private_key",
-	"api_key",
+	"id_token",
+	"session_token",
+	"auth_token",
+	"bearer_token",
+	"reset_token",
+	"verification_token",
 	"token_hash",
-	"csrf_secret",
+	"private_key",
+	"signing_key",
+	"encryption_key",
+	"api_key",
+	"api_secret",
+	"recovery_codes",
+	"backup_codes",
 }
 
 // DefaultForbiddenKeys returns a copy of the built-in secret field names blocked
@@ -39,7 +65,7 @@ func normalizeKey(key string) string {
 	var sb strings.Builder
 	sb.Grow(len(key))
 	for _, r := range key {
-		if r == '_' || r == '-' || unicode.IsSpace(r) || unicode.In(r, unicode.Cf) {
+		if r == '_' || r == '-' || r == '.' || r == ':' || r == '/' || unicode.IsSpace(r) || unicode.In(r, unicode.Cf) {
 			continue
 		}
 		sb.WriteRune(unicode.ToLower(r))
@@ -47,9 +73,33 @@ func normalizeKey(key string) string {
 	return sb.String()
 }
 
+func isForbiddenKey(key string, forbidden map[string]struct{}) bool {
+	if _, blocked := forbidden[normalizeKey(key)]; blocked {
+		return true
+	}
+	if idx := strings.LastIndexAny(key, ".:/"); idx >= 0 {
+		if _, blocked := forbidden[normalizeKey(key[idx+1:])]; blocked {
+			return true
+		}
+	}
+	return false
+}
+
+func containsPEMPrivateKey(val string) bool {
+	if !strings.Contains(val, "-----") {
+		return false
+	}
+	upper := strings.ToUpper(val)
+	beginIdx := strings.Index(upper, "-----BEGIN ")
+	if beginIdx < 0 {
+		return false
+	}
+	return strings.Contains(upper[beginIdx+len("-----BEGIN "):], "PRIVATE KEY-----")
+}
+
 func buildForbiddenKeySet(extra []string) map[string]struct{} {
 	set := make(map[string]struct{}, len(defaultForbiddenKeys)+len(extra))
-	for _, k := range defaultForbiddenKeys {
+	for _, k := range &defaultForbiddenKeys {
 		set[normalizeKey(k)] = struct{}{}
 	}
 	for _, k := range extra {
@@ -74,8 +124,9 @@ type auditFrame struct {
 }
 
 // auditJSONBytes performs an iterative streaming token walk over raw JSON bytes,
-// checking every object key (including duplicate keys and nested objects inside
-// slices) against forbidden without ever exposing secret values in errors.
+// checking every object key (including duplicate keys, delimited keys, and nested
+// objects inside slices) and string values for PEM private keys without ever
+// exposing secret values in errors.
 func auditJSONBytes(section string, raw []byte, forbidden map[string]struct{}) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	stack := make([]auditFrame, 0, 16)
@@ -86,7 +137,7 @@ func auditJSONBytes(section string, raw []byte, forbidden map[string]struct{}) e
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("%w: section %q malformed JSON payload: %w", ErrSecretLeakDetected, section, err)
+			return fmt.Errorf("%w: section %q malformed JSON payload", ErrSecretLeakDetected, section)
 		}
 
 		stack, err = stepAuditToken(section, stack, tok, forbidden)
@@ -103,15 +154,21 @@ func stepAuditToken(section string, stack []auditFrame, tok json.Token, forbidde
 	if len(stack) > 0 && stack[len(stack)-1].kind == containerObject {
 		top := &stack[len(stack)-1]
 		if top.expectKey {
-			key := tok.(string)
+			key, ok := tok.(string)
+			if !ok {
+				return nil, fmt.Errorf("%w: section %q non-string object key", ErrSecretLeakDetected, section)
+			}
 			top.key = key
 			top.expectKey = false
-			if _, blocked := forbidden[normalizeKey(key)]; blocked {
+			if isForbiddenKey(key, forbidden) {
 				return nil, fmt.Errorf("%w: section %q field %q", ErrSecretLeakDetected, section, formatAuditPath(stack))
 			}
 			return stack, nil
 		}
 		top.expectKey = true
+	}
+	if s, ok := tok.(string); ok && containsPEMPrivateKey(s) {
+		return nil, fmt.Errorf("%w: section %q field %q contains private key material", ErrSecretLeakDetected, section, formatAuditPath(stack))
 	}
 	return stack, nil
 }
@@ -136,6 +193,9 @@ func stepAuditDelim(section string, stack []auditFrame, delim json.Delim) ([]aud
 func formatAuditPath(stack []auditFrame) string {
 	var sb strings.Builder
 	for _, f := range stack {
+		if sb.Len() >= maxAuditPathTotalBytes {
+			break
+		}
 		if f.kind == containerArray {
 			sb.WriteString("[]")
 			continue
@@ -146,7 +206,10 @@ func formatAuditPath(stack []auditFrame) string {
 		if sb.Len() > 0 {
 			sb.WriteByte('.')
 		}
-		sb.WriteString(f.key)
+		sb.WriteString(sanitizeAuditText(f.key, "_", maxAuditSegmentBytes))
+	}
+	if sb.Len() == 0 {
+		return "$"
 	}
 	return sb.String()
 }

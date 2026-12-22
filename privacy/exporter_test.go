@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +37,9 @@ func TestSubjectAndEnumsValidation(t *testing.T) {
 	if !ModeHardDelete.Valid() || !ModePseudonymize.Valid() || ErasureMode("soft").Valid() {
 		t.Fatalf("unexpected ErasureMode.Valid() result")
 	}
+	if !StepStatusSucceeded.Valid() || !StepStatusFailed.Valid() || StepStatus("unknown").Valid() {
+		t.Fatalf("unexpected StepStatus.Valid() result")
+	}
 
 	cases := []struct {
 		name    string
@@ -45,6 +49,9 @@ func TestSubjectAndEnumsValidation(t *testing.T) {
 		{name: "valid minimal", subject: Subject{ID: " user-1 "}},
 		{name: "valid full", subject: Subject{ID: "u1", TenantID: "t1", Kind: "user", RequestedBy: "u1", RequestID: "req-1"}},
 		{name: "empty id", subject: Subject{ID: "   "}, wantErr: true},
+		{name: "whitespace-only tenant_id", subject: Subject{ID: "u1", TenantID: "   "}, wantErr: true},
+		{name: "line separator in id", subject: Subject{ID: "u\u20281"}, wantErr: true},
+		{name: "paragraph separator in tenant", subject: Subject{ID: "u1", TenantID: "t\u20291"}, wantErr: true},
 		{name: "control char in id", subject: Subject{ID: "user\n1"}, wantErr: true},
 		{name: "del char in tenant", subject: Subject{ID: "u1", TenantID: "t\x7f1"}, wantErr: true},
 		{name: "bidi override in kind", subject: Subject{ID: "u1", Kind: "user\u202e"}, wantErr: true},
@@ -84,11 +91,27 @@ func TestNewExporterAndRegisterValidation(t *testing.T) {
 	if _, err := NewExporter(WithMaxBytes(0)); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for zero maxBytes, got %v", err)
 	}
+	if _, err := NewExporter(WithMaxBytes(math.MaxInt64)); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for math.MaxInt64 maxBytes, got %v", err)
+	}
 	if _, err := NewExporter(WithClock(nil)); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for nil clock, got %v", err)
 	}
 	if _, err := NewExporter(WithFormat(ExportFormat("csv"))); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for invalid format, got %v", err)
+	}
+
+	// WithRequireTenant rejects blank TenantID fail-closed.
+	tenantExp, err := NewExporter(WithRequireTenant())
+	if err != nil {
+		t.Fatalf("NewExporter(WithRequireTenant): %v", err)
+	}
+	_ = tenantExp.Register(NewSectionFunc("profile", func(context.Context, Subject) (any, error) { return 1, nil }))
+	if _, err := tenantExp.Export(context.Background(), Subject{ID: "u1"}, &bytes.Buffer{}); !errors.Is(err, ErrInvalidSubject) {
+		t.Fatalf("expected ErrInvalidSubject for blank TenantID when WithRequireTenant is set, got %v", err)
+	}
+	if _, err := tenantExp.Export(context.Background(), Subject{ID: "u1", TenantID: "t1"}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("expected tenant-scoped export to succeed, got %v", err)
 	}
 
 	var nilExp *Exporter
@@ -195,6 +218,9 @@ func TestExporterJSONDeterminismAndOrder(t *testing.T) {
 	if err := json.Unmarshal(buf1.Bytes(), &parsed); err != nil {
 		t.Fatalf("output is not valid JSON: %v", err)
 	}
+	if _, hasDigests := parsed["digests"]; !hasDigests {
+		t.Fatalf("expected FormatJSON bundle to embed per-section digests")
+	}
 }
 
 func TestExporterZIPDeterminismAndStructure(t *testing.T) {
@@ -242,6 +268,9 @@ func TestExporterZIPDeterminismAndStructure(t *testing.T) {
 		if !f.Modified.Equal(now) {
 			t.Fatalf("entry %q modified = %v, want %v", f.Name, f.Modified, now)
 		}
+		if f.Mode() != 0o644 {
+			t.Fatalf("entry %q mode = %v, want 0644", f.Name, f.Mode())
+		}
 		rc, err := f.Open()
 		if err != nil {
 			t.Fatalf("open %q: %v", f.Name, err)
@@ -279,6 +308,14 @@ func TestExporterSecretLeakAuditGuard(t *testing.T) {
 		{name: "after sibling empty object and array", payload: map[string]any{"a": map[string]any{}, "b": []int{1, 2}, "csrfSecret": secretVal}},
 		{name: "duplicate json key via RawMessage", payload: json.RawMessage(`{"ok":1,"ok":2,"token_hash":"` + secretVal + `"}`)},
 		{name: "zero-width smuggled password", payload: map[string]any{"pass\u200bword": secretVal}},
+		{name: "delimited dot key auth.password", payload: map[string]any{"auth.password": secretVal}},
+		{name: "delimited colon key oauth:client_secret", payload: map[string]any{"oauth:client_secret": secretVal}},
+		{name: "delimited slash key vault/api_key", payload: map[string]any{"vault/api_key": secretVal}},
+		{name: "expanded credential key totp_secret", payload: map[string]any{"totp_secret": secretVal}},
+		{name: "expanded credential key hashed_password", payload: map[string]any{"hashed_password": secretVal}},
+		{name: "expanded credential key recovery_codes", payload: map[string]any{"recovery_codes": []string{secretVal}}},
+		{name: "PEM private key in benign field", payload: map[string]any{"cert": "-----BEGIN PRIVATE KEY-----\n" + secretVal + "\n-----END PRIVATE KEY-----"}},
+		{name: "top-level PEM private key string", payload: "-----BEGIN RSA PRIVATE KEY-----\n" + secretVal + "\n-----END RSA PRIVATE KEY-----"},
 		{name: "custom forbidden key", extra: []string{"token_enc"}, payload: map[string]any{"nested": map[string]any{"tokenEnc": secretVal}}},
 	}
 
@@ -309,13 +346,41 @@ func TestExporterSecretLeakAuditGuard(t *testing.T) {
 		})
 	}
 
-	// Internal auditJSONBytes edge cases: malformed JSON & nesting depth > maxAuditJSONDepth.
+	// Internal auditJSONBytes edge cases: malformed JSON, nesting depth, non-string key, PEM non-begin, long/control paths.
 	if err := auditJSONBytes("bad", []byte(`{"unterminated`), buildForbiddenKeySet(nil)); !errors.Is(err, ErrSecretLeakDetected) {
 		t.Fatalf("expected ErrSecretLeakDetected on malformed JSON, got %v", err)
 	}
 	deep := strings.Repeat("[", maxAuditJSONDepth+1) + strings.Repeat("]", maxAuditJSONDepth+1)
 	if err := auditJSONBytes("deep", []byte(deep), buildForbiddenKeySet(nil)); !errors.Is(err, ErrSecretLeakDetected) {
 		t.Fatalf("expected ErrSecretLeakDetected on excessive nesting depth, got %v", err)
+	}
+	if _, err := stepAuditToken("sec", []auditFrame{{kind: containerObject, expectKey: true}}, 123, buildForbiddenKeySet(nil)); !errors.Is(err, ErrSecretLeakDetected) {
+		t.Fatalf("expected ErrSecretLeakDetected for non-string key token, got %v", err)
+	}
+	if containsPEMPrivateKey("-----not a begin header-----") {
+		t.Fatal("expected non-BEGIN dashed text not to trigger PEM detection")
+	}
+	if got := sanitizeAuditText("\x00\u202e", "fallback", 16); got != "fallback" {
+		t.Fatalf("expected fallback sanitized text, got %q", got)
+	}
+	if got := sanitizeAuditText(strings.Repeat("a", 100), "fallback", 16); len(got) != 16 {
+		t.Fatalf("expected capped sanitized text length 16, got %d", len(got))
+	}
+	longStack := make([]auditFrame, 10)
+	for i := range longStack {
+		longStack[i] = auditFrame{kind: containerObject, key: strings.Repeat("k", 40)}
+	}
+	if p := formatAuditPath(longStack); len(p) > maxAuditPathTotalBytes+maxAuditSegmentBytes {
+		t.Fatalf("expected bounded audit path, got len=%d", len(p))
+	}
+	if err := writeZIPEntry(zip.NewWriter(&bytes.Buffer{}), "../escape.json", []byte("{}"), time.Now()); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for ZipSlip entry path, got %v", err)
+	}
+	if err := validateZIPEntryPath("/abs.json"); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for absolute path, got %v", err)
+	}
+	if err := validateZIPEntryPath("bad\nname.json"); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for control char path, got %v", err)
 	}
 }
 

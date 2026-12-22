@@ -9,8 +9,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,17 +58,26 @@ type exporterConfig struct {
 	extraKeys     []string
 	clock         func() time.Time
 	format        ExportFormat
+	requireTenant bool
 	invalidOption error
 }
 
 // WithMaxBytes sets the hard maximum export size in bytes (defaults to DefaultMaxExportBytes).
 func WithMaxBytes(n int64) ExporterOption {
 	return func(c *exporterConfig) {
-		if n <= 0 {
-			c.invalidOption = fmt.Errorf("%w: max bytes must be positive", ErrInvalidConfig)
+		if n <= 0 || n == math.MaxInt64 {
+			c.invalidOption = fmt.Errorf("%w: max bytes must be positive and below math.MaxInt64", ErrInvalidConfig)
 			return
 		}
 		c.maxBytes = n
+	}
+}
+
+// WithRequireTenant enforces that Subject.TenantID is non-empty on every Export call,
+// failing closed with ErrInvalidSubject when omitted in multi-tenant deployments.
+func WithRequireTenant() ExporterOption {
+	return func(c *exporterConfig) {
+		c.requireTenant = true
 	}
 }
 
@@ -113,6 +124,7 @@ type Exporter struct {
 	forbiddenKeys map[string]struct{}
 	clock         func() time.Time
 	format        ExportFormat
+	requireTenant bool
 
 	mu         sync.RWMutex
 	collectors []registeredSection
@@ -139,6 +151,7 @@ func NewExporter(opts ...ExporterOption) (*Exporter, error) {
 		forbiddenKeys: buildForbiddenKeySet(cfg.extraKeys),
 		clock:         cfg.clock,
 		format:        cfg.format,
+		requireTenant: cfg.requireTenant,
 		seenNames:     make(map[string]struct{}),
 	}, nil
 }
@@ -178,7 +191,7 @@ func (e *Exporter) Export(ctx context.Context, subject Subject, w io.Writer) (Ex
 	if e == nil || ctx == nil || w == nil {
 		return ExportManifest{}, fmt.Errorf("%w: exporter, context, and writer must not be nil", ErrInvalidConfig)
 	}
-	normSubject, err := normalizeSubject(subject)
+	normSubject, err := normalizeSubject(subject, e.requireTenant)
 	if err != nil {
 		return ExportManifest{}, err
 	}
@@ -231,12 +244,9 @@ func (e *Exporter) collectAndAudit(ctx context.Context, subject Subject, collect
 		if err != nil {
 			return nil, fmt.Errorf("privacy: collect section %q: %w", name, err)
 		}
-		raw, err := json.Marshal(payload)
+		raw, err := marshalBoundedSection(name, payload, e.maxBytes-totalRaw, e.maxBytes)
 		if err != nil {
-			return nil, fmt.Errorf("privacy: marshal section %q: %w", name, err)
-		}
-		if int64(len(raw)) > e.maxBytes-totalRaw {
-			return nil, fmt.Errorf("%w: section %q exceeds limit %d bytes", ErrExportTooLarge, name, e.maxBytes)
+			return nil, err
 		}
 		totalRaw += int64(len(raw))
 
@@ -256,6 +266,18 @@ func (e *Exporter) collectAndAudit(ctx context.Context, subject Subject, collect
 		})
 	}
 	return collected, nil
+}
+
+func marshalBoundedSection(name string, payload any, remaining, maxTotal int64) ([]byte, error) {
+	lb := limitedBuffer{max: remaining + 1}
+	enc := json.NewEncoder(&lb)
+	if err := enc.Encode(payload); err != nil {
+		if errors.Is(err, ErrExportTooLarge) {
+			return nil, fmt.Errorf("%w: section %q exceeds limit %d bytes", ErrExportTooLarge, name, maxTotal)
+		}
+		return nil, fmt.Errorf("privacy: marshal section %q failed (%T)", name, err)
+	}
+	return bytes.TrimSuffix(lb.buf.Bytes(), []byte{'\n'}), nil
 }
 
 func summarizeSections(collected []collectedSection) ([]string, []SectionDigest) {
@@ -278,18 +300,20 @@ func (e *Exporter) encodeBundle(
 	if e.format == FormatZIP {
 		return e.encodeZIPBundle(subject, exportedAt, sectionNames, digests, collected)
 	}
-	return e.encodeJSONBundle(subject, exportedAt, collected)
+	return e.encodeJSONBundle(subject, exportedAt, digests, collected)
 }
 
-func (e *Exporter) encodeJSONBundle(subject Subject, exportedAt time.Time, collected []collectedSection) ([]byte, error) {
+func (e *Exporter) encodeJSONBundle(subject Subject, exportedAt time.Time, digests []SectionDigest, collected []collectedSection) ([]byte, error) {
 	hdr, err := json.Marshal(struct {
-		Format     ExportFormat `json:"format"`
-		ExportedAt time.Time    `json:"exported_at"`
-		Subject    Subject      `json:"subject"`
+		Format     ExportFormat    `json:"format"`
+		ExportedAt time.Time       `json:"exported_at"`
+		Subject    Subject         `json:"subject"`
+		Digests    []SectionDigest `json:"digests"`
 	}{
 		Format:     FormatJSON,
 		ExportedAt: exportedAt,
 		Subject:    subject,
+		Digests:    digests,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("privacy: marshal export header: %w", err)
@@ -299,13 +323,15 @@ func (e *Exporter) encodeJSONBundle(subject Subject, exportedAt time.Time, colle
 	if err := writeParts(&lb, hdr[:len(hdr)-1], []byte(`,"sections":{`)); err != nil {
 		return nil, err
 	}
+	var quoteBuf [maxIdentifierLen + 2]byte
 	for i, s := range collected {
 		if i > 0 {
 			if err := writeParts(&lb, []byte{','}); err != nil {
 				return nil, err
 			}
 		}
-		if err := writeParts(&lb, strconv.AppendQuote(nil, s.name), []byte{':'}, s.raw); err != nil {
+		quoted := strconv.AppendQuote(quoteBuf[:0], s.name)
+		if err := writeParts(&lb, quoted, []byte{':'}, s.raw); err != nil {
 			return nil, err
 		}
 	}
@@ -376,17 +402,38 @@ func (e *Exporter) encodeZIPBundle(
 }
 
 func writeZIPEntry(zw *zip.Writer, name string, data []byte, modified time.Time) error {
+	if err := validateZIPEntryPath(name); err != nil {
+		return err
+	}
 	hdr := &zip.FileHeader{
 		Name:     name,
 		Method:   zip.Deflate,
 		Modified: modified,
 	}
+	hdr.SetMode(0o644)
 	w, err := zw.CreateHeader(hdr)
 	if err != nil {
 		return err
 	}
 	_, err = w.Write(data)
 	return err
+}
+
+func validateZIPEntryPath(name string) error {
+	if name == "" || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") || strings.ContainsRune(name, '\\') {
+		return fmt.Errorf("%w: unsafe archive entry path %q", ErrInvalidConfig, name)
+	}
+	for _, r := range name {
+		if isUnsafeSubjectRune(r) {
+			return fmt.Errorf("%w: unsafe archive entry path %q", ErrInvalidConfig, name)
+		}
+	}
+	for seg := range strings.SplitSeq(name, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("%w: unsafe archive entry path %q", ErrInvalidConfig, name)
+		}
+	}
+	return nil
 }
 
 type limitedBuffer struct {

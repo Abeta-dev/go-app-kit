@@ -78,6 +78,21 @@ func (m ErasureMode) Valid() bool {
 	return m == ModeHardDelete || m == ModePseudonymize
 }
 
+// StepStatus classifies the persisted outcome of an executed ErasureStep.
+type StepStatus string
+
+const (
+	// StepStatusSucceeded indicates the ErasureStep returned a nil error.
+	StepStatusSucceeded StepStatus = "succeeded"
+	// StepStatusFailed indicates the ErasureStep returned a non-nil error.
+	StepStatusFailed StepStatus = "failed"
+)
+
+// Valid reports whether s is a recognized StepStatus.
+func (s StepStatus) Valid() bool {
+	return s == StepStatusSucceeded || s == StepStatusFailed
+}
+
 // Subject identifies the data principal and request context for portability
 // export or erasure operations.
 type Subject struct {
@@ -112,6 +127,10 @@ func (s Subject) Validate() error {
 	return nil
 }
 
+func isUnsafeSubjectRune(r rune) bool {
+	return r < 0x20 || r == 0x7f || unicode.IsControl(r) || unicode.In(r, unicode.Cf) || r == '\u2028' || r == '\u2029'
+}
+
 func validateSubjectField(name, value string) error {
 	if len(value) > maxSubjectFieldBytes {
 		return fmt.Errorf("%w: %s exceeds %d bytes", ErrInvalidSubject, name, maxSubjectFieldBytes)
@@ -119,25 +138,50 @@ func validateSubjectField(name, value string) error {
 	if !utf8.ValidString(value) {
 		return fmt.Errorf("%w: %s contains invalid UTF-8", ErrInvalidSubject, name)
 	}
+	if value != "" && strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%w: %s must not be whitespace-only", ErrInvalidSubject, name)
+	}
 	for _, r := range value {
-		if r < 0x20 || r == 0x7f || unicode.IsControl(r) || unicode.In(r, unicode.Cf) {
+		if isUnsafeSubjectRune(r) {
 			return fmt.Errorf("%w: %s contains disallowed control character", ErrInvalidSubject, name)
 		}
 	}
 	return nil
 }
 
-func normalizeSubject(s Subject) (Subject, error) {
+func normalizeSubject(s Subject, requireTenant bool) (Subject, error) {
 	if err := s.Validate(); err != nil {
 		return Subject{}, err
 	}
-	return Subject{
+	norm := Subject{
 		ID:          strings.TrimSpace(s.ID),
 		TenantID:    strings.TrimSpace(s.TenantID),
 		Kind:        strings.TrimSpace(s.Kind),
 		RequestedBy: strings.TrimSpace(s.RequestedBy),
 		RequestID:   strings.TrimSpace(s.RequestID),
-	}, nil
+	}
+	if requireTenant && norm.TenantID == "" {
+		return Subject{}, fmt.Errorf("%w: tenant_id is required", ErrInvalidSubject)
+	}
+	return norm, nil
+}
+
+func sanitizeAuditText(raw, fallback string, maxBytes int) string {
+	var sb strings.Builder
+	for _, r := range raw {
+		if isUnsafeSubjectRune(r) {
+			continue
+		}
+		if sb.Len()+utf8.RuneLen(r) > maxBytes {
+			break
+		}
+		sb.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(sb.String())
+	if cleaned == "" {
+		return fallback
+	}
+	return cleaned
 }
 
 // SectionDigest records the measured byte size and SHA-256 hex digest of one
@@ -163,6 +207,7 @@ type ExportManifest struct {
 type StepResult struct {
 	Name     string        `json:"name"`
 	Mode     ErasureMode   `json:"mode"`
+	Status   StepStatus    `json:"status"`
 	Affected int64         `json:"affected"`
 	Duration time.Duration `json:"duration"`
 	Err      error         `json:"-"`
@@ -177,14 +222,16 @@ type LegalHoldStatus struct {
 // ErasureReport summarizes an ErasureOrchestrator.Erase execution, including
 // partial step results when an error halts the pipeline for safe retry.
 type ErasureReport struct {
-	Subject     Subject         `json:"subject"`
-	StartedAt   time.Time       `json:"started_at"`
-	CompletedAt time.Time       `json:"completed_at,omitzero"`
-	Duration    time.Duration   `json:"duration"`
-	Completed   bool            `json:"completed"`
-	LegalHold   LegalHoldStatus `json:"legal_hold,omitzero"`
-	Steps       []StepResult    `json:"steps"`
-	TotalRows   int64           `json:"total_rows"`
+	Subject      Subject         `json:"subject"`
+	StartedAt    time.Time       `json:"started_at"`
+	CompletedAt  time.Time       `json:"completed_at,omitzero"`
+	Duration     time.Duration   `json:"duration"`
+	Completed    bool            `json:"completed"`
+	LegalHold    LegalHoldStatus `json:"legal_hold,omitzero"`
+	FailedStep   string          `json:"failed_step,omitempty"`
+	PendingSteps []string        `json:"pending_steps,omitempty"`
+	Steps        []StepResult    `json:"steps"`
+	TotalRows    int64           `json:"total_rows"`
 }
 
 func defaultClock() time.Time {

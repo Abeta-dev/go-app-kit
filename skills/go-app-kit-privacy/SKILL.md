@@ -24,13 +24,15 @@ _ = exp.Register(privacy.NewSectionFunc("orders", collectOrdersFn))
 manifest, err := exp.Export(ctx, privacy.Subject{ID: "u-1", TenantID: "t-1"}, w)
 ```
 
-- **Fail-Closed Secret-Leak Audit Guard**: Deep-audits every serialized JSON token (nested maps, slices, arrays, duplicate keys, Unicode format/BiDi-smuggled keys, camelCase/snake_case/kebab-case variants) against `DefaultForbiddenKeys()` (`password`, `password_hash`, `secret`, `client_secret`, `access_token`, `refresh_token`, `private_key`, `api_key`, `token_hash`, `csrf_secret`) plus `WithForbiddenKeys`. Fails closed with `ErrSecretLeakDetected` without echoing secret values and before writing any bytes to `w`.
-- **Deterministic Bounded Output**: Captures section names immutably at `Register` time (strict `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` ASCII slugs, case-insensitive deduplication via `ErrDuplicateSection`), caps raw and encoded bytes at `MaxBytes` (`ErrExportTooLarge`), and emits deterministic `FormatJSON` bundles or `FormatZIP` archives (`manifest.json` + `sections/<name>.json`) returning `ExportManifest` (`SHA256`, `Bytes`, `Sections`, `Digests`, `ExportedAt`).
+- **Fail-Closed Secret-Leak Audit Guard & Streaming Bounds**: Streams every section directly through a `MaxBytes`-bounded `json.Encoder` (aborting oversized sections before full materialization and redacting raw marshal errors), then deep-audits every serialized JSON token (nested maps, slices, arrays, duplicate keys, Unicode format/BiDi-smuggled keys, camelCase/snake_case/kebab-case/delimited `.:/` variants, expanded `DefaultForbiddenKeys()`, `WithForbiddenKeys`, and raw PEM private-key blocks in string values). Fails closed with `ErrSecretLeakDetected` using sanitized bounded paths without echoing secret values and before writing any bytes to `w`.
+- **Deterministic Bounded Output & Tenant Isolation**: Captures section names immutably at `Register` time (strict `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` ASCII slugs, case-insensitive deduplication via `ErrDuplicateSection`), supports `WithRequireTenant()` for fail-closed multi-tenant enforcement, caps raw and encoded bytes at `MaxBytes` (`ErrExportTooLarge`), and emits deterministic `FormatJSON` bundles (with embedded per-section digests) or `FormatZIP` archives (`manifest.json` + non-executable `0644` ZipSlip-guarded `sections/<name>.json`) returning `ExportManifest` (`SHA256`, `Bytes`, `Sections`, `Digests`, `ExportedAt`).
 
 ## 2. Fail-Closed Legal Hold & Ordered Erasure (`ErasureOrchestrator`, `LegalHoldChecker`, `ErasureStep`)
 
 ```go
 orch, err := privacy.NewErasureOrchestrator(
+	privacy.WithErasureRequireTenant(),
+	privacy.WithRequireLegalHoldChecker(),
 	privacy.WithLegalHoldCheckers(disputeHoldChecker, taxRetentionChecker),
 	privacy.WithOnStepComplete(checkpointHook),
 	privacy.WithOnComplete(auditAndRevokeHook),
@@ -42,6 +44,6 @@ _ = orch.RegisterStep(privacy.NewStepFunc("delete_preferences", privacy.ModeHard
 report, err := orch.Erase(ctx, privacy.Subject{ID: "u-1", TenantID: "t-1"})
 ```
 
-- **Fail-Closed Legal Holds**: Every `LegalHoldChecker` (`LegalHoldCheckFunc`) runs before ANY `ErasureStep`. Both `held == true` and any checker error halt execution immediately with `ErrLegalHoldActive` (wrapping underlying errors when a checker fails) and zero mutating steps executed.
-- **Partial Failure & Idempotent Retry**: Steps execute sequentially in registration order (`ModePseudonymize` / `ModeHardDelete`, case-insensitive uniqueness via `ErrDuplicateStep`). On step error, `Erase` halts cleanly and returns the partial `ErasureReport` (`Steps`, `TotalRows`, `Completed: false`) plus wrapped error for safe idempotent retry. `WithOnComplete` runs only after every step succeeds.
+- **Fail-Closed Tenant Binding, Locking & Legal Holds**: Optional `WithErasureRequireTenant()` and `WithRequireLegalHoldChecker()` enforce tenant and checker presence fail-closed; concurrent `Erase` calls for the same `(TenantID, ID)` serialize via a context-cancelable per-subject lock. Every `LegalHoldChecker` (`LegalHoldCheckFunc`) runs before ANY `ErasureStep`. Both `held == true` and any checker error halt execution immediately with `ErrLegalHoldActive` (sanitized reason, full `PendingSteps`) and zero mutating steps executed.
+- **Partial Failure & Idempotent Retry**: Steps execute sequentially in registration order (`ModePseudonymize` / `ModeHardDelete`, case-insensitive uniqueness via `ErrDuplicateStep`). On step error, hook error, or cancellation, `Erase` halts cleanly and returns the persisted partial `ErasureReport` (`Steps` with `StepStatusSucceeded`/`StepStatusFailed`, `FailedStep`, `PendingSteps`, `TotalRows`, `Completed: false`) plus wrapped error for safe idempotent retry. `WithOnComplete` runs with cloned `Steps` only after every step succeeds and resets `Completed = false` on return if the hook fails.
 - **Isolation Invariant**: Pure standard-library leaf package (zero sibling imports, zero `pgx`, zero `gin`, zero `go-fintech-india`, `100.0%` coverage).
