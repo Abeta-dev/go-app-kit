@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- linkpreview: Added `WithDialFunc` (wrapping custom dialers with `urlguard.SafeDialFunc` so host validation, DNS resolution, and SSRF IP blocking remain active for deterministic offline testing), `WithSkipHosts` (case-insensitive exact and dot-delimited subdomain suffix matching returning domain-only fallback previews without outbound network calls after URL validation) and `WithHostPolicy` (custom per-host skip hook with fallback preview sanitization), `CachedFetcher` (`NewCachedFetcher`, `CacheOption`, `WithCacheMaxEntries`, `WithPositiveTTL`, `WithNegativeTTL`, `WithCacheClock`, `DefaultCacheMaxEntries`, `DefaultPositiveTTL`, `DefaultNegativeTTL`) providing bounded LRU positive/negative TTL caching and context-cancelable singleflight request coalescing, `SanitizePreview` for idempotent text/BiDi/control-char and `http`/`https` URL hygiene on persisted or client-supplied `Preview` values, and `ExtractFirstURL` for extracting the first `http`/`https` URL from prose while stripping trailing sentence punctuation and unmatched closing brackets and preserving balanced parentheses.
+
 ## [0.19.0] - 2026-12-21
 
 ### Added

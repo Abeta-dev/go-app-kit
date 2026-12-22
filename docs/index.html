@@ -1804,9 +1804,9 @@
             SSRF-hardened OpenGraph, Twitter Card, and HTML link metadata fetcher built atop <code>go-libs/urlguard</code> and the Go standard library.
           </p>
           <ul class="feat-highlights">
-            <li><strong>Defense-in-Depth SSRF Guard:</strong> Enforces <code>urlguard.Validate</code>, <code>SafeDialContext</code>, <code>SafeCheckRedirect</code>, single-label hostname rejection, and redirect credential header stripping.</li>
-            <li><strong>Bounded O(n) Head Scanner:</strong> Stops reading immediately at <code>&lt;/head&gt;</code> or <code>WithMaxBodyBytes</code> (256 KiB default) while skipping comments, <code>&lt;script&gt;</code>, and <code>&lt;style&gt;</code> blocks.</li>
-            <li><strong>Extracted URL Sanitization:</strong> Resolves and re-validates <code>CanonicalURL</code>, <code>ImageURL</code>, and <code>FaviconURL</code> via <code>urlguard</code> (<code>http</code>/<code>https</code> only, stripping <code>javascript:</code> and <code>data:</code> URLs).</li>
+            <li><strong>Defense-in-Depth SSRF Guard &amp; Skip Policies:</strong> Enforces <code>urlguard.Validate</code>, <code>SafeDialFunc</code> (<code>WithDialFunc</code>), <code>SafeCheckRedirect</code>, <code>WithSkipHosts</code>/<code>WithHostPolicy</code> domain fallbacks, and redirect header stripping.</li>
+            <li><strong>Bounded LRU Cache &amp; Singleflight:</strong> <code>NewCachedFetcher</code> provides bounded LRU positive/negative TTL caching and context-cancelable singleflight coalescing atop incremental O(n) <code>&lt;/head&gt;</code> scanning.</li>
+            <li><strong>Hygiene &amp; URL Extraction:</strong> Re-validates extracted URLs, idempotently cleans persisted structs via <code>SanitizePreview</code>, and extracts prose links via <code>ExtractFirstURL</code> (preserving balanced parentheses).</li>
           </ul>
         </div>
         <div class="feat-action">
