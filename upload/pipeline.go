@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/abeta-dev/go-libs/fileguard"
 )
@@ -88,8 +90,8 @@ func NewPipeline(cfg PipelineConfig) (*Pipeline, error) {
 }
 
 func normalizePolicy(p Policy) (norm Policy, allowedSet map[string]struct{}, allowedList []string, err error) {
-	if p.MaxSizeBytes < 0 || p.StageTTL < 0 || p.RetentionTTL < 0 {
-		return Policy{}, nil, nil, fmt.Errorf("%w: size and duration limits must not be negative", ErrInvalidConfig)
+	if p.MaxSizeBytes < 0 || p.MaxSizeBytes == math.MaxInt64 || p.StageTTL < 0 || p.RetentionTTL < 0 {
+		return Policy{}, nil, nil, fmt.Errorf("%w: size and duration limits are out of range", ErrInvalidConfig)
 	}
 	if p.MaxSizeBytes == 0 {
 		p.MaxSizeBytes = DefaultMaxSizeBytes
@@ -107,6 +109,9 @@ func normalizePolicy(p Policy) (norm Policy, allowedSet map[string]struct{}, all
 	stagingPrefix, err := normalizeKeyPrefix(p.StagingPrefix)
 	if err != nil {
 		return Policy{}, nil, nil, fmt.Errorf("%w: invalid staging prefix", err)
+	}
+	if isPublicPrefix(stagingPrefix) {
+		return Policy{}, nil, nil, fmt.Errorf("%w: staging prefix must not be under public/", ErrInvalidConfig)
 	}
 	finalPrefix, err := normalizeKeyPrefix(p.FinalPrefix)
 	if err != nil {
@@ -202,8 +207,8 @@ func (p *Pipeline) Stage(ctx context.Context, req StageRequest) (StageResult, er
 
 func (p *Pipeline) validateStageRequest(req StageRequest) (StageRequest, error) {
 	ownerID := strings.TrimSpace(req.OwnerID)
-	if ownerID == "" || strings.IndexFunc(ownerID, isUnsafeTextRune) >= 0 {
-		return StageRequest{}, fmt.Errorf("%w: owner_id is required", ErrInvalidConfig)
+	if ownerID == "" || len(ownerID) > maxOwnerIDBytes || !utf8.ValidString(ownerID) || strings.IndexFunc(ownerID, isUnsafeTextRune) >= 0 {
+		return StageRequest{}, fmt.Errorf("%w: valid owner_id is required", ErrInvalidConfig)
 	}
 	tenantID := strings.TrimSpace(req.TenantID)
 	if tenantID != "" {
@@ -218,6 +223,9 @@ func (p *Pipeline) validateStageRequest(req StageRequest) (StageRequest, error) 
 	declaredMIME := normalizeMIME(req.DeclaredMIME)
 	if _, ok := p.allowedMIMEs[declaredMIME]; !ok {
 		return StageRequest{}, fmt.Errorf("%w: %q", ErrInvalidMIME, declaredMIME)
+	}
+	if err := validateFilenameForMIME(filename, declaredMIME); err != nil {
+		return StageRequest{}, err
 	}
 	if req.SizeBytes <= 0 {
 		return StageRequest{}, fmt.Errorf("%w: size_bytes must be positive", ErrInvalidConfig)
@@ -259,10 +267,26 @@ func (p *Pipeline) presignStagingSlot(
 		}
 	}
 
+	if ccPresigner, ok := p.objects.(CacheControlPresigner); ok {
+		put, err := ccPresigner.PresignPutWithCacheControl(
+			ctx, stagingKey, declaredMIME, sizeBytes, QuarantineCacheControl, p.policy.StageTTL,
+		)
+		if err == nil {
+			return buildPutStageResult(put, defaultExpiry), nil
+		}
+		if !errors.Is(err, ErrUnsupportedOperation) {
+			return StageResult{}, err
+		}
+	}
+
 	put, err := p.objects.PresignPutWithLength(ctx, stagingKey, declaredMIME, sizeBytes, p.policy.StageTTL)
 	if err != nil {
 		return StageResult{}, err
 	}
+	return buildPutStageResult(put, defaultExpiry), nil
+}
+
+func buildPutStageResult(put PresignedPut, defaultExpiry time.Time) StageResult {
 	exp := put.ExpiresAt
 	if exp.IsZero() {
 		exp = defaultExpiry
@@ -272,7 +296,7 @@ func (p *Pipeline) presignStagingSlot(
 		URL:       put.URL,
 		Headers:   maps.Clone(put.Headers),
 		ExpiresAt: exp.UTC(),
-	}, nil
+	}
 }
 
 // Complete fetches the staged object within policy bounds, verifies its digest
@@ -311,7 +335,16 @@ func (p *Pipeline) Complete(ctx context.Context, req CompleteRequest) (Record, e
 		return Record{}, err
 	}
 
-	return p.finalizePromotion(ctx, rec, finalKey, fgRes.DetectedMIME, finalHash, finalSize, now)
+	handled := false
+	defer func() {
+		if !handled {
+			_ = cleanupUncommittedObject(ctx, p.store, p.objects, rec.ID, finalKey, true)
+		}
+	}()
+
+	updated, err := p.finalizePromotion(ctx, rec, finalKey, fgRes.DetectedMIME, finalHash, finalSize, now)
+	handled = true
+	return updated, err
 }
 
 func (p *Pipeline) loadPendingRecord(ctx context.Context, req CompleteRequest) (Record, string, time.Time, error) {
@@ -327,14 +360,19 @@ func (p *Pipeline) loadPendingRecord(ctx context.Context, req CompleteRequest) (
 	if err != nil {
 		return Record{}, "", time.Time{}, err
 	}
-	if req.OwnerID != "" && rec.OwnerID != req.OwnerID {
+	ownerID := strings.TrimSpace(req.OwnerID)
+	if rec.OwnerID != "" && ownerID != rec.OwnerID {
 		return Record{}, "", time.Time{}, ErrNotFound
 	}
-	if req.TenantID != "" && rec.TenantID != req.TenantID {
+	tenantID := strings.TrimSpace(req.TenantID)
+	if tenantID != rec.TenantID {
 		return Record{}, "", time.Time{}, ErrNotFound
 	}
 	if rec.Status != StatusPending {
 		return Record{}, "", time.Time{}, fmt.Errorf("%w: record is %s", ErrInvalidState, rec.Status)
+	}
+	if err := p.validatePendingRecordKeys(rec); err != nil {
+		return Record{}, "", time.Time{}, err
 	}
 	now := p.clock().UTC()
 	if !rec.ExpiresAt.IsZero() && now.After(rec.ExpiresAt) {
@@ -343,22 +381,75 @@ func (p *Pipeline) loadPendingRecord(ctx context.Context, req CompleteRequest) (
 	return rec, expectedHash, now, nil
 }
 
+func (p *Pipeline) validatePendingRecordKeys(rec Record) error {
+	if err := validateKeySegment(rec.ID); err != nil {
+		return fmt.Errorf("%w: record id is not a safe key segment", ErrInvalidState)
+	}
+	if rec.TenantID != "" {
+		if err := validateKeySegment(rec.TenantID); err != nil {
+			return fmt.Errorf("%w: record tenant_id is not a safe key segment", ErrInvalidState)
+		}
+	}
+	if err := validateKeyPath(rec.StagingKey); err != nil || !strings.HasPrefix(rec.StagingKey, expectedPrefixDir(p.stagingPrefix, rec.TenantID)) {
+		return fmt.Errorf("%w: staging key violates configured staging prefix", ErrInvalidState)
+	}
+	return nil
+}
+
 func (p *Pipeline) fetchBoundedStaged(ctx context.Context, rec Record) ([]byte, error) {
+	if statter, ok := p.objects.(ObjectStatter); ok {
+		size, err := statter.StatSize(ctx, rec.StagingKey)
+		if err != nil {
+			return nil, err
+		}
+		if size > p.policy.MaxSizeBytes {
+			p.rejectStaged(ctx, rec, "staged payload exceeds maximum size")
+			return nil, fmt.Errorf("%w: exceeds %d bytes", ErrSizeExceeded, p.policy.MaxSizeBytes)
+		}
+	}
+
 	rc, err := p.objects.Get(ctx, rec.StagingKey)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rc.Close() }()
 
-	data, err := io.ReadAll(io.LimitReader(rc, p.policy.MaxSizeBytes+1))
+	data, err := readBoundedPayload(ctx, rc, p.policy.MaxSizeBytes)
+	if errors.Is(err, ErrSizeExceeded) {
+		p.rejectStaged(ctx, rec, "staged payload exceeds maximum size")
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("upload: read staged object: %w", err)
 	}
-	if int64(len(data)) > p.policy.MaxSizeBytes {
-		p.rejectStaged(ctx, rec, "staged payload exceeds maximum size")
-		return nil, fmt.Errorf("%w: exceeds %d bytes", ErrSizeExceeded, p.policy.MaxSizeBytes)
-	}
 	return data, nil
+}
+
+func readBoundedPayload(ctx context.Context, r io.Reader, maxBytes int64) ([]byte, error) {
+	const chunkBytes = 32 * 1024
+	var out bytes.Buffer
+	var buf [chunkBytes]byte
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		remaining := maxBytes - int64(out.Len())
+		readCap := min(int64(len(buf)), remaining+1)
+		n, err := r.Read(buf[:readCap])
+		if n > 0 {
+			if int64(out.Len())+int64(n) > maxBytes {
+				return nil, fmt.Errorf("%w: exceeds %d bytes", ErrSizeExceeded, maxBytes)
+			}
+			out.Write(buf[:n])
+		}
+		if errors.Is(err, io.EOF) {
+			return out.Bytes(), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 }
 
 func (p *Pipeline) promoteVerified(
@@ -370,16 +461,21 @@ func (p *Pipeline) promoteVerified(
 	finalKey = buildScopedKey(p.finalPrefix, rec.TenantID, rec.ID, extForMIME(detectedMIME))
 	if p.stripper == nil {
 		if err := p.objects.Promote(ctx, rec.StagingKey, finalKey, stagedHash); err != nil {
+			if errors.Is(err, ErrHashMismatch) {
+				p.rejectStaged(ctx, rec, "staged payload changed during promotion")
+			}
 			return "", "", 0, err
 		}
 		return finalKey, stagedHash, int64(len(data)), nil
 	}
 
-	stripped, err := p.stripper(data, detectedMIME)
+	stripped, err := p.stripper(bytes.Clone(data), detectedMIME)
 	if err != nil {
+		p.rejectStaged(ctx, rec, "metadata stripping failed")
 		return "", "", 0, fmt.Errorf("upload: metadata stripping failed: %w", err)
 	}
 	if _, err := p.verifier.Verify(stripped, detectedMIME); err != nil {
+		p.rejectStaged(ctx, rec, err.Error())
 		return "", "", 0, mapFileGuardError(err)
 	}
 	if err := p.objects.Put(ctx, finalKey, detectedMIME, bytes.NewReader(stripped)); err != nil {
@@ -413,7 +509,7 @@ func (p *Pipeline) finalizePromotion(
 		UpdatedAt:    now,
 	})
 	if err != nil {
-		if delErr := deleteObjectBestEffort(ctx, p.objects, finalKey); delErr != nil {
+		if delErr := cleanupUncommittedObject(ctx, p.store, p.objects, rec.ID, finalKey, errors.Is(err, ErrInvalidState)); delErr != nil {
 			return Record{}, errors.Join(err, delErr)
 		}
 		return Record{}, err
@@ -434,9 +530,30 @@ func (p *Pipeline) rejectStaged(ctx context.Context, rec Record, reason string) 
 	defer cancel()
 	_ = deleteObjectIfExists(cleanupCtx, p.objects, rec.StagingKey)
 	_, _ = p.store.Transition(cleanupCtx, rec.ID, StatusPending, StatusRejected, TransitionPatch{
-		QuarantineReason: reason,
+		QuarantineReason: sanitizeReason(reason, "upload rejected"),
 		UpdatedAt:        p.clock().UTC(),
 	})
+}
+
+func cleanupUncommittedObject(
+	ctx context.Context,
+	store Store,
+	objects ObjectStore,
+	uploadID, objectKey string,
+	checkActiveOwner bool,
+) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultCleanupTimeout)
+	defer cancel()
+	if checkActiveOwner {
+		if cur, getErr := store.Get(cleanupCtx, uploadID); getErr == nil && cur.FinalKey == objectKey && isActiveFinalStatus(cur.Status) {
+			return nil
+		}
+	}
+	return deleteObjectIfExists(cleanupCtx, objects, objectKey)
+}
+
+func isActiveFinalStatus(s Status) bool {
+	return s == StatusScanning || s == StatusClean || s == StatusQuarantined
 }
 
 func deleteObjectBestEffort(ctx context.Context, objects ObjectStore, key string) error {

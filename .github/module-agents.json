@@ -309,7 +309,7 @@
       "rules": [
         "100.0% statement coverage across examples/invoice_service, all 13 core packages, and adapter subpackages (./scripts/check_coverage.sh)",
         "Bash 3.2 static compatibility across all scripts/*.sh (./scripts/test_bash_compat.sh)",
-        "Version, symbol inventory, and dependency truth gates (go-libs v0.18.0, go-fintech-india v0.13.0, zero replace directives in go.mod)",
+        "Version, symbol inventory, and dependency truth gates (go-libs v0.19.0, go-fintech-india v0.14.0, zero replace directives in go.mod)",
         "SHA-pinned GitHub Actions with least-privilege permissions, Node 24 runtime enforcement, and fork-safe GitHub Agents (.github/copilot-instructions.md, .github/instructions/, .github/agents/, copilot-setup-steps.yml, ai-pr-review.yml, issue-triage.yml)"
       ]
     }

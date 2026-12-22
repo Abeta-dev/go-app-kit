@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -26,9 +28,11 @@ func TestNewPipelineValidation(t *testing.T) {
 		{name: "nil store", cfg: PipelineConfig{Objects: objs, Policy: validPolicy}},
 		{name: "nil objects", cfg: PipelineConfig{Store: store, Policy: validPolicy}},
 		{name: "negative max size", cfg: PipelineConfig{Store: store, Objects: objs, Policy: Policy{AllowedMIMEs: []string{"image/png"}, MaxSizeBytes: -1}}},
+		{name: "maxint64 max size", cfg: PipelineConfig{Store: store, Objects: objs, Policy: Policy{AllowedMIMEs: []string{"image/png"}, MaxSizeBytes: math.MaxInt64}}},
 		{name: "negative stage ttl", cfg: PipelineConfig{Store: store, Objects: objs, Policy: Policy{AllowedMIMEs: []string{"image/png"}, StageTTL: -time.Second}}},
 		{name: "negative retention ttl", cfg: PipelineConfig{Store: store, Objects: objs, Policy: Policy{AllowedMIMEs: []string{"image/png"}, RetentionTTL: -time.Second}}},
 		{name: "invalid staging prefix", cfg: PipelineConfig{Store: store, Objects: objs, Policy: Policy{AllowedMIMEs: []string{"image/png"}, StagingPrefix: "../bad"}}},
+		{name: "public staging prefix", cfg: PipelineConfig{Store: store, Objects: objs, Policy: Policy{AllowedMIMEs: []string{"image/png"}, StagingPrefix: "public/staging"}}},
 		{name: "invalid final prefix", cfg: PipelineConfig{Store: store, Objects: objs, Policy: Policy{AllowedMIMEs: []string{"image/png"}, FinalPrefix: "/leading"}}},
 		{name: "overlapping prefixes", cfg: PipelineConfig{Store: store, Objects: objs, Policy: Policy{AllowedMIMEs: []string{"image/png"}, StagingPrefix: "private/uploads", FinalPrefix: "private/uploads/final"}}},
 		{name: "empty allowed MIMEs", cfg: PipelineConfig{Store: store, Objects: objs, Policy: Policy{}}},
@@ -167,6 +171,42 @@ func TestPipelineStagePresignPostAndR2PutFallbacks(t *testing.T) {
 			t.Fatalf("expected PUT on putOnlyObjectStore, got (%+v, %v)", res, err)
 		}
 	})
+
+	t.Run("CacheControlPresigner binds private, no-store on staging PUT and falls back on unsupported", func(t *testing.T) {
+		store := NewMemoryStore()
+		capObjs := &capableObjectStore{fakeObjectStore: newFakeObjectStore(false)}
+		p, err := NewPipeline(PipelineConfig{
+			Store:   store,
+			Objects: capObjs,
+			Policy:  Policy{AllowedMIMEs: []string{"image/png"}},
+		})
+		if err != nil {
+			t.Fatalf("NewPipeline: %v", err)
+		}
+		res, err := p.Stage(ctx, StageRequest{
+			OwnerID: "user-1", Filename: "photo.png", DeclaredMIME: "image/png", SizeBytes: 64,
+		})
+		if err != nil || res.Method != PresignPUT || res.Headers["Cache-Control"] != QuarantineCacheControl {
+			t.Fatalf("expected Cache-Control %q on staging PUT, got (%+v, %v)", QuarantineCacheControl, res, err)
+		}
+
+		// Fallback to PresignPutWithLength when ErrUnsupportedOperation is returned.
+		capObjs.ccPresignErr = ErrUnsupportedOperation
+		res2, err := p.Stage(ctx, StageRequest{
+			OwnerID: "user-1", Filename: "photo.png", DeclaredMIME: "image/png", SizeBytes: 64,
+		})
+		if err != nil || res2.Method != PresignPUT {
+			t.Fatalf("expected PUT fallback on ErrUnsupportedOperation, got (%+v, %v)", res2, err)
+		}
+
+		// Non-unsupported error propagates fail-closed.
+		capObjs.ccPresignErr = errors.New("cc presign error")
+		if _, err := p.Stage(ctx, StageRequest{
+			OwnerID: "user-1", Filename: "photo.png", DeclaredMIME: "image/png", SizeBytes: 64,
+		}); err == nil {
+			t.Fatal("expected CacheControlPresigner error propagation")
+		}
+	})
 }
 
 func TestPipelineStageErrors(t *testing.T) {
@@ -191,11 +231,20 @@ func TestPipelineStageErrors(t *testing.T) {
 	if _, err := p.Stage(ctx, StageRequest{OwnerID: "", Filename: "a.png", DeclaredMIME: "image/png", SizeBytes: 10}); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for empty owner, got %v", err)
 	}
+	if _, err := p.Stage(ctx, StageRequest{OwnerID: strings.Repeat("u", maxOwnerIDBytes+1), Filename: "a.png", DeclaredMIME: "image/png", SizeBytes: 10}); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for oversized owner, got %v", err)
+	}
 	if _, err := p.Stage(ctx, StageRequest{OwnerID: "u1", TenantID: "bad/tenant", Filename: "a.png", DeclaredMIME: "image/png", SizeBytes: 10}); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for invalid tenant, got %v", err)
 	}
 	if _, err := p.Stage(ctx, StageRequest{OwnerID: "u1", Filename: "../a.png", DeclaredMIME: "image/png", SizeBytes: 10}); !errors.Is(err, ErrInvalidFilename) {
 		t.Fatalf("expected ErrInvalidFilename, got %v", err)
+	}
+	if _, err := p.Stage(ctx, StageRequest{OwnerID: "u1", Filename: "evil.exe", DeclaredMIME: "image/png", SizeBytes: 10}); !errors.Is(err, ErrInvalidFilename) {
+		t.Fatalf("expected ErrInvalidFilename for dangerous extension, got %v", err)
+	}
+	if _, err := p.Stage(ctx, StageRequest{OwnerID: "u1", Filename: "spoof.pdf", DeclaredMIME: "image/png", SizeBytes: 10}); !errors.Is(err, ErrInvalidMIME) {
+		t.Fatalf("expected ErrInvalidMIME for mismatched extension, got %v", err)
 	}
 	if _, err := p.Stage(ctx, StageRequest{OwnerID: "u1", Filename: "a.svg", DeclaredMIME: "image/svg+xml", SizeBytes: 10}); !errors.Is(err, ErrInvalidMIME) {
 		t.Fatalf("expected ErrInvalidMIME, got %v", err)
@@ -324,7 +373,7 @@ func TestPipelineCompleteFlows(t *testing.T) {
 		}
 		objs.seed(staged.Record.StagingKey, "application/pdf", validPDFPayload)
 
-		done, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID})
+		done, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID, OwnerID: "u2"})
 		if err != nil {
 			t.Fatalf("Complete: %v", err)
 		}
@@ -349,7 +398,7 @@ func TestPipelineCompleteFlows(t *testing.T) {
 		})
 		objs.seed(staged.Record.StagingKey, "application/pdf", validPDFPayload)
 
-		done, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID})
+		done, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID, OwnerID: "u2"})
 		if err == nil || done.Status != StatusScanning {
 			t.Fatalf("expected updated StatusScanning record + enqueue error, got (%+v, %v)", done, err)
 		}
@@ -377,6 +426,7 @@ func TestPipelineCompleteFlows(t *testing.T) {
 
 		done, err := p.Complete(ctx, CompleteRequest{
 			UploadID:       staged.Record.ID,
+			OwnerID:        "u3",
 			ExpectedSHA256: sha256Hex(validJPEGPayload),
 		})
 		if err != nil {
@@ -435,28 +485,49 @@ func TestPipelineCompleteRejectionsAndFailures(t *testing.T) {
 		staged, _ := p.Stage(ctx, StageRequest{
 			OwnerID: "owner-1", TenantID: "tenant-1", Filename: "a.png", DeclaredMIME: "image/png", SizeBytes: 10,
 		})
-		if _, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID, OwnerID: "owner-2"}); !errors.Is(err, ErrNotFound) {
+		// Fail-closed ownership & tenant binding: omitted or mismatched owner/tenant returns ErrNotFound.
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("expected ErrNotFound for omitted owner/tenant, got %v", err)
+		}
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID, OwnerID: "owner-2", TenantID: "tenant-1"}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("expected ErrNotFound for owner mismatch, got %v", err)
 		}
-		if _, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID, TenantID: "tenant-2"}); !errors.Is(err, ErrNotFound) {
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID, OwnerID: "owner-1"}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("expected ErrNotFound for omitted tenant on tenant-scoped record, got %v", err)
+		}
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID, OwnerID: "owner-1", TenantID: "tenant-2"}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("expected ErrNotFound for tenant mismatch, got %v", err)
+		}
+
+		// Tampered store records with unsafe ID/TenantID/StagingKey outside staging prefix.
+		_ = store.Create(ctx, Record{ID: "../bad-id", OwnerID: "owner-1", StagingKey: "private/staging/x.png", Status: StatusPending})
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: "../bad-id", OwnerID: "owner-1"}); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("expected ErrInvalidState for unsafe record ID, got %v", err)
+		}
+		_ = store.Create(ctx, Record{ID: "bad-tenant-rec", OwnerID: "owner-1", TenantID: "t/escape", StagingKey: "private/staging/t/escape/x.png", Status: StatusPending})
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: "bad-tenant-rec", OwnerID: "owner-1", TenantID: "t/escape"}); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("expected ErrInvalidState for unsafe record TenantID, got %v", err)
+		}
+		_ = store.Create(ctx, Record{ID: "bad-key-rec", OwnerID: "owner-1", TenantID: "tenant-1", StagingKey: "private/uploads/other/secret.png", Status: StatusPending})
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: "bad-key-rec", OwnerID: "owner-1", TenantID: "tenant-1"}); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("expected ErrInvalidState for tampered StagingKey prefix, got %v", err)
 		}
 
 		// Expired slot check.
 		curNow = now.Add(DefaultStageTTL + time.Second)
-		if _, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID}); !errors.Is(err, ErrInvalidState) {
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID, OwnerID: "owner-1", TenantID: "tenant-1"}); !errors.Is(err, ErrInvalidState) {
 			t.Fatalf("expected ErrInvalidState for expired slot, got %v", err)
 		}
 		curNow = now
 
 		// Non-pending status check.
 		_, _ = store.Transition(ctx, staged.Record.ID, StatusPending, StatusRejected, TransitionPatch{UpdatedAt: now})
-		if _, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID}); !errors.Is(err, ErrInvalidState) {
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID, OwnerID: "owner-1", TenantID: "tenant-1"}); !errors.Is(err, ErrInvalidState) {
 			t.Fatalf("expected ErrInvalidState for non-pending record, got %v", err)
 		}
 	})
 
-	t.Run("Staged read errors, oversize, SHA-256 mismatch, fileguard rejections", func(t *testing.T) {
+	t.Run("Staged read errors, pre-read ObjectStatter, oversize, SHA-256 mismatch, fileguard rejections", func(t *testing.T) {
 		store := NewMemoryStore()
 		objs := newFakeObjectStore(true)
 		p := newTestPipeline(store, objs, nil)
@@ -469,9 +540,46 @@ func TestPipelineCompleteRejectionsAndFailures(t *testing.T) {
 			return res.Record
 		}
 
+		// Pre-read ObjectStatter rejects oversized object before calling Get, and propagates StatSize errors.
+		capObjs := &capableObjectStore{fakeObjectStore: newFakeObjectStore(false)}
+		pCap := newTestPipeline(store, capObjs, nil)
+		rStat := func() Record {
+			res, err := pCap.Stage(ctx, StageRequest{OwnerID: "u1", Filename: "f.png", DeclaredMIME: "image/png", SizeBytes: 32})
+			if err != nil {
+				t.Fatalf("Stage: %v", err)
+			}
+			return res.Record
+		}()
+		capObjs.statErr = errors.New("head failed")
+		if _, err := pCap.Complete(ctx, CompleteRequest{UploadID: rStat.ID, OwnerID: "u1"}); err == nil {
+			t.Fatal("expected StatSize error")
+		}
+		capObjs.statErr = nil
+		capObjs.seed(rStat.StagingKey, "image/png", validPNGPayload)
+		capObjs.statOverrideSize = 999
+		if _, err := pCap.Complete(ctx, CompleteRequest{UploadID: rStat.ID, OwnerID: "u1"}); !errors.Is(err, ErrSizeExceeded) {
+			t.Fatalf("expected pre-read ErrSizeExceeded from StatSize, got %v", err)
+		}
+		if capObjs.getCalls != 0 || capObjs.exists(rStat.StagingKey) {
+			t.Fatalf("expected 0 Get calls and staging deleted on StatSize oversize (getCalls=%d)", capObjs.getCalls)
+		}
+		capObjs.statOverrideSize = 0
+		rStatOK, _ := pCap.Stage(ctx, StageRequest{OwnerID: "u1", Filename: "f.png", DeclaredMIME: "image/png", SizeBytes: int64(len(validPNGPayload))})
+		capObjs.seed(rStatOK.Record.StagingKey, "image/png", validPNGPayload)
+		if _, err := pCap.Complete(ctx, CompleteRequest{UploadID: rStatOK.Record.ID, OwnerID: "u1"}); err != nil {
+			t.Fatalf("expected StatSize happy path to succeed, got %v", err)
+		}
+
+		// Mid-stream context cancel in readBoundedPayload.
+		midCtx, midCancel := context.WithCancel(ctx)
+		midCancel()
+		if _, err := readBoundedPayload(midCtx, strings.NewReader("abc"), 10); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled from readBoundedPayload, got %v", err)
+		}
+
 		// Missing staged object.
 		rMissing := stageOne("image/png")
-		if _, err := p.Complete(ctx, CompleteRequest{UploadID: rMissing.ID}); !errors.Is(err, ErrNotFound) {
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: rMissing.ID, OwnerID: "u1"}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("expected ErrNotFound for missing staged object, got %v", err)
 		}
 
@@ -479,7 +587,7 @@ func TestPipelineCompleteRejectionsAndFailures(t *testing.T) {
 		objs.seed(rMissing.StagingKey, "image/png", validPNGPayload)
 		objs.failRead = true
 		objs.readErr = errors.New("broken pipe")
-		if _, err := p.Complete(ctx, CompleteRequest{UploadID: rMissing.ID}); err == nil {
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: rMissing.ID, OwnerID: "u1"}); err == nil {
 			t.Fatal("expected read error")
 		}
 		objs.failRead = false
@@ -488,7 +596,7 @@ func TestPipelineCompleteRejectionsAndFailures(t *testing.T) {
 		// Oversized staged object (> MaxSizeBytes=64) -> rejected and staging deleted.
 		rBig := stageOne("image/png")
 		objs.seed(rBig.StagingKey, "image/png", append(append([]byte(nil), validPNGPayload...), make([]byte, 100)...))
-		if _, err := p.Complete(ctx, CompleteRequest{UploadID: rBig.ID}); !errors.Is(err, ErrSizeExceeded) {
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: rBig.ID, OwnerID: "u1"}); !errors.Is(err, ErrSizeExceeded) {
 			t.Fatalf("expected ErrSizeExceeded, got %v", err)
 		}
 		recBig, _ := store.Get(ctx, rBig.ID)
@@ -499,7 +607,7 @@ func TestPipelineCompleteRejectionsAndFailures(t *testing.T) {
 		// Expected SHA-256 mismatch -> rejected.
 		rHash := stageOne("image/png")
 		objs.seed(rHash.StagingKey, "image/png", validPNGPayload)
-		if _, err := p.Complete(ctx, CompleteRequest{UploadID: rHash.ID, ExpectedSHA256: sha256Hex(validJPEGPayload)}); !errors.Is(err, ErrHashMismatch) {
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: rHash.ID, OwnerID: "u1", ExpectedSHA256: sha256Hex(validJPEGPayload)}); !errors.Is(err, ErrHashMismatch) {
 			t.Fatalf("expected ErrHashMismatch, got %v", err)
 		}
 		recHash, _ := store.Get(ctx, rHash.ID)
@@ -510,20 +618,20 @@ func TestPipelineCompleteRejectionsAndFailures(t *testing.T) {
 		// Fileguard MIME mismatch (JPEG bytes declared as PNG).
 		rMIME := stageOne("image/png")
 		objs.seed(rMIME.StagingKey, "image/png", validJPEGPayload)
-		if _, err := p.Complete(ctx, CompleteRequest{UploadID: rMIME.ID}); !errors.Is(err, ErrInvalidMIME) || !errors.Is(err, fileguard.ErrMIMEMismatch) {
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: rMIME.ID, OwnerID: "u1"}); !errors.Is(err, ErrInvalidMIME) || !errors.Is(err, fileguard.ErrMIMEMismatch) {
 			t.Fatalf("expected ErrInvalidMIME wrapping fileguard.ErrMIMEMismatch, got %v", err)
 		}
 
 		// Fileguard active-content / SVG masquerade rejection.
 		rSVG := stageOne("image/png")
 		objs.seed(rSVG.StagingKey, "image/png", []byte(`<svg onload="alert(1)"></svg>`))
-		if _, err := p.Complete(ctx, CompleteRequest{UploadID: rSVG.ID}); !errors.Is(err, fileguard.ErrUnsafeContent) {
+		if _, err := p.Complete(ctx, CompleteRequest{UploadID: rSVG.ID, OwnerID: "u1"}); !errors.Is(err, fileguard.ErrUnsafeContent) {
 			t.Fatalf("expected fileguard.ErrUnsafeContent, got %v", err)
 		}
 	})
 
-	t.Run("Stripper errors, oversize stripped output, Put error, Promote error, Transition failure cleanup", func(t *testing.T) {
-		// Stripper error.
+	t.Run("Stripper errors, oversize stripped output, Put error, Promote error, Transition failure & panic cleanup", func(t *testing.T) {
+		// Stripper error rejects and deletes staging object.
 		store := NewMemoryStore()
 		objs := newFakeObjectStore(true)
 		pStripErr := newTestPipeline(store, objs, func(_ []byte, _ string) ([]byte, error) {
@@ -531,31 +639,44 @@ func TestPipelineCompleteRejectionsAndFailures(t *testing.T) {
 		})
 		r1, _ := pStripErr.Stage(ctx, StageRequest{OwnerID: "u1", Filename: "a.png", DeclaredMIME: "image/png", SizeBytes: 32})
 		objs.seed(r1.Record.StagingKey, "image/png", validPNGPayload)
-		if _, err := pStripErr.Complete(ctx, CompleteRequest{UploadID: r1.Record.ID}); err == nil {
+		if _, err := pStripErr.Complete(ctx, CompleteRequest{UploadID: r1.Record.ID, OwnerID: "u1"}); err == nil {
 			t.Fatal("expected stripper error")
 		}
+		if rec, _ := store.Get(ctx, r1.Record.ID); rec.Status != StatusRejected || objs.exists(r1.Record.StagingKey) {
+			t.Fatalf("expected rejected record & deleted staging on stripper failure, got %+v", rec)
+		}
 
-		// Stripper returns oversized output -> fileguard.ErrPayloadTooLarge mapped to ErrSizeExceeded.
+		// Stripper returns oversized output -> fileguard.ErrPayloadTooLarge mapped to ErrSizeExceeded & rejected.
 		pStripBig := newTestPipeline(store, objs, func(_ []byte, _ string) ([]byte, error) {
 			return append(append([]byte(nil), validPNGPayload...), make([]byte, 80)...), nil
 		})
-		if _, err := pStripBig.Complete(ctx, CompleteRequest{UploadID: r1.Record.ID}); !errors.Is(err, ErrSizeExceeded) || !errors.Is(err, fileguard.ErrPayloadTooLarge) {
+		rBigStrip, _ := pStripBig.Stage(ctx, StageRequest{OwnerID: "u1", Filename: "a.png", DeclaredMIME: "image/png", SizeBytes: 32})
+		objs.seed(rBigStrip.Record.StagingKey, "image/png", validPNGPayload)
+		if _, err := pStripBig.Complete(ctx, CompleteRequest{UploadID: rBigStrip.Record.ID, OwnerID: "u1"}); !errors.Is(err, ErrSizeExceeded) || !errors.Is(err, fileguard.ErrPayloadTooLarge) {
 			t.Fatalf("expected ErrSizeExceeded wrapping fileguard.ErrPayloadTooLarge, got %v", err)
+		}
+		if rec, _ := store.Get(ctx, rBigStrip.Record.ID); rec.Status != StatusRejected || objs.exists(rBigStrip.Record.StagingKey) {
+			t.Fatalf("expected rejected record & deleted staging on post-strip failure, got %+v", rec)
 		}
 
 		// Stripper Put error.
 		pStripPut := newTestPipeline(store, objs, func(data []byte, _ string) ([]byte, error) { return data, nil })
+		rPutErr, _ := pStripPut.Stage(ctx, StageRequest{OwnerID: "u1", Filename: "a.png", DeclaredMIME: "image/png", SizeBytes: 32})
+		objs.seed(rPutErr.Record.StagingKey, "image/png", validPNGPayload)
 		objs.putErr = errors.New("put failed")
-		if _, err := pStripPut.Complete(ctx, CompleteRequest{UploadID: r1.Record.ID}); err == nil {
+		if _, err := pStripPut.Complete(ctx, CompleteRequest{UploadID: rPutErr.Record.ID, OwnerID: "u1"}); err == nil {
 			t.Fatal("expected Put error")
 		}
 		objs.putErr = nil
 
-		// Promote TOCTOU checksum mismatch.
+		// Promote TOCTOU checksum mismatch -> rejects and deletes tampered staging object.
 		pPromErr := newTestPipeline(store, objs, nil)
 		objs.promoteErr = ErrHashMismatch
-		if _, err := pPromErr.Complete(ctx, CompleteRequest{UploadID: r1.Record.ID}); !errors.Is(err, ErrHashMismatch) {
+		if _, err := pPromErr.Complete(ctx, CompleteRequest{UploadID: rPutErr.Record.ID, OwnerID: "u1"}); !errors.Is(err, ErrHashMismatch) {
 			t.Fatalf("expected ErrHashMismatch from Promote, got %v", err)
+		}
+		if rec, _ := store.Get(ctx, rPutErr.Record.ID); rec.Status != StatusRejected || objs.exists(rPutErr.Record.StagingKey) {
+			t.Fatalf("expected rejected record & deleted staging on Promote ErrHashMismatch, got %+v", rec)
 		}
 		objs.promoteErr = nil
 
@@ -565,7 +686,7 @@ func TestPipelineCompleteRejectionsAndFailures(t *testing.T) {
 		pTrans := newTestPipeline(fStore, objs2, nil)
 		r2, _ := pTrans.Stage(ctx, StageRequest{OwnerID: "u1", Filename: "a.png", DeclaredMIME: "image/png", SizeBytes: 32})
 		objs2.seed(r2.Record.StagingKey, "image/png", validPNGPayload)
-		if _, err := pTrans.Complete(ctx, CompleteRequest{UploadID: r2.Record.ID}); err == nil {
+		if _, err := pTrans.Complete(ctx, CompleteRequest{UploadID: r2.Record.ID, OwnerID: "u1"}); err == nil {
 			t.Fatal("expected transition error")
 		}
 		finalKey := buildScopedKey(DefaultFinalPrefix, "", r2.Record.ID, ".png")
@@ -576,12 +697,38 @@ func TestPipelineCompleteRejectionsAndFailures(t *testing.T) {
 		// Transition failure where cleanup delete also fails.
 		objs2.seed(r2.Record.StagingKey, "image/png", validPNGPayload)
 		objs2.deleteErrByKey[finalKey] = errors.New("cleanup delete failed")
-		if _, err := pTrans.Complete(ctx, CompleteRequest{UploadID: r2.Record.ID}); err == nil || !errors.Is(err, objs2.deleteErrByKey[finalKey]) {
+		if _, err := pTrans.Complete(ctx, CompleteRequest{UploadID: r2.Record.ID, OwnerID: "u1"}); err == nil || !errors.Is(err, objs2.deleteErrByKey[finalKey]) {
 			t.Fatalf("expected joined transition + cleanup error, got %v", err)
+		}
+		delete(objs2.deleteErrByKey, finalKey)
+
+		// Panic inside Store.Transition still cleans up promoted object via defer guard.
+		panicStore := &faultStore{
+			Store: NewMemoryStore(),
+			onTransition: func(string, Status, Status) error {
+				panic("simulated store panic")
+			},
+		}
+		objs3 := newFakeObjectStore(true)
+		pPanic := newTestPipeline(panicStore, objs3, nil)
+		rPanic, _ := pPanic.Stage(ctx, StageRequest{OwnerID: "u1", Filename: "a.png", DeclaredMIME: "image/png", SizeBytes: 32})
+		objs3.seed(rPanic.Record.StagingKey, "image/png", validPNGPayload)
+		panicked := false
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicked = true
+				}
+			}()
+			_, _ = pPanic.Complete(ctx, CompleteRequest{UploadID: rPanic.Record.ID, OwnerID: "u1"})
+		}()
+		panicFinalKey := buildScopedKey(DefaultFinalPrefix, "", rPanic.Record.ID, ".png")
+		if !panicked || objs3.exists(panicFinalKey) {
+			t.Fatalf("expected panic propagation + finalKey cleanup (panicked=%v exists=%v)", panicked, objs3.exists(panicFinalKey))
 		}
 	})
 
-	t.Run("Concurrent Complete calls are race-free with single winner", func(t *testing.T) {
+	t.Run("Concurrent Complete calls are race-free with single winner and intact live object", func(t *testing.T) {
 		store := NewMemoryStore()
 		objs := newFakeObjectStore(true)
 		objs.promoteKeepSrc = true
@@ -599,7 +746,7 @@ func TestPipelineCompleteRejectionsAndFailures(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if _, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID}); err == nil {
+				if _, err := p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID, OwnerID: "u1"}); err == nil {
 					wins.Add(1)
 				}
 			}()
@@ -612,6 +759,36 @@ func TestPipelineCompleteRejectionsAndFailures(t *testing.T) {
 		if err != nil || finalRec.Status != StatusClean {
 			t.Fatalf("expected final StatusClean record, got (%+v, %v)", finalRec, err)
 		}
+		if !objs.exists(finalRec.FinalKey) {
+			t.Fatalf("expected winner's live committed object %q to survive losing CAS goroutines", finalRec.FinalKey)
+		}
 		_ = fmt.Sprint(finalRec.ID)
+
+		// Deterministic CAS-loser test: Transition returns ErrInvalidState while winner already committed FinalKey.
+		detStore := NewMemoryStore()
+		detObjs := newFakeObjectStore(true)
+		detObjs.promoteKeepSrc = true
+		raceStore := &faultStore{Store: detStore}
+		pDet := newTestPipeline(raceStore, detObjs, nil)
+		detStaged, err := pDet.Stage(ctx, StageRequest{OwnerID: "u1", Filename: "det.png", DeclaredMIME: "image/png", SizeBytes: int64(len(validPNGPayload))})
+		if err != nil {
+			t.Fatalf("Stage: %v", err)
+		}
+		detObjs.seed(detStaged.Record.StagingKey, "image/png", validPNGPayload)
+		detFinalKey := buildScopedKey(DefaultFinalPrefix, "", detStaged.Record.ID, ".png")
+		raceStore.onTransition = func(id string, from, to Status) error {
+			// Simulate concurrent winner committing StatusClean with the exact same finalKey before loser's CAS runs.
+			_, _ = detStore.Transition(ctx, id, StatusPending, StatusClean, TransitionPatch{
+				FinalKey: detFinalKey,
+				SHA256:   sha256Hex(validPNGPayload),
+			})
+			return ErrInvalidState
+		}
+		if _, err := pDet.Complete(ctx, CompleteRequest{UploadID: detStaged.Record.ID, OwnerID: "u1"}); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("expected ErrInvalidState for deterministic CAS loser, got %v", err)
+		}
+		if !detObjs.exists(detFinalKey) {
+			t.Fatalf("expected CAS loser NOT to delete winner's committed object %q", detFinalKey)
+		}
 	})
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -27,7 +28,9 @@ func TestNewScanWorkerValidation(t *testing.T) {
 		{name: "nil objects", cfg: ScanWorkerConfig{Store: store, Scanner: scanner}},
 		{name: "nil scanner", cfg: ScanWorkerConfig{Store: store, Objects: objs}},
 		{name: "negative max scan bytes", cfg: ScanWorkerConfig{Store: store, Objects: objs, Scanner: scanner, MaxScanBytes: -1}},
+		{name: "maxint64 max scan bytes", cfg: ScanWorkerConfig{Store: store, Objects: objs, Scanner: scanner, MaxScanBytes: math.MaxInt64}},
 		{name: "invalid quarantine prefix", cfg: ScanWorkerConfig{Store: store, Objects: objs, Scanner: scanner, QuarantinePrefix: "../bad"}},
+		{name: "public quarantine prefix", cfg: ScanWorkerConfig{Store: store, Objects: objs, Scanner: scanner, QuarantinePrefix: "public/quarantine"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,6 +98,58 @@ func TestScanWorkerProcessScan(t *testing.T) {
 		if err != nil || updated.Status != StatusClean || hooked.Status != StatusClean {
 			t.Fatalf("expected StatusClean + OnVerdict, got (%+v, %v, hooked=%+v)", updated, err, hooked)
 		}
+
+		// TOCTOU hash mismatch on clean verdict must fail closed without marking StatusClean.
+		recTampered := seedScanning(store, objs, "tampered-1", validPDFPayload)
+		objs.seed(recTampered.FinalKey, "application/pdf", append(append([]byte(nil), validPDFPayload...), 'X'))
+		wTamper, _ := NewScanWorker(ScanWorkerConfig{
+			Store:   store,
+			Objects: objs,
+			Scanner: AVScannerFunc(func(_ context.Context, _ io.Reader) (AVVerdict, error) {
+				// Deliberately stop early without reading stream: tail drain + SHA-256 check must catch tampering!
+				return AVVerdict{Clean: true}, nil
+			}),
+		})
+		if _, err := wTamper.ProcessScan(ctx, recTampered.ID); !errors.Is(err, ErrHashMismatch) {
+			t.Fatalf("expected ErrHashMismatch on tampered promoted object, got %v", err)
+		}
+		if cur, _ := store.Get(ctx, recTampered.ID); cur.Status != StatusScanning {
+			t.Fatalf("expected tampered record to remain StatusScanning, got %s", cur.Status)
+		}
+
+		// Partial-reading scanner on oversized stream caught during tail drain.
+		recBigStream := seedScanning(store, objs, "big-stream", validPDFPayload)
+		// Shrink recorded SizeBytes so pre-check passes, while actual object exceeds MaxScanBytes=4.
+		_ = store.Delete(ctx, recBigStream.ID)
+		recBigStream.SizeBytes = 4
+		_ = store.Create(ctx, recBigStream)
+		wPartialBig, _ := NewScanWorker(ScanWorkerConfig{
+			Store:        store,
+			Objects:      objs,
+			MaxScanBytes: 4,
+			Scanner: AVScannerFunc(func(_ context.Context, _ io.Reader) (AVVerdict, error) {
+				return AVVerdict{Clean: true}, nil
+			}),
+		})
+		if _, err := wPartialBig.ProcessScan(ctx, recBigStream.ID); !errors.Is(err, ErrSizeExceeded) {
+			t.Fatalf("expected ErrSizeExceeded on tail drain, got %v", err)
+		}
+
+		// Record with empty SHA256 succeeds when clean; malformed SHA256 fails closed.
+		recNoHash := seedScanning(store, objs, "no-hash", validPDFPayload)
+		_ = store.Delete(ctx, recNoHash.ID)
+		recNoHash.SHA256 = ""
+		_ = store.Create(ctx, recNoHash)
+		if got, err := wTamper.ProcessScan(ctx, recNoHash.ID); err != nil || got.Status != StatusClean {
+			t.Fatalf("expected empty-hash clean scan success, got (%+v, %v)", got, err)
+		}
+		recBadHash := seedScanning(store, objs, "bad-hash", validPDFPayload)
+		_ = store.Delete(ctx, recBadHash.ID)
+		recBadHash.SHA256 = "not-valid-hex"
+		_ = store.Create(ctx, recBadHash)
+		if _, err := wTamper.ProcessScan(ctx, recBadHash.ID); !errors.Is(err, ErrHashMismatch) {
+			t.Fatalf("expected ErrHashMismatch for malformed stored hash, got %v", err)
+		}
 	})
 
 	t.Run("Infected verdict deletes object and marks StatusQuarantined", func(t *testing.T) {
@@ -149,16 +204,16 @@ func TestScanWorkerProcessScan(t *testing.T) {
 		}
 	})
 
-	t.Run("Forensic QuarantinePrefix relocates infected object", func(t *testing.T) {
+	t.Run("Forensic QuarantinePrefix relocates infected object with private, no-store and cleans up failures", func(t *testing.T) {
 		store := NewMemoryStore()
-		objs := newFakeObjectStore(true)
-		objs.promoteKeepSrc = true
-		rec := seedScanning(store, objs, "inf-forensic", validPDFPayload)
+		capObjs := &capableObjectStore{fakeObjectStore: newFakeObjectStore(true)}
+		capObjs.promoteKeepSrc = true
+		rec := seedScanning(store, capObjs.fakeObjectStore, "inf-forensic", validPDFPayload)
 
 		var hooked Record
 		w, err := NewScanWorker(ScanWorkerConfig{
 			Store:            store,
-			Objects:          objs,
+			Objects:          capObjs,
 			QuarantinePrefix: "private/quarantine/",
 			Scanner: AVScannerFunc(func(_ context.Context, _ io.Reader) (AVVerdict, error) {
 				return AVVerdict{Clean: false, Signature: "Trojan.PDF"}, ErrMalwareDetected
@@ -177,29 +232,101 @@ func TestScanWorkerProcessScan(t *testing.T) {
 		if updated.Status != StatusQuarantined || updated.FinalKey != wantKey || hooked.FinalKey != wantKey {
 			t.Fatalf("unexpected forensic quarantine record: %+v", updated)
 		}
-		if objs.exists(rec.FinalKey) || !objs.exists(wantKey) {
-			t.Fatalf("expected object moved to quarantine (old=%v new=%v)", objs.exists(rec.FinalKey), objs.exists(wantKey))
+		if capObjs.lastCacheControl != QuarantineCacheControl {
+			t.Fatalf("expected quarantine Cache-Control %q, got %q", QuarantineCacheControl, capObjs.lastCacheControl)
+		}
+		if capObjs.exists(rec.FinalKey) || !capObjs.exists(wantKey) {
+			t.Fatalf("expected object moved to quarantine (old=%v new=%v)", capObjs.exists(rec.FinalKey), capObjs.exists(wantKey))
 		}
 
-		// Relocation Promote failure & Transition failure paths.
-		rec2 := seedScanning(store, objs, "inf-prom-err", validPDFPayload)
-		objs.promoteErr = errors.New("copy failed")
-		if _, err := w.ProcessScan(ctx, rec2.ID); err == nil {
+		// Fallback to Promote when PromoteWithCacheControl returns ErrUnsupportedOperation,
+		// and join source delete failure onto ErrMalwareDetected.
+		rec2 := seedScanning(store, capObjs.fakeObjectStore, "inf-fallback", validPDFPayload)
+		capObjs.ccPromoteErr = ErrUnsupportedOperation
+		srcDelErr := errors.New("source delete failed")
+		capObjs.deleteErrByKey[rec2.FinalKey] = srcDelErr
+		if _, err := w.ProcessScan(ctx, rec2.ID); !errors.Is(err, ErrMalwareDetected) || !errors.Is(err, srcDelErr) {
+			t.Fatalf("expected joined ErrMalwareDetected + srcDelErr, got %v", err)
+		}
+		capObjs.ccPromoteErr = nil
+		delete(capObjs.deleteErrByKey, rec2.FinalKey)
+
+		// Relocation Promote failure & Transition failure paths clean up orphaned quarantineKey.
+		rec3 := seedScanning(store, capObjs.fakeObjectStore, "inf-prom-err", validPDFPayload)
+		capObjs.ccPromoteErr = errors.New("copy failed")
+		if _, err := w.ProcessScan(ctx, rec3.ID); err == nil {
 			t.Fatal("expected promote error")
 		}
-		objs.promoteErr = nil
+		capObjs.ccPromoteErr = nil
 
 		fStore := &faultStore{Store: store, transitionErr: errors.New("db fail")}
 		wFailTrans, _ := NewScanWorker(ScanWorkerConfig{
 			Store:            fStore,
-			Objects:          objs,
+			Objects:          capObjs.fakeObjectStore,
 			QuarantinePrefix: "private/quarantine",
 			Scanner: AVScannerFunc(func(_ context.Context, _ io.Reader) (AVVerdict, error) {
 				return AVVerdict{Clean: false, Signature: "Mal"}, ErrMalwareDetected
 			}),
 		})
-		if _, err := wFailTrans.ProcessScan(ctx, rec2.ID); err == nil {
+		qKey3 := "private/quarantine/t1/inf-prom-err.pdf"
+		if _, err := wFailTrans.ProcessScan(ctx, rec3.ID); err == nil {
 			t.Fatal("expected transition error in forensic quarantine")
+		}
+		if capObjs.exists(qKey3) {
+			t.Fatal("expected orphaned quarantineKey to be cleaned up on Transition failure")
+		}
+
+		// Transition failure where quarantineKey cleanup delete also fails joins both errors.
+		capObjs.seed(rec3.FinalKey, "application/pdf", validPDFPayload)
+		qCleanupErr := errors.New("quarantine cleanup failed")
+		capObjs.deleteErrByKey[qKey3] = qCleanupErr
+		if _, err := wFailTrans.ProcessScan(ctx, rec3.ID); err == nil || !errors.Is(err, qCleanupErr) {
+			t.Fatalf("expected joined transition + cleanup error, got %v", err)
+		}
+		delete(capObjs.deleteErrByKey, qKey3)
+
+		// Panic during Transition in relocateToQuarantine cleans up quarantineKey via defer.
+		recPanic := seedScanning(store, capObjs.fakeObjectStore, "inf-panic", validPDFPayload)
+		panicStore := &faultStore{
+			Store: store,
+			onTransition: func(string, Status, Status) error {
+				panic("simulated quarantine transition panic")
+			},
+		}
+		wPanic, _ := NewScanWorker(ScanWorkerConfig{
+			Store:            panicStore,
+			Objects:          capObjs.fakeObjectStore,
+			QuarantinePrefix: "private/quarantine",
+			Scanner: AVScannerFunc(func(_ context.Context, _ io.Reader) (AVVerdict, error) {
+				return AVVerdict{Clean: false, Signature: "Mal"}, ErrMalwareDetected
+			}),
+		})
+		panicked := false
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicked = true
+				}
+			}()
+			_, _ = wPanic.ProcessScan(ctx, recPanic.ID)
+		}()
+		qKeyPanic := "private/quarantine/t1/inf-panic.pdf"
+		if !panicked || capObjs.exists(qKeyPanic) {
+			t.Fatalf("expected panic propagation + quarantineKey cleanup (panicked=%v exists=%v)", panicked, capObjs.exists(qKeyPanic))
+		}
+
+		// Unsafe record ID / TenantID rejected before quarantine key construction.
+		badIDRec := Record{ID: "../bad", FinalKey: "private/uploads/bad.pdf", Status: StatusScanning}
+		_ = store.Create(ctx, badIDRec)
+		capObjs.seed(badIDRec.FinalKey, "application/pdf", validPDFPayload)
+		if _, err := w.ProcessScan(ctx, badIDRec.ID); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("expected ErrInvalidState for unsafe record ID in quarantine, got %v", err)
+		}
+		badTenantRec := Record{ID: "bad-t", TenantID: "t/escape", FinalKey: "private/uploads/bad-t.pdf", Status: StatusScanning}
+		_ = store.Create(ctx, badTenantRec)
+		capObjs.seed(badTenantRec.FinalKey, "application/pdf", validPDFPayload)
+		if _, err := w.ProcessScan(ctx, badTenantRec.ID); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("expected ErrInvalidState for unsafe TenantID in quarantine, got %v", err)
 		}
 	})
 
@@ -208,7 +335,7 @@ func TestScanWorkerProcessScan(t *testing.T) {
 		objs := newFakeObjectStore(true)
 		rec := seedScanning(store, objs, "scan-edge", validPDFPayload)
 
-		// Oversized stream caught by strictLimitReader -> stays StatusScanning with ErrSizeExceeded.
+		// Record size pre-check & strictLimitReader oversize check -> stays StatusScanning with ErrSizeExceeded.
 		wTiny, _ := NewScanWorker(ScanWorkerConfig{
 			Store:        store,
 			Objects:      objs,
@@ -219,11 +346,49 @@ func TestScanWorkerProcessScan(t *testing.T) {
 			}),
 		})
 		if _, err := wTiny.ProcessScan(ctx, rec.ID); !errors.Is(err, ErrSizeExceeded) {
-			t.Fatalf("expected ErrSizeExceeded, got %v", err)
+			t.Fatalf("expected ErrSizeExceeded from rec.SizeBytes pre-check, got %v", err)
+		}
+		// Lower rec.SizeBytes to exercise streaming strictLimitReader path as well.
+		recStream := seedScanning(store, objs, "scan-stream-big", validPDFPayload)
+		_ = store.Delete(ctx, recStream.ID)
+		recStream.SizeBytes = 2
+		_ = store.Create(ctx, recStream)
+		if _, err := wTiny.ProcessScan(ctx, recStream.ID); !errors.Is(err, ErrSizeExceeded) {
+			t.Fatalf("expected ErrSizeExceeded from strictLimitReader, got %v", err)
 		}
 		got, _ := store.Get(ctx, rec.ID)
 		if got.Status != StatusScanning {
 			t.Fatalf("expected fail-closed StatusScanning, got %s", got.Status)
+		}
+
+		// ObjectStatter pre-check error & oversize before Get.
+		capObjs := &capableObjectStore{fakeObjectStore: objs}
+		wCap, _ := NewScanWorker(ScanWorkerConfig{
+			Store:            store,
+			Objects:          capObjs,
+			MaxScanBytes:     64,
+			QuarantinePrefix: "private/quarantine",
+			Scanner:          AVScannerFunc(func(_ context.Context, _ io.Reader) (AVVerdict, error) { return AVVerdict{Clean: true}, nil }),
+		})
+		capObjs.statErr = errors.New("stat timeout")
+		if _, err := wCap.ProcessScan(ctx, rec.ID); err == nil {
+			t.Fatal("expected StatSize error")
+		}
+		capObjs.statErr = nil
+		capObjs.statOverrideSize = 999
+		if _, err := wCap.ProcessScan(ctx, rec.ID); !errors.Is(err, ErrSizeExceeded) {
+			t.Fatalf("expected StatSize ErrSizeExceeded, got %v", err)
+		}
+		capObjs.statOverrideSize = 0
+
+		// Invalid FinalKey & already-under-quarantine FinalKey checks.
+		_ = store.Create(ctx, Record{ID: "bad-fk", Status: StatusScanning, FinalKey: "../escape.pdf"})
+		if _, err := wCap.ProcessScan(ctx, "bad-fk"); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("expected ErrInvalidState for invalid FinalKey, got %v", err)
+		}
+		_ = store.Create(ctx, Record{ID: "already-q", Status: StatusScanning, FinalKey: "private/quarantine/t1/already-q.pdf"})
+		if _, err := wCap.ProcessScan(ctx, "already-q"); !errors.Is(err, ErrInvalidState) {
+			t.Fatalf("expected ErrInvalidState for FinalKey under quarantine prefix, got %v", err)
 		}
 
 		// Generic scanner error wrapped with ErrScannerUnavailable.
@@ -530,12 +695,16 @@ func TestGCWorkerLegalHoldFailClosedAndSweeps(t *testing.T) {
 		}
 		fStore.transitionErr = nil
 
-		// Staging delete failure leaves record in StatusDeleted for retry.
+		// Staging delete failure still deletes FinalKey and leaves record in StatusDeleted for retry.
 		objs.deleteErrByKey[errRec.StagingKey] = errors.New("staging del err")
 		if rep, err := gc.RunOnce(ctx); err == nil || rep.Errors != 1 {
 			t.Fatalf("expected staging delete error, got (%+v, %v)", rep, err)
 		}
+		if objs.exists(errRec.FinalKey) {
+			t.Fatal("expected FinalKey to be deleted even when StagingKey delete failed")
+		}
 		delete(objs.deleteErrByKey, errRec.StagingKey)
+		objs.seed(errRec.FinalKey, "image/png", validPNGPayload)
 
 		// FinalKey delete failure.
 		objs.deleteErrByKey[errRec.FinalKey] = errors.New("final del err")
@@ -597,7 +766,7 @@ func TestGCWorkerLegalHoldFailClosedAndSweeps(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			_, _ = p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID})
+			_, _ = p.Complete(ctx, CompleteRequest{UploadID: staged.Record.ID, OwnerID: "u1"})
 		}()
 		go func() {
 			defer wg.Done()

@@ -4,9 +4,13 @@ package upload
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"time"
 )
@@ -40,8 +44,8 @@ func NewScanWorker(cfg ScanWorkerConfig) (*ScanWorker, error) {
 	if cfg.Store == nil || cfg.Objects == nil || cfg.Scanner == nil {
 		return nil, fmt.Errorf("%w: store, object store, and scanner are required", ErrInvalidConfig)
 	}
-	if cfg.MaxScanBytes < 0 {
-		return nil, fmt.Errorf("%w: max scan bytes must not be negative", ErrInvalidConfig)
+	if cfg.MaxScanBytes < 0 || cfg.MaxScanBytes == math.MaxInt64 {
+		return nil, fmt.Errorf("%w: max scan bytes is out of range", ErrInvalidConfig)
 	}
 	maxScanBytes := cfg.MaxScanBytes
 	if maxScanBytes == 0 {
@@ -53,6 +57,9 @@ func NewScanWorker(cfg ScanWorkerConfig) (*ScanWorker, error) {
 		norm, err := normalizeKeyPrefix(cfg.QuarantinePrefix)
 		if err != nil {
 			return nil, fmt.Errorf("%w: invalid quarantine prefix", err)
+		}
+		if isPublicPrefix(norm) {
+			return nil, fmt.Errorf("%w: quarantine prefix must not be under public/", ErrInvalidConfig)
 		}
 		quarantinePrefix = norm
 	}
@@ -94,8 +101,11 @@ func (w *ScanWorker) ProcessScan(ctx context.Context, uploadID string) (Record, 
 	if err != nil {
 		return Record{}, err
 	}
-	if rec.Status != StatusScanning || rec.FinalKey == "" {
-		return Record{}, fmt.Errorf("%w: upload %q is %s", ErrInvalidState, rec.ID, rec.Status)
+	if err := w.validateScanRecord(rec); err != nil {
+		return Record{}, err
+	}
+	if err := w.checkScanSizeBounds(ctx, rec); err != nil {
+		return rec, err
 	}
 
 	rc, err := w.objects.Get(ctx, rec.FinalKey)
@@ -104,7 +114,9 @@ func (w *ScanWorker) ProcessScan(ctx context.Context, uploadID string) (Record, 
 	}
 	defer func() { _ = rc.Close() }()
 
-	verdict, scanErr := w.scanner.Scan(ctx, &strictLimitReader{r: rc, remaining: w.maxScanBytes})
+	hasher := sha256.New()
+	tee := io.TeeReader(&strictLimitReader{r: rc, remaining: w.maxScanBytes}, hasher)
+	verdict, scanErr := w.scanner.Scan(ctx, tee)
 	now := w.clock().UTC()
 
 	if errors.Is(scanErr, ErrMalwareDetected) || (scanErr == nil && !verdict.Clean) {
@@ -112,6 +124,9 @@ func (w *ScanWorker) ProcessScan(ctx context.Context, uploadID string) (Record, 
 	}
 	if scanErr != nil {
 		return rec, classifyScanError(ctx, scanErr)
+	}
+	if err := verifyScannedStream(ctx, tee, hasher.Sum, rec.SHA256); err != nil {
+		return rec, err
 	}
 
 	updated, err := w.store.Transition(ctx, rec.ID, StatusScanning, StatusClean, TransitionPatch{
@@ -126,6 +141,53 @@ func (w *ScanWorker) ProcessScan(ctx context.Context, uploadID string) (Record, 
 	return updated, nil
 }
 
+func (w *ScanWorker) validateScanRecord(rec Record) error {
+	if rec.Status != StatusScanning || rec.FinalKey == "" {
+		return fmt.Errorf("%w: upload %q is %s", ErrInvalidState, rec.ID, rec.Status)
+	}
+	if err := validateKeyPath(rec.FinalKey); err != nil {
+		return fmt.Errorf("%w: invalid final key for upload %q", ErrInvalidState, rec.ID)
+	}
+	if w.quarantinePrefix != "" && strings.HasPrefix(rec.FinalKey, w.quarantinePrefix+"/") {
+		return fmt.Errorf("%w: upload %q is already under quarantine prefix", ErrInvalidState, rec.ID)
+	}
+	return nil
+}
+
+func (w *ScanWorker) checkScanSizeBounds(ctx context.Context, rec Record) error {
+	if rec.SizeBytes > w.maxScanBytes {
+		return fmt.Errorf("%w: record size %d exceeds %d bytes", ErrSizeExceeded, rec.SizeBytes, w.maxScanBytes)
+	}
+	if statter, ok := w.objects.(ObjectStatter); ok {
+		size, err := statter.StatSize(ctx, rec.FinalKey)
+		if err != nil {
+			return fmt.Errorf("upload: stat promoted object: %w", err)
+		}
+		if size > w.maxScanBytes {
+			return fmt.Errorf("%w: object size %d exceeds %d bytes", ErrSizeExceeded, size, w.maxScanBytes)
+		}
+	}
+	return nil
+}
+
+func verifyScannedStream(ctx context.Context, tee io.Reader, sumFn func([]byte) []byte, recordedSHA256 string) error {
+	if _, err := io.Copy(io.Discard, tee); err != nil {
+		return classifyScanError(ctx, err)
+	}
+	if recordedSHA256 == "" {
+		return nil
+	}
+	expectedHash, err := normalizeExpectedSHA256(recordedSHA256)
+	if err != nil {
+		return err
+	}
+	actualHash := hex.EncodeToString(sumFn(nil))
+	if subtle.ConstantTimeCompare([]byte(actualHash), []byte(expectedHash)) != 1 {
+		return ErrHashMismatch
+	}
+	return nil
+}
+
 func classifyScanError(ctx context.Context, scanErr error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
@@ -137,24 +199,24 @@ func classifyScanError(ctx context.Context, scanErr error) error {
 }
 
 func (w *ScanWorker) handleInfected(ctx context.Context, rec Record, signature string, now time.Time) (Record, error) {
-	reason := strings.TrimSpace(signature)
-	if reason == "" {
-		reason = "malware detected"
-	}
+	reason := sanitizeReason(signature, "malware detected")
 	malwareErr := fmt.Errorf("%w: %s", ErrMalwareDetected, reason)
 
 	if w.quarantinePrefix != "" {
 		return w.relocateToQuarantine(ctx, rec, reason, malwareErr, now)
 	}
 
-	updated, err := w.store.Transition(ctx, rec.ID, StatusScanning, StatusQuarantined, TransitionPatch{
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultCleanupTimeout)
+	defer cancel()
+
+	updated, err := w.store.Transition(cleanupCtx, rec.ID, StatusScanning, StatusQuarantined, TransitionPatch{
 		QuarantineReason: reason,
 		UpdatedAt:        now,
 	})
 	if err != nil {
 		return Record{}, err
 	}
-	delErr := deleteObjectIfExists(ctx, w.objects, rec.FinalKey)
+	delErr := deleteObjectIfExists(cleanupCtx, w.objects, rec.FinalKey)
 	if w.onVerdict != nil {
 		w.onVerdict(ctx, updated)
 	}
@@ -171,23 +233,63 @@ func (w *ScanWorker) relocateToQuarantine(
 	malwareErr error,
 	now time.Time,
 ) (Record, error) {
+	if err := validateKeySegment(rec.ID); err != nil {
+		return rec, fmt.Errorf("%w: record id is not a safe key segment", ErrInvalidState)
+	}
+	if rec.TenantID != "" {
+		if err := validateKeySegment(rec.TenantID); err != nil {
+			return rec, fmt.Errorf("%w: record tenant_id is not a safe key segment", ErrInvalidState)
+		}
+	}
+
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultCleanupTimeout)
+	defer cancel()
+
 	quarantineKey := buildScopedKey(w.quarantinePrefix, rec.TenantID, rec.ID, extForMIME(rec.DetectedMIME))
-	if err := w.objects.Promote(ctx, rec.FinalKey, quarantineKey, rec.SHA256); err != nil {
+	if err := promoteQuarantineObject(cleanupCtx, w.objects, rec.FinalKey, quarantineKey, rec.SHA256); err != nil {
 		return rec, fmt.Errorf("upload: relocate infected object to quarantine: %w", err)
 	}
-	updated, err := w.store.Transition(ctx, rec.ID, StatusScanning, StatusQuarantined, TransitionPatch{
+
+	handled := false
+	defer func() {
+		if !handled {
+			_ = cleanupUncommittedObject(ctx, w.store, w.objects, rec.ID, quarantineKey, true)
+		}
+	}()
+
+	updated, err := w.store.Transition(cleanupCtx, rec.ID, StatusScanning, StatusQuarantined, TransitionPatch{
 		FinalKey:         quarantineKey,
 		QuarantineReason: reason,
 		UpdatedAt:        now,
 	})
 	if err != nil {
+		delErr := cleanupUncommittedObject(ctx, w.store, w.objects, rec.ID, quarantineKey, errors.Is(err, ErrInvalidState))
+		handled = true
+		if delErr != nil {
+			return Record{}, errors.Join(err, delErr)
+		}
 		return Record{}, err
 	}
-	_ = deleteObjectBestEffort(ctx, w.objects, rec.FinalKey)
+	handled = true
+
+	delErr := deleteObjectIfExists(cleanupCtx, w.objects, rec.FinalKey)
 	if w.onVerdict != nil {
 		w.onVerdict(ctx, updated)
 	}
+	if delErr != nil {
+		return updated, errors.Join(malwareErr, delErr)
+	}
 	return updated, malwareErr
+}
+
+func promoteQuarantineObject(ctx context.Context, objects ObjectStore, srcKey, dstKey, expectedSHA256 string) error {
+	if ccStore, ok := objects.(CacheControlObjectStore); ok {
+		err := ccStore.PromoteWithCacheControl(ctx, srcKey, dstKey, expectedSHA256, QuarantineCacheControl)
+		if !errors.Is(err, ErrUnsupportedOperation) {
+			return err
+		}
+	}
+	return objects.Promote(ctx, srcKey, dstKey, expectedSHA256)
 }
 
 type strictLimitReader struct {
@@ -390,13 +492,17 @@ func (w *GCWorker) purgeRecord(ctx context.Context, rec Record, now time.Time) e
 			return err
 		}
 	}
+	var delErrs []error
 	if err := deleteObjectIfExists(ctx, w.objects, rec.StagingKey); err != nil {
-		return err
+		delErrs = append(delErrs, err)
 	}
 	if rec.FinalKey != "" && rec.FinalKey != rec.StagingKey {
 		if err := deleteObjectIfExists(ctx, w.objects, rec.FinalKey); err != nil {
-			return err
+			delErrs = append(delErrs, err)
 		}
+	}
+	if err := errors.Join(delErrs...); err != nil {
+		return err
 	}
 	if err := w.store.Delete(ctx, rec.ID); err != nil && !errors.Is(err, ErrNotFound) {
 		return err

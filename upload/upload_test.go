@@ -28,23 +28,30 @@ type fakeStoredObject struct {
 }
 
 type fakeObjectStore struct {
-	mu               sync.RWMutex
-	objects          map[string]fakeStoredObject
-	supportsPost     bool
-	postZeroExpiry   bool
-	putZeroExpiry    bool
-	postErr          error
-	putPresignErr    error
-	putErr           error
-	getErr           error
-	failRead         bool
-	readErr          error
-	deleteErrByKey   map[string]error
-	deleteErr        error
-	promoteErr       error
-	promoteKeepSrc   bool
-	presignPostCalls int
-	presignPutCalls  int
+	mu                sync.RWMutex
+	objects           map[string]fakeStoredObject
+	supportsPost      bool
+	postZeroExpiry    bool
+	putZeroExpiry     bool
+	postErr           error
+	putPresignErr     error
+	putErr            error
+	getErr            error
+	failRead          bool
+	readErr           error
+	deleteErrByKey    map[string]error
+	deleteErr         error
+	promoteErr        error
+	promoteKeepSrc    bool
+	presignPostCalls  int
+	presignPutCalls   int
+	presignCCPutCalls int
+	lastCacheControl  string
+	ccPresignErr      error
+	ccPromoteErr      error
+	statErr           error
+	statOverrideSize  int64
+	getCalls          int
 }
 
 func newFakeObjectStore(supportsPost bool) *fakeObjectStore {
@@ -102,6 +109,9 @@ func (f *fakeObjectStore) Get(ctx context.Context, key string) (io.ReadCloser, e
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	f.mu.Lock()
+	f.getCalls++
+	f.mu.Unlock()
 	if f.getErr != nil {
 		return nil, f.getErr
 	}
@@ -217,6 +227,63 @@ func (f *fakeObjectStore) PresignPutWithLength(ctx context.Context, key, content
 		},
 		ExpiresAt: exp,
 	}, nil
+}
+
+// capableObjectStore adds optional ObjectStatter, CacheControlPresigner, and
+// CacheControlObjectStore interfaces atop fakeObjectStore.
+type capableObjectStore struct {
+	*fakeObjectStore
+}
+
+func (c *capableObjectStore) StatSize(ctx context.Context, key string) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if c.statErr != nil {
+		return 0, c.statErr
+	}
+	if c.statOverrideSize > 0 {
+		return c.statOverrideSize, nil
+	}
+	c.mu.RLock()
+	obj, ok := c.objects[key]
+	c.mu.RUnlock()
+	if !ok {
+		return 0, ErrNotFound
+	}
+	return int64(len(obj.data)), nil
+}
+
+func (c *capableObjectStore) PresignPutWithCacheControl(ctx context.Context, key, contentType string, contentLength int64, cacheControl string, ttl time.Duration) (PresignedPut, error) {
+	if err := ctx.Err(); err != nil {
+		return PresignedPut{}, err
+	}
+	c.mu.Lock()
+	c.presignCCPutCalls++
+	c.lastCacheControl = cacheControl
+	c.mu.Unlock()
+	if c.ccPresignErr != nil {
+		return PresignedPut{}, c.ccPresignErr
+	}
+	put, err := c.PresignPutWithLength(ctx, key, contentType, contentLength, ttl)
+	if err != nil {
+		return PresignedPut{}, err
+	}
+	put.Headers["Cache-Control"] = cacheControl
+	return put, nil
+}
+
+func (c *capableObjectStore) PromoteWithCacheControl(ctx context.Context, srcKey, dstKey, expectedSHA256, cacheControl string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.lastCacheControl = cacheControl
+	c.mu.Unlock()
+	if c.ccPromoteErr != nil {
+		return c.ccPromoteErr
+	}
+	return c.Promote(ctx, srcKey, dstKey, expectedSHA256)
 }
 
 // putOnlyObjectStore intentionally does NOT implement PostPresigner.
@@ -384,7 +451,7 @@ func TestHelpersAndPorts(t *testing.T) {
 		t.Fatalf("expected clean filename, got (%q, %v)", gotName, err)
 	}
 
-	badKeys := []string{"", "/leading", "trailing/", "a//b", "a/./b", "a/../b", "a\\b", "a?b", "a#b", "a\x00b", "a\nb", string([]byte{0xff})}
+	badKeys := []string{"", "/leading", "trailing/", "a//b", "a/./b", "a/../b", "a\\b", "a?b", "a#b", "a%2eb", "a b", "a\x00b", "a\nb", string([]byte{0xff})}
 	for _, bk := range badKeys {
 		if err := validateKeyPath(bk); !errors.Is(err, ErrInvalidConfig) {
 			t.Fatalf("expected ErrInvalidConfig for key %q, got %v", bk, err)
@@ -392,6 +459,24 @@ func TestHelpersAndPorts(t *testing.T) {
 	}
 	if err := validateKeySegment("a/b"); !errors.Is(err, ErrInvalidConfig) {
 		t.Fatalf("expected ErrInvalidConfig for multi-segment id, got %v", err)
+	}
+	if !isPublicPrefix("public") || !isPublicPrefix("PUBLIC/uploads") || isPublicPrefix("private/uploads") {
+		t.Fatal("unexpected isPublicPrefix result")
+	}
+	if got := sanitizeReason("  \x00\u202e  ", "fallback"); got != "fallback" {
+		t.Fatalf("expected fallback reason, got %q", got)
+	}
+	if got := sanitizeReason(strings.Repeat("x", maxReasonBytes+50), "fallback"); len(got) != maxReasonBytes {
+		t.Fatalf("expected capped reason length %d, got %d", maxReasonBytes, len(got))
+	}
+	if err := validateFilenameForMIME("README", "text/plain"); err != nil {
+		t.Fatalf("expected extensionless filename allowed, got %v", err)
+	}
+	if err := validateFilenameForMIME("evil.html", "image/png"); !errors.Is(err, ErrInvalidFilename) {
+		t.Fatalf("expected ErrInvalidFilename for dangerous extension, got %v", err)
+	}
+	if err := validateFilenameForMIME("spoof.pdf", "image/png"); !errors.Is(err, ErrInvalidMIME) {
+		t.Fatalf("expected ErrInvalidMIME for conflicting extension, got %v", err)
 	}
 
 	if _, err := normalizeExpectedSHA256("short"); !errors.Is(err, ErrHashMismatch) {

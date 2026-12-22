@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"path"
 	"strings"
 	"time"
 	"unicode"
@@ -27,8 +29,13 @@ const (
 	DefaultGCBatchSize = 100
 	// DefaultOrphanGrace is a recommended grace window matching typical signed download URL TTLs.
 	DefaultOrphanGrace = 15 * time.Minute
+	// QuarantineCacheControl is the mandatory Cache-Control directive applied to staged and
+	// quarantined objects so CDNs, proxies, and browsers never cache untrusted or infected payloads.
+	QuarantineCacheControl = "private, no-store"
 
 	maxFilenameBytes      = 255
+	maxOwnerIDBytes       = 256
+	maxReasonBytes        = 256
 	defaultCleanupTimeout = 5 * time.Second
 )
 
@@ -220,11 +227,48 @@ var mimeExtensions = map[string]string{
 	"text/csv":   ".csv",
 }
 
+var extensionMIMEs = map[string]string{
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".png":  "image/png",
+	".gif":  "image/gif",
+	".webp": "image/webp",
+	".pdf":  "application/pdf",
+	".zip":  "application/zip",
+	".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+	".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+	".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+	".txt":  "text/plain",
+	".csv":  "text/csv",
+}
+
+var dangerousFilenameExtensions = map[string]struct{}{
+	".html": {}, ".htm": {}, ".xhtml": {}, ".svg": {}, ".svgz": {}, ".xml": {},
+	".js": {}, ".mjs": {}, ".cjs": {}, ".exe": {}, ".dll": {}, ".scr": {},
+	".bat": {}, ".cmd": {}, ".ps1": {}, ".vbs": {}, ".msi": {}, ".com": {},
+	".pif": {}, ".hta": {}, ".jar": {}, ".sh": {}, ".php": {}, ".jsp": {},
+	".asp": {}, ".aspx": {}, ".docm": {}, ".xlsm": {}, ".pptm": {}, ".vba": {}, ".wsf": {},
+}
+
 func extForMIME(mime string) string {
 	if ext, ok := mimeExtensions[mime]; ok {
 		return ext
 	}
 	return ".bin"
+}
+
+func validateFilenameForMIME(filename, declaredMIME string) error {
+	ext := strings.ToLower(path.Ext(filename))
+	if ext == "" {
+		return nil
+	}
+	if _, dangerous := dangerousFilenameExtensions[ext]; dangerous {
+		return fmt.Errorf("%w: disallowed filename extension %q", ErrInvalidFilename, ext)
+	}
+	if expectedMIME, known := extensionMIMEs[ext]; known && expectedMIME != declaredMIME {
+		return fmt.Errorf("%w: filename extension %q conflicts with declared MIME %q", ErrInvalidMIME, ext, declaredMIME)
+	}
+	return nil
 }
 
 func normalizeMIME(raw string) string {
@@ -252,15 +296,33 @@ func sanitizeFilename(raw string) (string, error) {
 	return trimmed, nil
 }
 
+func sanitizeReason(raw, fallback string) string {
+	var sb strings.Builder
+	for _, r := range raw {
+		if isUnsafeTextRune(r) {
+			continue
+		}
+		if sb.Len()+utf8.RuneLen(r) > maxReasonBytes {
+			break
+		}
+		sb.WriteRune(r)
+	}
+	cleaned := strings.TrimSpace(sb.String())
+	if cleaned == "" {
+		return fallback
+	}
+	return cleaned
+}
+
 func validateKeyPath(raw string) error {
 	if raw == "" || !utf8.ValidString(raw) || strings.HasPrefix(raw, "/") || strings.HasSuffix(raw, "/") {
 		return ErrInvalidConfig
 	}
-	if strings.ContainsAny(raw, "\\?#") {
+	if strings.ContainsAny(raw, "\\?#%") {
 		return ErrInvalidConfig
 	}
 	for _, r := range raw {
-		if isUnsafeTextRune(r) {
+		if isUnsafeTextRune(r) || unicode.IsSpace(r) {
 			return ErrInvalidConfig
 		}
 	}
@@ -270,6 +332,18 @@ func validateKeyPath(raw string) error {
 		}
 	}
 	return nil
+}
+
+func isPublicPrefix(prefix string) bool {
+	lower := strings.ToLower(prefix)
+	return lower == "public" || strings.HasPrefix(lower, "public/")
+}
+
+func expectedPrefixDir(prefix, tenantID string) string {
+	if tenantID != "" {
+		return prefix + "/" + tenantID + "/"
+	}
+	return prefix + "/"
 }
 
 func validateKeySegment(seg string) error {

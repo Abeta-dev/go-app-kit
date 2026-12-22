@@ -15,16 +15,22 @@
 //	   └───────────────(GCWorker / Delete, legal-hold checked)─┴──▶ deleted
 //
 // Security and reliability invariants:
-//   - Two-phase staging: uploads always land under an isolated staging prefix
-//     and are promoted to an immutable final prefix unreachable by the client's
-//     staging presigned URL, using TOCTOU-safe SHA-256 verification.
+//   - Two-phase staging: uploads always land under an isolated non-public
+//     staging prefix (never under public/, with optional Cache-Control: private,
+//     no-store binding) and are promoted to an immutable final prefix unreachable
+//     by the client's staging presigned URL, using TOCTOU-safe SHA-256 verification.
 //   - R2-safe presigning: Stage selects PresignPost when the storage backend
 //     supports policy-constrained POST forms, falling back automatically to
-//     Content-Length-bound PresignPutWithLength for backends such as Cloudflare R2.
-//   - Deep content verification: Complete inspects staged bytes through
-//     go-libs/fileguard (magic bytes, MIME allowlist, polyglot/SVG/HTML blocking,
-//     and archive zip-bomb/macro/ZipSlip protection) before promotion.
-//   - Fail-closed scanning & legal hold: ScanWorker leaves uploads in
-//     StatusScanning on scanner unavailability, and GCWorker treats any
+//     Content-Length-bound PresignPutWithCacheControl / PresignPutWithLength for
+//     backends such as Cloudflare R2.
+//   - Deep content verification: Complete enforces pre-read ObjectStatter bounds
+//     when available, rejects filename/MIME spoofing, inspects bounded staged
+//     bytes through go-libs/fileguard (magic bytes, MIME allowlist, polyglot/SVG/
+//     HTML blocking, and archive zip-bomb/macro/ZipSlip protection), and enforces
+//     fail-closed owner/tenant binding before promotion.
+//   - Fail-closed scanning & legal hold: ScanWorker verifies scanned stream
+//     SHA-256 digests and full-stream byte bounds before marking StatusClean,
+//     relocates infected files with QuarantineCacheControl ("private, no-store")
+//     cleaning up uncommitted objects on error or panic, and GCWorker treats any
 //     LegalHoldChecker error as held, skipping deletion fail-closed.
 package upload

@@ -50,6 +50,27 @@ type PostPresigner interface {
 	PresignPost(ctx context.Context, key, contentType string, minBytes, maxBytes int64, ttl time.Duration) (PresignedPost, error)
 }
 
+// ObjectStatter is an optional capability interface implemented by ObjectStore
+// backends that can report an object's byte size (for example via HEAD) before
+// opening and buffering or streaming payload bytes.
+type ObjectStatter interface {
+	StatSize(ctx context.Context, key string) (int64, error)
+}
+
+// CacheControlPresigner is an optional capability interface implemented by
+// ObjectStore backends that can bind an explicit Cache-Control header (such as
+// QuarantineCacheControl = "private, no-store") into presigned staging PUT URLs.
+type CacheControlPresigner interface {
+	PresignPutWithCacheControl(ctx context.Context, key, contentType string, contentLength int64, cacheControl string, ttl time.Duration) (PresignedPut, error)
+}
+
+// CacheControlObjectStore is an optional capability interface implemented by
+// ObjectStore backends that can enforce an explicit Cache-Control header (such as
+// QuarantineCacheControl = "private, no-store") during server-side object relocation.
+type CacheControlObjectStore interface {
+	PromoteWithCacheControl(ctx context.Context, srcKey, dstKey, expectedSHA256, cacheControl string) error
+}
+
 // LegalHoldChecker determines whether an upload record is protected by an active
 // legal or compliance hold. Any error returned by HasLegalHold is treated fail-closed
 // by GCWorker, blocking object and record deletion.
