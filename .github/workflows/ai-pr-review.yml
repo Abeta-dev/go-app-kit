@@ -133,7 +133,7 @@ jobs:
       models: read
       pull-requests: write
       issues: write
-    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-ruthless-ai-review.yml@c15687d630ec53e7a01d12aa9345d9c9e06b55e3 # v0.6.0
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-ruthless-ai-review.yml@7b0e04b80dad515fc6080236b29efd31840fd38a # v0.6.1
     with:
       stack: go
       pr_number: ${{ needs.authorize.outputs.pr_number }}
@@ -142,7 +142,7 @@ jobs:
       actor: ${{ needs.authorize.outputs.actor }}
       post_pr_review: true
       fail_on_blocking: false
-      harness_ref: c15687d630ec53e7a01d12aa9345d9c9e06b55e3
+      harness_ref: 7b0e04b80dad515fc6080236b29efd31840fd38a
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
