@@ -95,6 +95,9 @@ func TestNilCollectionRejected(t *testing.T) {
 	if _, err := NewIdempotencyStore(nil); !errors.Is(err, ErrNilCollection) {
 		t.Fatalf("idempotency: %v", err)
 	}
+	if _, err := NewRevocationStore(nil); !errors.Is(err, ErrNilCollection) {
+		t.Fatalf("revocation: %v", err)
+	}
 	if _, err := NewIdempotencyStore(&mdb.Collection{}, WithIdempotencyLockTTL(-1)); !errors.Is(err, ErrInvalidTTL) {
 		t.Fatalf("idempotency negative lock ttl: %v", err)
 	}
@@ -105,6 +108,21 @@ func TestNilCollectionRejected(t *testing.T) {
 	if _, err := NewFeatureFlagStore(coll, nil); !errors.Is(err, ErrNilCollection) {
 		t.Fatalf("overrides: %v", err)
 	}
+	if _, err := NewLeaseStore(coll); err != nil {
+		t.Fatalf("lease non-nil: %v", err)
+	}
+	if _, err := NewOutboxStore(coll); err != nil {
+		t.Fatalf("outbox non-nil: %v", err)
+	}
+	if _, err := NewAuditStore(coll); err != nil {
+		t.Fatalf("audit non-nil: %v", err)
+	}
+	if _, err := NewFeatureFlagStore(coll, coll); err != nil {
+		t.Fatalf("flags non-nil: %v", err)
+	}
+	if _, err := NewRevocationStore(coll); err != nil {
+		t.Fatalf("revocation non-nil: %v", err)
+	}
 	ctx := context.Background()
 	for name, fn := range map[string]func() error{
 		"lease":       func() error { return EnsureLeaseIndexes(ctx, nil) },
@@ -112,6 +130,7 @@ func TestNilCollectionRejected(t *testing.T) {
 		"audit":       func() error { return EnsureAuditIndexes(ctx, nil) },
 		"idempotency": func() error { return EnsureIdempotencyIndexes(ctx, nil) },
 		"flags":       func() error { return EnsureFeatureFlagIndexes(ctx, nil) },
+		"revocation":  func() error { return EnsureRevocationIndexes(ctx, nil) },
 	} {
 		if err := fn(); !errors.Is(err, ErrNilCollection) {
 			t.Fatalf("%s indexes: %v", name, err)

@@ -15,6 +15,7 @@ import (
 	"github.com/abeta-dev/go-app-kit/outbox"
 	"github.com/abeta-dev/go-libs/featureflag"
 	"github.com/abeta-dev/go-libs/idempotency"
+	"github.com/abeta-dev/go-libs/revocation"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	mdb "go.mongodb.org/mongo-driver/v2/mongo"
@@ -470,6 +471,23 @@ func TestIntegrationAuditChain(t *testing.T) {
 	if v := audit.VerifyChainV2(concEvents, ""); !v.Valid {
 		t.Fatalf("concurrent AppendWithRetry chain must verify: %+v", v)
 	}
+
+	// Reverse-chronological filtered listing with returned nextBeforeOrderID keyset cursor.
+	revAll, revCur, err := store.ListFiltered(ctx, AuditFilter{TenantID: "tenant", Action: "UPDATE", ActorID: "u", EntityType: "doc", EntityID: "d", Limit: 10})
+	if err != nil || len(revAll) != 5 || revCur == "" {
+		t.Fatalf("ListFiltered newest-first: len=%d cur=%q err=%v", len(revAll), revCur, err)
+	}
+	if revAll[0].ID != events[4].ID || revAll[4].ID != events[0].ID {
+		t.Fatalf("ListFiltered must reverse chain order: first=%v last=%v", revAll[0].ID, revAll[4].ID)
+	}
+	firstPage, nextBefore, err := store.ListFiltered(ctx, AuditFilter{TenantID: "tenant", Action: "UPDATE", Limit: 3})
+	if err != nil || len(firstPage) != 3 || nextBefore == "" || firstPage[0].ID != events[4].ID || firstPage[2].ID != events[2].ID {
+		t.Fatalf("ListFiltered page 1: len=%d cur=%q err=%v", len(firstPage), nextBefore, err)
+	}
+	olderPage, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "tenant", BeforeOrderID: nextBefore, Limit: 10})
+	if err != nil || len(olderPage) != 2 || olderPage[0].ID != events[1].ID || olderPage[1].ID != events[0].ID {
+		t.Fatalf("ListFiltered BeforeOrderID page: len=%d err=%v", len(olderPage), err)
+	}
 }
 
 func TestIntegrationFeatureFlags(t *testing.T) {
@@ -690,5 +708,131 @@ func TestIntegrationDriverErrorPaths(t *testing.T) {
 	}
 	if n, err := d.updateOne(live, bson.D{{Key: "_id", Value: "new"}}, bson.D{{Key: "$set", Value: bson.D{{Key: "a", Value: 1}}}}, true); err != nil || n != 1 {
 		t.Fatalf("upsert: %d %v", n, err)
+	}
+}
+
+func TestIntegrationRevocation(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	coll := db.Collection(DefaultRevocationCollection)
+	if err := EnsureRevocationIndexes(ctx, coll); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewRevocationStore(coll)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checker, err := revocation.NewChecker(store,
+		revocation.WithPositiveTTL(0),
+		revocation.WithNegativeTTL(0),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Token revocation + monotonic non-downgrade.
+	if ok, err := checker.IsTokenRevoked(ctx, "jti-live-1"); err != nil || ok {
+		t.Fatalf("fresh token: ok=%v err=%v", ok, err)
+	}
+	longExp := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Millisecond)
+	if err := checker.RevokeToken(ctx, "jti-live-1", longExp); err != nil {
+		t.Fatal(err)
+	}
+	// Shorter expiry and already-expired writes must not shorten or remove an active revocation.
+	if err := store.Revoke(ctx, revocation.KindToken, "jti-live-1", time.Now().UTC().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Revoke(ctx, revocation.KindToken, "jti-live-1", time.Now().UTC().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var tokDoc revocationDoc
+	if err := coll.FindOne(ctx, bson.D{{Key: "kind", Value: "token"}, {Key: "id", Value: "jti-live-1"}}).Decode(&tokDoc); err != nil {
+		t.Fatal(err)
+	}
+	if tokDoc.ExpiresAt == nil || !tokDoc.ExpiresAt.Equal(longExp) {
+		t.Fatalf("active token expiry must not shorten: got=%v want=%v", tokDoc.ExpiresAt, longExp)
+	}
+	if ok, err := checker.IsTokenRevoked(ctx, "jti-live-1"); err != nil || !ok {
+		t.Fatalf("revoked token must stay revoked: ok=%v err=%v", ok, err)
+	}
+
+	// Permanent revocation omits expires_at so MongoDB TTL never evicts it.
+	if err := store.Revoke(ctx, revocation.KindToken, "jti-perm-1", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := coll.CountDocuments(ctx, bson.D{{Key: "kind", Value: "token"}, {Key: "id", Value: "jti-perm-1"}, {Key: "expires_at", Value: bson.D{{Key: "$exists", Value: false}}}}); err != nil || n != 1 {
+		t.Fatalf("permanent revocation must omit expires_at: n=%d err=%v", n, err)
+	}
+
+	// Subject revocation with monotonic cutoff timestamp.
+	t1 := time.Now().UTC().Add(-5 * time.Second).Truncate(time.Microsecond)
+	t2 := t1.Add(3 * time.Second)
+	if err := store.RevokeSubjectAt(ctx, "sub-live-1", t2, longExp); err != nil {
+		t.Fatal(err)
+	}
+	// Earlier revokedAt must never downgrade the stored cutoff.
+	if err := store.RevokeSubjectAt(ctx, "sub-live-1", t1, longExp); err != nil {
+		t.Fatal(err)
+	}
+	revAt, ok, err := store.SubjectRevokedAt(ctx, "sub-live-1")
+	if err != nil || !ok || !revAt.Equal(t2) {
+		t.Fatalf("SubjectRevokedAt must preserve later cutoff: revAt=%v ok=%v err=%v want=%v", revAt, ok, err, t2)
+	}
+	if revoked, err := checker.IsSubjectRevokedBefore(ctx, "sub-live-1", t1); err != nil || !revoked {
+		t.Fatalf("pre-cutoff token must be revoked: %v %v", revoked, err)
+	}
+	if revoked, err := checker.IsSubjectRevokedBefore(ctx, "sub-live-1", t2.Add(time.Second)); err != nil || revoked {
+		t.Fatalf("post-cutoff token must be allowed: %v %v", revoked, err)
+	}
+
+	// Concurrent upserts on the same (kind, id) survive SERVER-14322 cleanly.
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := store.Revoke(ctx, revocation.KindToken, "jti-concurrent", longExp); err != nil {
+				t.Errorf("concurrent Revoke: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if ok, err := store.IsRevoked(ctx, revocation.KindToken, "jti-concurrent"); err != nil || !ok {
+		t.Fatalf("concurrent revoked token: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestIntegrationConnectAndMonitor(t *testing.T) {
+	_ = testDB(t) // enforces MONGO_TEST_URL / REQUIRE_INTEGRATION guard
+	uri := os.Getenv("MONGO_TEST_URL")
+	ctx := context.Background()
+
+	mon := NewMetricsMonitor()
+	client, err := Connect(ctx, uri,
+		WithAppName("go-app-kit-integration"),
+		WithMaxPoolSize(8),
+		WithMinPoolSize(1),
+		WithConnectTimeout(5*time.Second),
+		WithServerAPI(options.ServerAPI(options.ServerAPIVersion1)),
+		WithMonitor(mon.CommandMonitor()),
+		WithPoolMonitor(mon.PoolMonitor()),
+	)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if err := Ping(ctx, client); err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
+	if err := client.Disconnect(ctx); err != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+
+	snap := mon.Snapshot()
+	if snap.Started == 0 || snap.Succeeded == 0 || snap.Commands["ping"].Succeeded < 2 {
+		t.Fatalf("expected recorded ping commands in MetricsMonitor: %+v", snap)
+	}
+	if snap.Pool.Created == 0 || snap.Pool.WaitCount == 0 {
+		t.Fatalf("expected recorded pool events in MetricsMonitor: %+v", snap.Pool)
 	}
 }
