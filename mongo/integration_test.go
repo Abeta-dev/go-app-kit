@@ -16,6 +16,7 @@ import (
 	"github.com/abeta-dev/go-libs/featureflag"
 	"github.com/abeta-dev/go-libs/idempotency"
 	"github.com/abeta-dev/go-libs/revocation"
+	"github.com/abeta-dev/go-libs/runtimesettings"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	mdb "go.mongodb.org/mongo-driver/v2/mongo"
@@ -667,6 +668,15 @@ func TestIntegrationDriverErrorPaths(t *testing.T) {
 	if _, err := d.findOneAndUpdate(ctx, bson.D{}, bson.D{{Key: "$set", Value: bson.D{{Key: "a", Value: 1}}}}, nil, &doc); err == nil {
 		t.Error("findOneAndUpdate must surface driver errors")
 	}
+	if _, err := d.findOneAndUpsert(ctx, bson.D{{Key: "_id", Value: "u"}}, bson.D{{Key: "$inc", Value: bson.D{{Key: "n", Value: 1}}}}, &doc); err == nil {
+		t.Error("findOneAndUpsert must surface driver errors")
+	}
+	if _, err := d.findOneAndDelete(ctx, bson.D{{Key: "_id", Value: "u"}}, &doc); err == nil {
+		t.Error("findOneAndDelete must surface driver errors")
+	}
+	if err := d.createIndexes(ctx, []indexSpec{{Keys: bson.D{{Key: "a", Value: 1}}}}); err == nil {
+		t.Error("createIndexes must surface driver errors")
+	}
 	if _, err := d.deleteOne(ctx, bson.D{}); err == nil {
 		t.Error("deleteOne must surface driver errors")
 	}
@@ -699,6 +709,18 @@ func TestIntegrationDriverErrorPaths(t *testing.T) {
 	}
 	if ok, err := d.findOneAndUpdate(live, bson.D{}, bson.D{{Key: "$set", Value: bson.D{{Key: "x", Value: 1}}}}, bson.D{{Key: "v", Value: 1}}, &doc); err != nil || !ok {
 		t.Fatalf("findOneAndUpdate: %v %v", ok, err)
+	}
+	if ok, err := d.findOneAndUpsert(live, bson.D{{Key: "_id", Value: "upsert-1"}}, bson.D{{Key: "$inc", Value: bson.D{{Key: "n", Value: 1}}}}, &doc); err != nil || !ok {
+		t.Fatalf("findOneAndUpsert: %v %v", ok, err)
+	}
+	if ok, err := d.findOneAndDelete(live, bson.D{{Key: "_id", Value: "upsert-1"}}, &doc); err != nil || !ok {
+		t.Fatalf("findOneAndDelete: %v %v", ok, err)
+	}
+	if ok, err := d.findOneAndDelete(live, bson.D{{Key: "_id", Value: "upsert-1"}}, &doc); err != nil || ok {
+		t.Fatalf("findOneAndDelete miss: %v %v", ok, err)
+	}
+	if err := d.createIndexes(live, []indexSpec{{Keys: bson.D{{Key: "v", Value: 1}}}}); err != nil {
+		t.Fatalf("createIndexes: %v", err)
 	}
 	if n, err := d.deleteOne(live, bson.D{{Key: "v", Value: 0}}); err != nil || n != 1 {
 		t.Fatalf("deleteOne: %d %v", n, err)
@@ -834,5 +856,173 @@ func TestIntegrationConnectAndMonitor(t *testing.T) {
 	}
 	if snap.Pool.Created == 0 || snap.Pool.WaitCount == 0 {
 		t.Fatalf("expected recorded pool events in MetricsMonitor: %+v", snap.Pool)
+	}
+}
+
+func TestIntegrationRuntimeSettings(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	coll := db.Collection(DefaultRuntimeSettingsCollection)
+	store, err := NewRuntimeSettingsStore(coll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := runtimesettings.New(store, runtimesettings.WithTTL(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set(ctx, "rate.limit", "500", "ops-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set(ctx, "feature.banner", "enabled", "ops-2"); err != nil {
+		t.Fatal(err)
+	}
+	rec, ok, err := store.GetEntry(ctx, "rate.limit")
+	if err != nil || !ok || rec.Value != "500" || rec.Version != 1 || rec.UpdatedBy != "ops-1" || rec.UpdatedAt.IsZero() {
+		t.Fatalf("GetEntry: rec=%+v ok=%v err=%v", rec, ok, err)
+	}
+	// Optimistic concurrency CAS create-only (expectedVersion=0) and update (expectedVersion>0).
+	casV1, err := store.SetIfVersion(ctx, "cas.dollar", "$5", "ops-cas", 0)
+	if err != nil || casV1.Version != 1 || casV1.Value != "$5" || casV1.UpdatedAt.IsZero() {
+		t.Fatalf("SetIfVersion create: rec=%+v err=%v", casV1, err)
+	}
+	if _, err := store.SetIfVersion(ctx, "cas.dollar", "dup", "ops-cas", 0); !errors.Is(err, ErrSettingVersionConflict) {
+		t.Fatalf("SetIfVersion duplicate create: %v", err)
+	}
+	casV2, err := store.SetIfVersion(ctx, "cas.dollar", "updated", "ops-cas-2", casV1.Version)
+	if err != nil || casV2.Version != 2 || casV2.Value != "updated" {
+		t.Fatalf("SetIfVersion update: rec=%+v err=%v", casV2, err)
+	}
+	if _, err := store.SetIfVersion(ctx, "cas.dollar", "stale", "ops-cas", casV1.Version); !errors.Is(err, ErrSettingVersionConflict) {
+		t.Fatalf("SetIfVersion stale conflict: %v", err)
+	}
+	if err := store.Delete(ctx, "cas.dollar"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := store.ListEntries(ctx)
+	if err != nil || len(entries) != 2 || entries[0].Key != "feature.banner" || entries[1].Key != "rate.limit" {
+		t.Fatalf("ListEntries: %+v err=%v", entries, err)
+	}
+	if err := cfg.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Int("rate.limit", 10, 1, 1000); got != 500 {
+		t.Fatalf("runtimesettings Int = %d, want 500", got)
+	}
+	if err := store.Delete(ctx, "rate.limit"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.GetEntry(ctx, "rate.limit"); err != nil || ok {
+		t.Fatalf("deleted entry must not exist: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestIntegrationOAuthState(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	coll := db.Collection(DefaultOAuthStateCollection)
+	if err := EnsureOAuthStateIndexes(ctx, coll); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewOAuthStateStore(coll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rawState := "live-oauth-state-token-" + uuid.NewString()
+	if err := store.Save(ctx, rawState, []byte(`{"pkce":"v1"}`), 5*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(ctx, rawState, []byte(`{"pkce":"v2"}`), 5*time.Minute); !errors.Is(err, ErrOAuthStateExists) {
+		t.Fatalf("duplicate Save must fail closed: %v", err)
+	}
+	// Raw plaintext token must never exist as _id.
+	if n, err := coll.CountDocuments(ctx, bson.D{{Key: "_id", Value: rawState}}); err != nil || n != 0 {
+		t.Fatalf("raw state must not be stored in plaintext: n=%d err=%v", n, err)
+	}
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			payload, err := store.Consume(ctx, rawState)
+			if err == nil {
+				if string(payload) != `{"pkce":"v1"}` {
+					t.Errorf("unexpected payload: %q", payload)
+				}
+				wins.Add(1)
+			} else if !errors.Is(err, ErrOAuthStateNotFound) {
+				t.Errorf("unexpected error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if wins.Load() != 1 {
+		t.Fatalf("single-use Consume must succeed once, got %d", wins.Load())
+	}
+	// Expired state must return ErrOAuthStateNotFound immediately.
+	expiredStore, err := NewOAuthStateStore(coll, WithOAuthStateClock(func() time.Time { return time.Now().UTC().Add(-time.Hour) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := expiredStore.Save(ctx, "expired-state", []byte("x"), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Consume(ctx, "expired-state"); !errors.Is(err, ErrOAuthStateNotFound) {
+		t.Fatalf("expired state must return ErrOAuthStateNotFound, got %v", err)
+	}
+	// Non-date expires_at (e.g. BSON Timestamp which orders above Date in $expr) must never be consumed.
+	corruptDigest, err := hashOAuthState("corrupt-ts-state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coll.InsertOne(ctx, bson.D{
+		{Key: "_id", Value: corruptDigest},
+		{Key: "payload", Value: []byte("forged")},
+		{Key: "expires_at", Value: bson.Timestamp{T: 4294967295, I: 1}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Consume(ctx, "corrupt-ts-state"); !errors.Is(err, ErrOAuthStateNotFound) {
+		t.Fatalf("non-date expires_at must be rejected by BSON $type date check, got %v", err)
+	}
+}
+
+func TestIntegrationCacheEpoch(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	coll := db.Collection(DefaultCacheEpochCollection)
+	store, err := NewCacheEpochStore(coll)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, u, err := store.ReadEpochs(ctx, "u-1"); err != nil || g != 0 || u != 0 {
+		t.Fatalf("empty epochs: g=%d u=%d err=%v", g, u, err)
+	}
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := store.BumpGlobal(ctx); err != nil {
+				t.Errorf("BumpGlobal: %v", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if _, err := store.BumpUser(ctx, "u-1"); err != nil {
+				t.Errorf("BumpUser: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if g, u, err := store.ReadEpochs(ctx, "u-1"); err != nil || g != 10 || u != 10 {
+		t.Fatalf("epochs after 10 concurrent bumps: g=%d u=%d err=%v", g, u, err)
+	}
+	if g, u, err := store.ReadEpochs(ctx, ""); err != nil || g != 10 || u != 0 {
+		t.Fatalf("global-only ReadEpochs: g=%d u=%d err=%v", g, u, err)
 	}
 }

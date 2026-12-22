@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	mdb "go.mongodb.org/mongo-driver/v2/mongo"
@@ -12,13 +14,16 @@ import (
 
 // fakeColl is a scripted collection used to unit-test store logic without a server.
 type fakeColl struct {
-	insert    func(doc any) error
-	update    func(filter, update any, upsert bool) (int64, error)
-	onFindOne func(filter any, sort bson.D, out any) (bool, error)
-	fau       func(filter, update any, sort bson.D, out any) (bool, error)
-	del       func(filter any) (int64, error)
-	delMany   func(filter any) (int64, error)
-	onFind    func(filter any, sort bson.D, limit int64, out any) error
+	insert          func(doc any) error
+	update          func(filter, update any, upsert bool) (int64, error)
+	onFindOne       func(filter any, sort bson.D, out any) (bool, error)
+	fau             func(filter, update any, sort bson.D, out any) (bool, error)
+	fauUpsert       func(filter, update any, out any) (bool, error)
+	fad             func(filter any, out any) (bool, error)
+	del             func(filter any) (int64, error)
+	delMany         func(filter any) (int64, error)
+	onFind          func(filter any, sort bson.D, limit int64, out any) error
+	onCreateIndexes func(specs []indexSpec) error
 }
 
 func (f *fakeColl) insertOne(_ context.Context, doc any) error {
@@ -47,6 +52,27 @@ func (f *fakeColl) findOneAndUpdate(_ context.Context, filter, update any, sort 
 		return false, nil
 	}
 	return f.fau(filter, update, sort, out)
+}
+
+func (f *fakeColl) findOneAndUpsert(_ context.Context, filter, update any, out any) (bool, error) {
+	if f.fauUpsert == nil {
+		return false, nil
+	}
+	return f.fauUpsert(filter, update, out)
+}
+
+func (f *fakeColl) findOneAndDelete(_ context.Context, filter any, out any) (bool, error) {
+	if f.fad == nil {
+		return false, nil
+	}
+	return f.fad(filter, out)
+}
+
+func (f *fakeColl) createIndexes(_ context.Context, specs []indexSpec) error {
+	if f.onCreateIndexes == nil {
+		return nil
+	}
+	return f.onCreateIndexes(specs)
 }
 
 func (f *fakeColl) deleteOne(_ context.Context, filter any) (int64, error) {
@@ -98,6 +124,15 @@ func TestNilCollectionRejected(t *testing.T) {
 	if _, err := NewRevocationStore(nil); !errors.Is(err, ErrNilCollection) {
 		t.Fatalf("revocation: %v", err)
 	}
+	if _, err := NewRuntimeSettingsStore(nil); !errors.Is(err, ErrNilCollection) {
+		t.Fatalf("runtime settings: %v", err)
+	}
+	if _, err := NewOAuthStateStore(nil); !errors.Is(err, ErrNilCollection) {
+		t.Fatalf("oauth state: %v", err)
+	}
+	if _, err := NewCacheEpochStore(nil); !errors.Is(err, ErrNilCollection) {
+		t.Fatalf("cache epoch: %v", err)
+	}
 	if _, err := NewIdempotencyStore(&mdb.Collection{}, WithIdempotencyLockTTL(-1)); !errors.Is(err, ErrInvalidTTL) {
 		t.Fatalf("idempotency negative lock ttl: %v", err)
 	}
@@ -123,6 +158,15 @@ func TestNilCollectionRejected(t *testing.T) {
 	if _, err := NewRevocationStore(coll); err != nil {
 		t.Fatalf("revocation non-nil: %v", err)
 	}
+	if _, err := NewRuntimeSettingsStore(coll); err != nil {
+		t.Fatalf("runtime settings non-nil: %v", err)
+	}
+	if _, err := NewOAuthStateStore(coll); err != nil {
+		t.Fatalf("oauth state non-nil: %v", err)
+	}
+	if _, err := NewCacheEpochStore(coll); err != nil {
+		t.Fatalf("cache epoch non-nil: %v", err)
+	}
 	ctx := context.Background()
 	for name, fn := range map[string]func() error{
 		"lease":       func() error { return EnsureLeaseIndexes(ctx, nil) },
@@ -131,6 +175,7 @@ func TestNilCollectionRejected(t *testing.T) {
 		"idempotency": func() error { return EnsureIdempotencyIndexes(ctx, nil) },
 		"flags":       func() error { return EnsureFeatureFlagIndexes(ctx, nil) },
 		"revocation":  func() error { return EnsureRevocationIndexes(ctx, nil) },
+		"oauthstate":  func() error { return EnsureOAuthStateIndexes(ctx, nil) },
 	} {
 		if err := fn(); !errors.Is(err, ErrNilCollection) {
 			t.Fatalf("%s indexes: %v", name, err)
@@ -188,5 +233,18 @@ func TestIndexSpecModel(t *testing.T) {
 	plain := indexSpec{Keys: bson.D{{Key: "a", Value: 1}}}.model()
 	if plain.Options == nil {
 		t.Fatal("options builder must always be present")
+	}
+}
+
+func TestAddTTLNoOverflow(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 500_000, time.UTC)
+	got := addTTL(base, time.Duration(math.MaxInt64))
+	if !got.After(base) {
+		t.Fatalf("addTTL(MaxInt64) must remain strictly in the future, got %v <= %v", got, base)
+	}
+	subMs := addTTL(base, 100*time.Microsecond)
+	wantSubMs := base.Truncate(time.Millisecond).Add(time.Millisecond)
+	if !subMs.Equal(wantSubMs) {
+		t.Fatalf("addTTL sub-ms = %v, want %v", subMs, wantSubMs)
 	}
 }

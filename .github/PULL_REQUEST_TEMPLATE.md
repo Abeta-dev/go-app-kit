@@ -20,6 +20,7 @@
 - [ ] `dataport` (Staged CSV data migration with dry-run validation, FSM lifecycle transitions & reversible rollbacks)
 - [ ] `avscan` (Zero-dependency pluggable malware/antivirus scanner with ClamAV TCP `zPING`/`zINSTREAM` adapter)
 - [ ] `linkpreview` (SSRF-hardened OpenGraph/HTML link metadata fetcher atop `go-libs/urlguard`)
+- [ ] `lgtmclient` (SSRF-hardened LGTM stack health prober, PromQL/LogQL/Alertmanager query client & host metrics reader)
 - [ ] `upload` (Staged secure upload pipeline with `go-libs/fileguard`, R2-safe presigning, AV scanning & fail-closed legal-hold GC)
 - [ ] `examples/invoice_service` (End-to-end reference service)
 - [ ] `docs/` · `skills/` · `.github/workflows/` · `scripts/`
@@ -27,11 +28,11 @@
 ## Mandatory Quality & Verification Gates
 - [ ] `./scripts/test_bash_compat.sh` passed (Bash 3.2 compatibility across all scripts).
 - [ ] `./scripts/check_secrets.sh` passed with **0 leaked credentials or verified TruffleHog findings**.
-- [ ] `./scripts/check_coverage.sh` passed with **100.0% statement coverage** across all 13 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`, `upload`), PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service`.
+- [ ] `./scripts/check_coverage.sh` passed with **100.0% statement coverage** across all 14 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`, `upload`), PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service`.
 - [ ] `./scripts/check_version.sh` and `./scripts/test_verify_release.sh` passed (`vMAJOR.MINOR.PATCH` parity, companion `abeta-dev` module pins, `gofmt`, and `CHANGELOG.md` symbol verification).
 - [ ] `go test -race ./...` passed with **0 data races**.
 - [ ] `golangci-lint run ./...` and `govulncheck ./...` passed with **0 issues**.
-- [ ] `./scripts/check_docs_guardrails.sh` passed (`llms.txt` ↔ `docs/llms.txt` byte parity, 13-package skill/CODEOWNERS/CodeGraph sync, and 0 hardcoded local paths).
+- [ ] `./scripts/check_docs_guardrails.sh` passed (`llms.txt` ↔ `docs/llms.txt` byte parity, 14-package skill/CODEOWNERS/CodeGraph sync, and 0 hardcoded local paths).
 - [ ] **Documentation & AI Context Sync**: Updated `README.md`, package `README.md`s, `CHANGELOG.md`, `docs/index.html`, `docs/llms.txt` (`llms.txt`), `docs/CODEGRAPH.md`, `docs/FLOWS.md`, `AGENTS.md`, and `skills/*/SKILL.md` where applicable.
 
 ## Security Invariants Checklist

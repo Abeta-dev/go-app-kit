@@ -6,8 +6,8 @@ set -euo pipefail
 #
 # Guarantees that:
 #   1. Gate 1 — Zero Cross-Package Sibling Coupling:
-#      None of the 13 core packages (audit, avscan, consent, dataport, expirywatch,
-#      export, linkpreview, notifications, outbox, pdf, scheduler, storage, upload) import
+#      None of the 14 core packages (audit, avscan, consent, dataport, expirywatch,
+#      export, lgtmclient, linkpreview, notifications, outbox, pdf, scheduler, storage, upload) import
 #      any sibling github.com/abeta-dev/go-app-kit/* package across production,
 #      internal test, or external test files (only examples/invoice_service composes
 #      multiple go-app-kit packages).
@@ -16,7 +16,7 @@ set -euo pipefail
 #   2. Gate 2 — Heavy Dependency & Domain Isolation per Package:
 #      Verified via both `go list -deps` and isolated temporary `go.mod`
 #      consumer sandboxes:
-#        - audit, avscan, consent, dataport, expirywatch, export, linkpreview,
+#        - audit, avscan, consent, dataport, expirywatch, export, lgtmclient, linkpreview,
 #          outbox, pdf, notifications, storage, scheduler, upload never pull
 #          github.com/jackc/pgx, github.com/gin-gonic/gin, or
 #          github.com/abeta-dev/go-fintech-india into a consumer's dependency
@@ -33,7 +33,7 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}"
 
 readonly MODULE="github.com/abeta-dev/go-app-kit"
-CORE_PACKAGES=("audit" "avscan" "consent" "dataport" "expirywatch" "export" "linkpreview" "notifications" "outbox" "pdf" "scheduler" "storage" "upload")
+CORE_PACKAGES=("audit" "avscan" "consent" "dataport" "expirywatch" "export" "lgtmclient" "linkpreview" "notifications" "outbox" "pdf" "scheduler" "storage" "upload")
 ADAPTER_PACKAGES=("audit/pgstore" "outbox/pgstore" "storage/storagetest")
 ALL_CHECKED_PACKAGES=("${CORE_PACKAGES[@]}" "${ADAPTER_PACKAGES[@]}")
 
@@ -74,7 +74,7 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 
 for pkg in "${ALL_CHECKED_PACKAGES[@]}"; do
   case "${pkg}" in
-    audit|avscan|consent|dataport|expirywatch|export|linkpreview|outbox|pdf|notifications|storage|storage/storagetest|scheduler|upload)
+    audit|avscan|consent|dataport|expirywatch|export|lgtmclient|linkpreview|outbox|pdf|notifications|storage|storage/storagetest|scheduler|upload)
       FORBIDDEN_PATTERN='github\.com/jackc/pgx|github\.com/gin-gonic/gin|github\.com/abeta-dev/go-fintech-india'
       FORBIDDEN_DESC='pgx, gin, go-fintech-india'
       ;;
