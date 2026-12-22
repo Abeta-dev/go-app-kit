@@ -1172,4 +1172,74 @@ func TestClamAVScannerRequiresNULTerminator(t *testing.T) {
 			t.Fatalf("expected context.Canceled on canceled premature EOF, got %v", err)
 		}
 	})
+
+	t.Run("embedded NUL or trailing bytes after NUL fail closed with ErrInvalidResponse even with WithFailOpen", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			reply []byte
+		}{
+			{name: "trailing garbage after OK", reply: []byte("stream: OK\x00EXTRA")},
+			{name: "smuggled FOUND after OK", reply: []byte("stream: OK\x00stream: " + testEICARSignature + " FOUND\x00")},
+			{name: "double NUL after OK", reply: []byte("stream: OK\x00\x00")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sc, _ := NewClamAVScanner("127.0.0.1:3310",
+					WithFailOpen(true),
+					WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+						return &faultConn{readData: tc.reply}, nil
+					}),
+				)
+				res, err := sc.Scan(context.Background(), strings.NewReader("payload"))
+				if !errors.Is(err, ErrInvalidResponse) || res.Clean {
+					t.Fatalf("expected ErrInvalidResponse and unclean result for %q, got res=%+v err=%v", tc.reply, res, err)
+				}
+			})
+		}
+	})
+
+	t.Run("non-EOF read error returned alongside NUL-terminated bytes fails closed", func(t *testing.T) {
+		_, err := readClamResponse(&dataAndErrReader{
+			data: []byte("stream: OK\x00"),
+			err:  errors.New("connection reset"),
+		})
+		if err == nil || !strings.Contains(err.Error(), "connection reset") {
+			t.Fatalf("expected transport error alongside NUL bytes to fail closed, got %v", err)
+		}
+	})
+
+	t.Run("exact MaxResponseBytes payload with NUL succeeds and Unix truncated reply fails closed", func(t *testing.T) {
+		exact := append(bytes.Repeat([]byte("A"), MaxResponseBytes), 0)
+		got, err := readClamResponse(bytes.NewReader(exact))
+		if err != nil || len(got) != MaxResponseBytes {
+			t.Fatalf("expected exact MaxResponseBytes reply to succeed, got len=%d err=%v", len(got), err)
+		}
+
+		unixScanner, err := NewClamAVScanner("unix:///var/run/clamav/clamd.ctl", WithDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			client, server := net.Pipe()
+			go func() {
+				defer func() { _ = server.Close() }()
+				_, _ = readMockClamCommand(server)
+				_, _ = readMockInstreamPayload(server)
+				_, _ = server.Write([]byte("stream: OK"))
+			}()
+			return client, nil
+		}))
+		if err != nil {
+			t.Fatalf("new unix scanner: %v", err)
+		}
+		res, err := unixScanner.Scan(context.Background(), strings.NewReader("payload"))
+		if !errors.Is(err, ErrScannerUnavailable) || !errors.Is(err, io.ErrUnexpectedEOF) || res.Clean {
+			t.Fatalf("expected unix truncated reply without NUL to fail closed, got res=%+v err=%v", res, err)
+		}
+	})
+}
+
+type dataAndErrReader struct {
+	data []byte
+	err  error
+}
+
+func (r *dataAndErrReader) Read(p []byte) (int, error) {
+	n := copy(p, r.data)
+	return n, r.err
 }
