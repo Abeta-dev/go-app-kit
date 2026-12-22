@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- mongo: Added `RuntimeSettingsStore` (`DefaultRuntimeSettingsCollection`, `ErrEmptySettingKey`, `ErrInvalidSettingKey`, `ErrSettingVersionConflict`, `RuntimeSettingRecord` with `Version` and secret-redacted `String`/`GoString`, `RuntimeSettingsOption`, `WithRuntimeSettingsClock`, `NewRuntimeSettingsStore`, `Load`, `Set`, `SetIfVersion`, `Delete`, `GetEntry`, `ListEntries`) implementing `runtimesettings.Source` directly with nil-receiver/key validation, MongoDB `$currentDate`/`$$NOW` timestamps, atomic version increments, optimistic CAS (`SetIfVersion` with `$literal` injection safety), and 3-attempt bounded `SERVER-14322` upsert retry; added `OAuthStateStore` (`DefaultOAuthStateCollection`, `ErrEmptyOAuthState`, `ErrInvalidOAuthStateTTL`, `ErrOAuthStateExists`, `ErrOAuthStateNotFound`, `OAuthStateOption`, `WithOAuthStateClock`, `NewOAuthStateStore`, `EnsureOAuthStateIndexes`, `EnsureIndexes`, `Save`, `Consume`) storing SHA-256 hex digests of raw state tokens as `_id` (never plaintext at rest) with server `$$NOW`/`$dateAdd` expiry, `expireAfterSeconds: 0` TTL indexing, fail-closed duplicate-state rejection, and atomic single-use `FindOneAndDelete` consumption guarded by BSON `$type: "date"` + `$gt`; and added `CacheEpochStore` (`DefaultCacheEpochCollection`, `ErrEmptyUserID`, `ErrInvalidUserID`, `ErrCorruptCacheEpoch`, `CacheEpochOption`, `WithCacheEpochClock`, `NewCacheEpochStore`, `BumpGlobal`, `BumpUser`, `ReadEpochs`) providing atomic `FindOneAndUpdate` (`$inc` + `$currentDate` + upsert) global and per-user cache-eviction generation counters with fail-closed post-increment monotonicity checks, bounded `SERVER-14322` retry, and single-query dual counter reads.
+
 ## [0.20.0] - 2026-12-22
 
 ### Added
