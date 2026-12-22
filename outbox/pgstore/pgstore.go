@@ -300,14 +300,16 @@ func (s *Store) Insert(ctx context.Context, op DBOperator, event outbox.Event) e
 	return nil
 }
 
-func (s *Store) execFenced(ctx context.Context, opErrPrefix string, q fencedSQL, baseArgs []any, leaseToken []uuid.UUID) error {
+const savepointRollbackTimeout = 5 * time.Second
+
+func execFencedOn(ctx context.Context, op DBOperator, opErrPrefix string, q fencedSQL, baseArgs []any, leaseToken []uuid.UUID) error {
 	query := q.unfenced
 	args := baseArgs
 	if len(leaseToken) > 0 && leaseToken[0] != uuid.Nil {
 		query = q.fenced
 		args = append(append([]any(nil), baseArgs...), leaseToken[0])
 	}
-	tag, err := s.db.Exec(ctx, query, args...)
+	tag, err := op.Exec(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("%s: %w", opErrPrefix, err)
 	}
@@ -315,6 +317,10 @@ func (s *Store) execFenced(ctx context.Context, opErrPrefix string, q fencedSQL,
 		return outbox.ErrLeaseExpired
 	}
 	return nil
+}
+
+func (s *Store) execFenced(ctx context.Context, opErrPrefix string, q fencedSQL, baseArgs []any, leaseToken []uuid.UUID) error {
+	return execFencedOn(ctx, s.db, opErrPrefix, q, baseArgs, leaseToken)
 }
 
 // FetchPendingBatch atomically claims up to limit ready outbox events via SELECT ... FOR UPDATE SKIP LOCKED.
@@ -380,6 +386,37 @@ func isUniqueViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+func execFencedInSavepoint(
+	ctx context.Context,
+	tx pgx.Tx,
+	opErrPrefix string,
+	primary, fallback fencedSQL,
+	baseArgs []any,
+	leaseToken []uuid.UUID,
+) error {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: begin savepoint: %w", opErrPrefix, err)
+	}
+	err = execFencedOn(ctx, sp, opErrPrefix, primary, baseArgs, leaseToken)
+	if err == nil {
+		if commitErr := sp.Commit(ctx); commitErr != nil {
+			return fmt.Errorf("%s: release savepoint: %w", opErrPrefix, commitErr)
+		}
+		return nil
+	}
+	rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), savepointRollbackTimeout)
+	rbErr := sp.Rollback(rbCtx)
+	cancel()
+	if rbErr != nil {
+		return errors.Join(err, fmt.Errorf("%s: rollback savepoint: %w", opErrPrefix, rbErr))
+	}
+	if isUniqueViolation(err) {
+		return execFencedOn(ctx, tx, opErrPrefix, fallback, baseArgs, leaseToken)
+	}
+	return err
+}
+
 func (s *Store) execFencedWithDedupeFallback(
 	ctx context.Context,
 	opErrPrefix string,
@@ -387,6 +424,9 @@ func (s *Store) execFencedWithDedupeFallback(
 	baseArgs []any,
 	leaseToken []uuid.UUID,
 ) error {
+	if tx, ok := s.db.(pgx.Tx); ok {
+		return execFencedInSavepoint(ctx, tx, opErrPrefix, primary, fallback, baseArgs, leaseToken)
+	}
 	err := s.execFenced(ctx, opErrPrefix, primary, baseArgs, leaseToken)
 	if isUniqueViolation(err) {
 		return s.execFenced(ctx, opErrPrefix, fallback, baseArgs, leaseToken)

@@ -645,12 +645,40 @@ func TestOutboxCancelPendingAndOldestDue(t *testing.T) {
 	rawBad := bson.Raw(rawBadBytes)
 	ptrBadDoc := &bson.D{{Key: "$where", Value: "true"}}
 	ptrBadSlice := &bson.A{bson.D{{Key: "$where", Value: "true"}}}
+	type whereStruct struct {
+		Where string `bson:"$where"`
+	}
+	type nestedWhereStruct struct {
+		Inner whereStruct `bson:"inner"`
+	}
 	unsafeFilters := []bson.D{
 		{{Key: "$where", Value: "this.status == 'PENDING'"}},
 		{{Key: "$function", Value: bson.D{{Key: "body", Value: "function(){return true;}"}}}},
 		{{Key: "$accumulator", Value: bson.D{}}},
 		{{Key: "$expr", Value: bson.D{{Key: "$eq", Value: bson.A{1, 1}}}}},
 		{{Key: "$jsonSchema", Value: bson.D{}}},
+		{{Key: "$regex", Value: "(a+)+$"}},
+		{{Key: "event_type", Value: bson.D{{Key: "$regex", Value: "(a+)+$"}}}},
+		{{Key: "event_type", Value: bson.D{{Key: "$REGEX", Value: ".*"}}}},
+		{{Key: "event_type", Value: bson.Regex{Pattern: "(a+)+$", Options: "i"}}},
+		{{Key: "script", Value: bson.JavaScript("this.status == 'PENDING'")}},
+		{{Key: "script", Value: bson.CodeWithScope{Code: "1==1", Scope: bson.D{}}}},
+		{{Key: "payload", Value: whereStruct{Where: "1==1"}}},
+		{{Key: "payload", Value: nestedWhereStruct{Inner: whereStruct{Where: "1==1"}}}},
+		{{Key: "$or", Value: []any{whereStruct{Where: "1==1"}}}},
+		{{Key: "payload", Value: evilBSONMarshaler{}}},
+		{{Key: "payload", Value: evilBSONValueMarshaler{}}},
+		{{Key: "payload", Value: regexBSONValueMarshaler{}}},
+		{{Key: "payload", Value: corruptBSONValueMarshaler{}}},
+		{{Key: "payload", Value: badKeyArrayMarshaler{}}},
+		{{Key: "$and", Value: badKeyArrayMarshaler{}}},
+		{{Key: "payload", Value: badNullDocMarshaler{}}},
+		{{Key: "payload", Value: trailingBytesDocMarshaler{}}},
+		{{Key: "payload", Value: trailingBytesArrayMarshaler{}}},
+		{{Key: "payload", Value: failingBSONMarshaler{}}},
+		{{Key: "$comment", Value: bson.D{{Key: "$where", Value: "1==1"}}}, {Key: "aggregate_id", Value: "u1"}},
+		{{Key: "$comment", Value: bson.D{{Key: "$regex", Value: ".*"}}}},
+		{{Key: "$comment", Value: whereStruct{Where: "1==1"}}, {Key: "aggregate_id", Value: "u1"}},
 		{{Key: "   ", Value: "x"}},
 		{{Key: "$and", Value: bson.A{}}},
 		{{Key: "$and", Value: "not-a-slice"}},
@@ -679,6 +707,53 @@ func TestOutboxCancelPendingAndOldestDue(t *testing.T) {
 		}
 	}
 
+	// Corrupt raw BSON bytes (truncated, corrupt body, missing NUL terminator, trailing bytes, forged array keys)
+	// are rejected fail-closed without panicking across document, array, and logical validators.
+	truncatedRaw := bson.Raw{0xff, 0x00}
+	corruptBodyRaw := bson.Raw{0x07, 0x00, 0x00, 0x00, 0x02, 'a', 0x00}
+	missingNullRaw := bson.Raw{0x05, 0x00, 0x00, 0x00, 0xff}
+	trailingBytesRaw := bson.Raw{0x05, 0x00, 0x00, 0x00, 0x00, 0x01}
+	for _, badRaw := range []bson.Raw{truncatedRaw, corruptBodyRaw, missingNullRaw, trailingBytesRaw} {
+		if err := validateCancelRawDoc(badRaw, 0); !errors.Is(err, ErrUnsafeFilter) {
+			t.Fatalf("corrupt raw doc %x must return ErrUnsafeFilter, got %v", badRaw, err)
+		}
+		if err := validateCancelRawValue(bson.RawValue{Type: bson.TypeEmbeddedDocument, Value: badRaw}, 0); !errors.Is(err, ErrUnsafeFilter) {
+			t.Fatalf("corrupt embedded doc %x must return ErrUnsafeFilter, got %v", badRaw, err)
+		}
+		if err := validateCancelRawValue(bson.RawValue{Type: bson.TypeArray, Value: badRaw}, 0); !errors.Is(err, ErrUnsafeFilter) {
+			t.Fatalf("corrupt array value %x must return ErrUnsafeFilter, got %v", badRaw, err)
+		}
+		if err := validateCancelRawLogical(bson.RawValue{Type: bson.TypeArray, Value: badRaw}, 0); !errors.Is(err, ErrUnsafeFilter) {
+			t.Fatalf("corrupt logical array %x must return ErrUnsafeFilter, got %v", badRaw, err)
+		}
+	}
+	if err := validateCancelRawLogical(bson.RawValue{Type: bson.TypeArray, Value: rawBad}, maxCancelFilterDepth+1); !errors.Is(err, ErrUnsafeFilter) {
+		t.Fatalf("logical array exceeding max depth must fail before scanning items: %v", err)
+	}
+	if err := validateCancelRawDoc(rawBad, maxCancelFilterDepth+1); !errors.Is(err, ErrUnsafeFilter) {
+		t.Fatalf("raw doc exceeding max depth must fail closed: %v", err)
+	}
+
+	// Stateful bson.Marshaler TOCTOU defense: CancelPendingByFilter marshals ONCE and sends
+	// the exact validated bson.Raw bytes to deleteMany, so a second-call payload switch cannot happen.
+	stateful := &statefulToggleMarshaler{}
+	if n, err := s.CancelPendingByFilter(ctx, bson.D{{Key: "meta", Value: stateful}}); err != nil || n != 3 {
+		t.Fatalf("stateful benign first-marshal filter failed: n=%d err=%v", n, err)
+	}
+	if stateful.calls != 1 {
+		t.Fatalf("CancelPendingByFilter must marshal filter exactly once, got %d calls", stateful.calls)
+	}
+	wireBytes, err := bson.Marshal(seenDelFilter)
+	if err != nil {
+		t.Fatalf("wire marshal of scoped cancel filter failed: %v", err)
+	}
+	if err := validateCancelRawDoc(bson.Raw(wireBytes), 0); err != nil {
+		t.Fatalf("wire-marshaled cancel filter failed validation: %v", err)
+	}
+	if stateful.calls != 1 {
+		t.Fatalf("wire marshal of scoped cancel filter must reuse validated bson.Raw without re-calling Marshaler, got %d calls", stateful.calls)
+	}
+
 	// Happy paths verify $and intersection with status == PENDING (including nested valid logical + $comment).
 	if n, err := s.CancelPendingByDedupeKey(ctx, " dedupe-1 "); err != nil || n != 3 || seenDelFilter[0].Key != "$and" {
 		t.Fatalf("CancelPendingByDedupeKey: n=%d err=%v filter=%v", n, err, seenDelFilter)
@@ -701,9 +776,6 @@ func TestOutboxCancelPendingAndOldestDue(t *testing.T) {
 		{Key: "optional_doc_ptr", Value: nilDocPtr},
 		{Key: "optional_slice_ptr", Value: nilSlicePtr},
 		{Key: "raw_tag", Value: []byte("ok")},
-	}
-	if _, ok := asCancelSlice(nil); ok {
-		t.Fatal("asCancelSlice(nil) must return false")
 	}
 	if n, err := s.CancelPendingByFilter(ctx, validComplex); err != nil || n != 3 {
 		t.Fatalf("CancelPendingByFilter complex valid: n=%d err=%v", n, err)
@@ -746,4 +818,81 @@ func TestOutboxCancelPendingAndOldestDue(t *testing.T) {
 	if _, _, err := s.OldestDuePendingAt(ctx, fixedNow); !errors.Is(err, errBoom) {
 		t.Fatalf("OldestDuePendingAt err: %v", err)
 	}
+}
+
+var (
+	_ bson.Marshaler      = evilBSONMarshaler{}
+	_ bson.ValueMarshaler = evilBSONValueMarshaler{}
+	_ bson.ValueMarshaler = regexBSONValueMarshaler{}
+	_ bson.Marshaler      = failingBSONMarshaler{}
+	_ bson.Marshaler      = (*statefulToggleMarshaler)(nil)
+)
+
+type evilBSONMarshaler struct{}
+
+func (evilBSONMarshaler) MarshalBSON() ([]byte, error) {
+	return bson.Marshal(bson.D{{Key: "$where", Value: "1==1"}})
+}
+
+type evilBSONValueMarshaler struct{}
+
+func (evilBSONValueMarshaler) MarshalBSONValue() (byte, []byte, error) {
+	raw, err := bson.Marshal(bson.D{{Key: "$where", Value: "1==1"}})
+	return byte(bson.TypeEmbeddedDocument), raw, err
+}
+
+type regexBSONValueMarshaler struct{}
+
+func (regexBSONValueMarshaler) MarshalBSONValue() (byte, []byte, error) {
+	t, data, err := bson.MarshalValue(bson.Regex{Pattern: "(a+)+$"})
+	return byte(t), data, err
+}
+
+type corruptBSONValueMarshaler struct{}
+
+func (corruptBSONValueMarshaler) MarshalBSONValue() (byte, []byte, error) {
+	return byte(bson.TypeEmbeddedDocument), []byte{0x07, 0x00, 0x00, 0x00, 0x02, 'a', 0x00}, nil
+}
+
+type badKeyArrayMarshaler struct{}
+
+func (badKeyArrayMarshaler) MarshalBSONValue() (byte, []byte, error) {
+	raw, err := bson.Marshal(bson.D{{Key: "$where", Value: "1==1"}})
+	return byte(bson.TypeArray), raw, err
+}
+
+type badNullDocMarshaler struct{}
+
+func (badNullDocMarshaler) MarshalBSONValue() (byte, []byte, error) {
+	return byte(bson.TypeEmbeddedDocument), []byte{0x05, 0x00, 0x00, 0x00, 0xff}, nil
+}
+
+type trailingBytesDocMarshaler struct{}
+
+func (trailingBytesDocMarshaler) MarshalBSONValue() (byte, []byte, error) {
+	return byte(bson.TypeEmbeddedDocument), []byte{0x05, 0x00, 0x00, 0x00, 0x00, 0x01}, nil
+}
+
+type trailingBytesArrayMarshaler struct{}
+
+func (trailingBytesArrayMarshaler) MarshalBSONValue() (byte, []byte, error) {
+	return byte(bson.TypeArray), []byte{0x05, 0x00, 0x00, 0x00, 0x00, 0x01}, nil
+}
+
+type failingBSONMarshaler struct{}
+
+func (failingBSONMarshaler) MarshalBSON() ([]byte, error) {
+	return nil, errors.New("marshal failed")
+}
+
+type statefulToggleMarshaler struct {
+	calls int
+}
+
+func (m *statefulToggleMarshaler) MarshalBSON() ([]byte, error) {
+	m.calls++
+	if m.calls == 1 {
+		return bson.Marshal(bson.D{{Key: "kind", Value: "safe"}})
+	}
+	return bson.Marshal(bson.D{{Key: "$where", Value: "1==1"}})
 }
