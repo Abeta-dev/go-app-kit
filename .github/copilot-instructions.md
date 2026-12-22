@@ -1,6 +1,6 @@
 # `go-app-kit` — GitHub Copilot Repository Instructions
 
-`github.com/abeta-dev/go-app-kit` (`v0.19.0`, Go `1.26.0`, **100.0% statement coverage**) is a production enterprise Go application infrastructure kit with **12 independent core packages** (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`), dedicated PostgreSQL driver adapters (`audit/pgstore`, `outbox/pgstore`), optional adapter submodules (`mongo`, `storage/s3`), and `examples/invoice_service`.
+`github.com/abeta-dev/go-app-kit` (`v0.20.0`, Go `1.26.0`, **100.0% statement coverage**) is a production enterprise Go application infrastructure kit with **12 independent core packages** (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`), dedicated PostgreSQL driver adapters (`audit/pgstore`, `outbox/pgstore`), optional adapter submodules (`mongo`, `storage/s3`), and `examples/invoice_service`.
 
 ## 1. Mandatory 6-Step Grounding Order
 
@@ -10,7 +10,7 @@ Before generating, modifying, or reviewing code in this repository, follow this 
 2. **`docs/ARCHITECTURE.md`** (and `docs/VERSIONING.md`, `docs/adr/`) — Verify Clean Architecture Ports & Adapters contracts, dependency isolation tiers, and zero cross-sibling imports.
 3. **`docs/FLOWS.md`** — Trace runtime execution flows (outbox lease fencing, Chromium/pure-Go PDF pipelines, atomic `0600` `LocalStore` + HMAC presigning, OS `flock` `FileLeaseStore` scheduling, notifications, audit hash chaining, streaming CSV export).
 4. **`docs/CODEGRAPH.md`** (and package subskills `skills/go-app-kit-*/SKILL.md`) — Pinpoint exact exported symbol `file:line` coordinates, DAG edges, and idiomatic usage patterns.
-5. **`llms.txt`** — Confirm published API inventory, companion module versions (`go-libs v0.18.0`, `go-fintech-india v0.13.0`), and governance gates.
+5. **`llms.txt`** — Confirm published API inventory, companion module versions (`go-libs v0.19.0`, `go-fintech-india v0.14.0`), and governance gates.
 6. **Targeted Source Reads** — Open raw `.go`, `.sql`, or workflow files only to verify exact signatures, edge cases, and tests before editing.
 
 ## 2. Architecture & Quality Invariants
