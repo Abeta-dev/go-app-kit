@@ -15,7 +15,7 @@
 
 **Production-grade enterprise application and domain accelerator kit for Go.**
 
-While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero-dependency microservice systems engineering (resilience, concurrency pools, rate limiting, SRE golden signals), **`go-app-kit`** delivers 12 core enterprise application infrastructure packages: **transactional outbox with PostgreSQL DDL, PDF document generation with GST invoice templates, multi-channel notifications (SMTP, WhatsApp, SMS, Slack, Webhooks, 24h cascade router), partitioned compliance audit logging, streaming data exports, zero-leak object storage with HMAC-SHA256 presigned URLs, distributed & local OS flock lease-fenced periodic job scheduling, document/license expiry compliance evaluation, DPDP/GDPR digital consent receipts, staged CSV data migration with FSM-enforced commit/rollback lifecycles, zero-dependency pluggable ClamAV malware scanning, and SSRF-hardened OpenGraph/HTML link metadata previews** (composing seamlessly with statutory companion [`go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)).
+While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero-dependency microservice systems engineering (resilience, concurrency pools, rate limiting, SRE golden signals), **`go-app-kit`** delivers 13 core enterprise application infrastructure packages: **transactional outbox with PostgreSQL DDL, PDF document generation with GST invoice templates, multi-channel notifications (SMTP, WhatsApp, SMS, Slack, Webhooks, 24h cascade router), partitioned compliance audit logging, streaming data exports, zero-leak object storage with HMAC-SHA256 presigned URLs, distributed & local OS flock lease-fenced periodic job scheduling, document/license expiry compliance evaluation, DPDP/GDPR digital consent receipts, staged CSV data migration with FSM-enforced commit/rollback lifecycles, zero-dependency pluggable ClamAV malware scanning, SSRF-hardened OpenGraph/HTML link metadata previews, and staged secure upload pipelines with `go-libs/fileguard` verification, antivirus scanning, and legal-hold-aware GC** (composing seamlessly with statutory companion [`go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)).
 
 ---
 
@@ -42,7 +42,8 @@ While [`go-libs`](https://github.com/abeta-dev/go-libs) provides low-level, zero
 │   ├── consent/       Consent Ledger     │  │                                   │
 │   ├── dataport/      CSV Migration FSM  │  │                                   │
 │   ├── avscan/        ClamAV Malware     │  │                                   │
-│   └── linkpreview/   SSRF Link Previews │  │                                   │
+│   ├── linkpreview/   SSRF Link Previews │  │                                   │
+│   └── upload/        Staged Uploads/GC  │  │                                   │
 └────────────────────┬────────────────────┘  └───────────────────────────────────┘
                      │ builds upon
                      ▼
@@ -78,7 +79,7 @@ go work init ./go-app-kit ./go-libs
 With `go.work` in place, any changes in `go-libs` are immediately reflected in `go-app-kit` during compilation, testing, and debugging.
 
 ### Standard Distribution & Versioning Contract
-`go-app-kit` contains no local `replace` directives. Published builds resolve `github.com/abeta-dev/go-libs` and `github.com/abeta-dev/go-fintech-india` from the Go proxy. The repository's immutable release and isolated-consumer verification are documented in [Release Baseline](docs/RELEASE_BASELINE.md), and the 12-Package Leaf-Import Isolation Matrix and strict **`N + 2` Minor-Release Deprecation Window Policy** are documented in [Versioning Policy](docs/VERSIONING.md).
+`go-app-kit` contains no local `replace` directives. Published builds resolve `github.com/abeta-dev/go-libs` and `github.com/abeta-dev/go-fintech-india` from the Go proxy. The repository's immutable release and isolated-consumer verification are documented in [Release Baseline](docs/RELEASE_BASELINE.md), and the 13-Package Leaf-Import Isolation Matrix and strict **`N + 2` Minor-Release Deprecation Window Policy** are documented in [Versioning Policy](docs/VERSIONING.md).
 
 ### Concurrency Architecture & Dependency on `go-libs/workerpool`
 `go-app-kit`'s asynchronous background execution in `notifications` (async multi-channel fan-out) and `audit` (asynchronous audit log ingestion) imports [`go-libs/workerpool`](https://github.com/abeta-dev/go-libs/tree/main/workerpool) directly. It leverages bounded concurrency, graceful draining, panic resilience, and Prometheus saturation metrics without maintaining any duplicated forks.
@@ -395,6 +396,33 @@ _, _ = preview, err
 
 ---
 
+### 13. `upload` - Staged Secure Upload Pipeline, AV Scanning & Legal-Hold GC
+Generic, multi-consumer two-phase upload pipeline (`Pipeline`, `NewPipeline`, `Stage`, `Complete`), antivirus scan worker (`ScanWorker`, `ProcessScan`), and legal-hold-aware garbage collector (`GCWorker`, `RunOnce`, `Delete`) built atop `go-libs/fileguard` and pure stdlib ports (`Store`, `MemoryStore`, `ObjectStore`, `PostPresigner`, `AVScanner`, `LegalHoldChecker`):
+- **R2-Safe Presigning & TOCTOU-Safe Promotion**: `Stage` validates filename/MIME/size against non-overlapping staging/final prefixes and selects `PresignPost` when supported, falling back automatically to Content-Length-bound `PresignPutWithLength` on Cloudflare R2 or non-POST stores. `Complete` inspects bounded staged bytes via `fileguard.Verifier`, checks optional client `ExpectedSHA256` in constant time, runs optional `MetadataStripper`, promotes atomically with `expectedSHA256`, transitions to `StatusScanning` or `StatusClean`, and optionally invokes `EnqueueScan`.
+- **Fail-Closed AV Scanning & Legal-Hold GC**: `ScanWorker` streams promoted objects within strict `MaxScanBytes` limits, marks clean verdicts `StatusClean`, quarantines/deletes (or relocates to `QuarantinePrefix`) infected payloads (`ErrMalwareDetected`), and leaves records in `StatusScanning` on transient scanner errors (`ErrScannerUnavailable`). `GCWorker` atomically transitions before storage deletion and treats any `LegalHoldChecker` error as held (`ErrLegalHoldActive`), skipping deletion fail-closed.
+
+```go
+import "github.com/abeta-dev/go-app-kit/upload"
+
+store := upload.NewMemoryStore()
+pipeline, _ := upload.NewPipeline(upload.PipelineConfig{
+    Store:   store,
+    Objects: objectStoreAdapter, // wraps storage.ScopedStore
+    Policy: upload.Policy{
+        AllowedMIMEs:  []string{"image/png", "image/jpeg", "application/pdf"},
+        MaxSizeBytes:  10 << 20,
+        RequireAVScan: true,
+    },
+})
+staged, _ := pipeline.Stage(ctx, upload.StageRequest{
+    OwnerID: "user-1", TenantID: "org-1", Filename: "receipt.pdf",
+    DeclaredMIME: "application/pdf", SizeBytes: 4096,
+})
+_, _ = pipeline.Complete(ctx, upload.CompleteRequest{UploadID: staged.Record.ID})
+```
+
+---
+
 ### Optional Adapter Submodules
 
 Heavy third-party drivers never enter the root module. They ship as separate Go modules (own `go.mod`, versioned with nested-module tags such as `mongo/vX.Y.Z`) that implement the core ports:
@@ -451,6 +479,7 @@ if fintech.IsValidAadhaar("234567890128") {
 | **Staged CSV Data Migrations** | `go-app-kit/dataport` | Bounded CSV dry-run validation with 1-based row exceptions, FSM-enforced `dry_run -> committed -> rolled_back` transitions, and reversible batch rollbacks. |
 | **Upload Malware Scanning** | `go-app-kit/avscan` | Zero-dependency ClamAV TCP (`zPING`/`zINSTREAM`) scanner port with fail-closed defaults, bounded streaming, and immediate `context.AfterFunc` cancellation. |
 | **Safe Rich Link Previews** | `go-app-kit/linkpreview` | SSRF-hardened OpenGraph/HTML metadata fetcher atop `go-libs/urlguard` with bounded `</head>` reads, redirect header stripping, and extracted URL sanitization. |
+| **Staged Secure Uploads & Legal-Hold GC** | `go-app-kit/upload` | Two-phase presigned POST/PUT staging (R2-safe fallback), `go-libs/fileguard` magic-byte/archive verification, TOCTOU-safe promotion, AV scan worker, and fail-closed legal-hold GC. |
 
 ---
 
@@ -488,6 +517,7 @@ Coverage across packages in `go-app-kit` is measured using Go's statement-level 
 | `dataport` | Staged CSV data migration with dry-run validation, FSM lifecycle transitions & reversible rollbacks | **100.0%** |
 | `avscan` | Zero-dependency pluggable malware/antivirus scanner (ClamAV TCP `zPING`/`zINSTREAM`, fail-closed defaults, `NoopScanner`, `FuncScanner`) | **100.0%** |
 | `linkpreview` | SSRF-hardened OpenGraph/HTML link metadata fetcher atop `go-libs/urlguard` with bounded `</head>` scanning & URL sanitization | **100.0%** |
+| `upload` | Staged secure upload pipeline (`Pipeline`, `ScanWorker`, `GCWorker`, `MemoryStore`) atop `go-libs/fileguard` with R2-safe presigning, TOCTOU-safe promotion & fail-closed legal-hold GC | **100.0%** |
 | `examples/invoice_service` | Reference microservice with end-to-end integration test & exact paise math | **100.0%** |
 | **Total Statement Coverage** | **Cumulative across all packages** | **100.0%** |
 
@@ -513,6 +543,7 @@ Coverage across packages in `go-app-kit` is measured using Go's statement-level 
 | **`go-app-kit-dataport`** | [`skills/go-app-kit-dataport/SKILL.md`](skills/go-app-kit-dataport/SKILL.md) | Staged CSV data migration & reversible lifecycle FSM (`Engine[T]`, `DryRun`, `Commit`, `Rollback`, `NewLifecycleMachine`, `MemoryJobStore`) |
 | **`go-app-kit-avscan`** | [`skills/go-app-kit-avscan/SKILL.md`](skills/go-app-kit-avscan/SKILL.md) | Zero-dependency pluggable malware/antivirus scanner (`Scanner`, `ClamAVScanner`, `NewClamAVScanner`, `zPING`/`zINSTREAM`, `NoopScanner`, `FuncScanner`) |
 | **`go-app-kit-linkpreview`** | [`skills/go-app-kit-linkpreview/SKILL.md`](skills/go-app-kit-linkpreview/SKILL.md) | SSRF-hardened OpenGraph/HTML link metadata fetcher (`Fetcher`, `HTTPFetcher`, `NewFetcher`, `Preview`, `go-libs/urlguard` dial/redirect/URL guards) |
+| **`go-app-kit-upload`** | [`skills/go-app-kit-upload/SKILL.md`](skills/go-app-kit-upload/SKILL.md) | Staged secure upload pipeline (`Pipeline`, `Stage`, `Complete`, `ScanWorker`, `GCWorker`, `MemoryStore`, `go-libs/fileguard`, R2-safe POST/PUT presigning, TOCTOU-safe promotion & fail-closed legal-hold GC) |
 
 Machine-readable LLM context index: [`llms.txt`](llms.txt) (published at [`https://abeta-dev.github.io/go-app-kit/llms.txt`](https://abeta-dev.github.io/go-app-kit/llms.txt)).
 
@@ -524,7 +555,7 @@ Machine-readable LLM context index: [`llms.txt`](llms.txt) (published at [`https
 | :--- | :--- | :--- | :--- |
 | **[`github.com/abeta-dev/go-libs`](https://github.com/abeta-dev/go-libs)** (`v0.18.0`) | Low-level microservice systems engineering (64 foundational packages: `workerpool`, `circuitbreaker`, `ratelimit`, `retry`, `cache`, `compress`, `etag`, `sse`, `urlguard`, `fileguard`, `oauthstate`, `revocation`, `tokenmgr`, `batcher`, `runtimesettings`, `idgen`, `buildinfo`, `loopbackguard`, `tenantguard`, `featureflag`, `impersonation`, `piimask`, `cryptoutil`, `fieldcrypto`, `configlayer`, `markdownutil`, `ginmw`, `httpmw`, `httpclient`, `db`, `sqlite`, `rbac`, `jwks`, `telemetry`, `logger`) | [`abeta-dev.github.io/go-libs`](https://abeta-dev.github.io/go-libs/) | [`pkg.go.dev/github.com/abeta-dev/go-libs`](https://pkg.go.dev/github.com/abeta-dev/go-libs) |
 | **[`github.com/abeta-dev/go-fintech-india`](https://github.com/abeta-dev/go-fintech-india)** (`v0.13.0`) | Zero-dependency Indian FinTech & statutory compliance engine (26 domain files: GSTIN mod-36, PAN, Aadhaar Verhoeff $D_5$, IFSC, VPA/UPI, overflow-safe `Money` paise math, stateless & inclusive GST/CGST Rule 35/Section 170 rounding & GST 2.0 `GSTSlab40`, TDS incl. `CalculateBaseTDS`/Section 194R/Rule 119A(c) & FY-aware thresholds, ITA 1961 ↔ ITA 2025 `taxref`, EPF/ESIC, Form 24Q, Tally Prime XML, PII redaction, FY & AP/AR aging) | [`abeta-dev.github.io/go-fintech-india`](https://abeta-dev.github.io/go-fintech-india/) | [`pkg.go.dev/github.com/abeta-dev/go-fintech-india`](https://pkg.go.dev/github.com/abeta-dev/go-fintech-india) |
-| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.19.0`) | Enterprise application infrastructure (12 core packages + `audit/pgstore` & `outbox/pgstore` adapters: driver-agnostic `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Web Push VAPID/FCM HTTP v1/direct APNs HTTP/2 `.p8`/Resend/Brevo/Standard Webhooks & Svix/24h cascade/quiet hours, compliance `audit` with SHA-256 `ComputeHashV2`/`VerifyChainV2`, streaming CSV `export`, `CacheControl`/`CrossBucketCopier`/atomic/dual-scope/presigned `storage`, jittered lease-renewing `scheduler`, `expirywatch`, `consent` ledger, staged CSV migration `dataport`, zero-dep ClamAV `avscan`, and SSRF-hardened `linkpreview`) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
+| **[`github.com/abeta-dev/go-app-kit`](https://github.com/abeta-dev/go-app-kit)** (`v0.19.0`) | Enterprise application infrastructure (13 core packages + `audit/pgstore` & `outbox/pgstore` adapters: driver-agnostic `outbox`, Chromium/pure-Go `pdf`, multi-channel `notifications` with Web Push VAPID/FCM HTTP v1/direct APNs HTTP/2 `.p8`/Resend/Brevo/Standard Webhooks & Svix/24h cascade/quiet hours, compliance `audit` with SHA-256 `ComputeHashV2`/`VerifyChainV2`, streaming CSV `export`, `CacheControl`/`CrossBucketCopier`/atomic/dual-scope/presigned `storage`, jittered lease-renewing `scheduler`, `expirywatch`, `consent` ledger, staged CSV migration `dataport`, zero-dep ClamAV `avscan`, SSRF-hardened `linkpreview`, and staged secure `upload` pipeline) | [`abeta-dev.github.io/go-app-kit`](https://abeta-dev.github.io/go-app-kit/) | [`pkg.go.dev/github.com/abeta-dev/go-app-kit`](https://pkg.go.dev/github.com/abeta-dev/go-app-kit) |
 | **[`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability)** (`v0.7.0`) | Production OpenTelemetry, Prometheus, Grafana, Loki, Tempo, and Kubernetes observability reference stack for Go microservices | [`abeta-dev.github.io/cloud-native-observability`](https://abeta-dev.github.io/cloud-native-observability/) | [`github.com/abeta-dev/cloud-native-observability`](https://github.com/abeta-dev/cloud-native-observability) |
 
 ---
@@ -562,7 +593,7 @@ make lint
 make vulncheck
 ```
 
-- **Leaf-Import & Dependency Isolation Gate ([`scripts/check_leaf_imports.sh`](scripts/check_leaf_imports.sh))**: Guarantees zero cross-package sibling coupling across all 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) and verifies in isolated temporary `go.mod` sandboxes that importing any of the 12 core packages never pulls `pgx`, `gin`, or `go-fintech-india` into a consumer's dependency graph or `go.sum`, and importing `audit/pgstore` or `outbox/pgstore` never pulls `gin` or `go-fintech-india`.
+- **Leaf-Import & Dependency Isolation Gate ([`scripts/check_leaf_imports.sh`](scripts/check_leaf_imports.sh))**: Guarantees zero cross-package sibling coupling across all 13 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`, `upload`) and verifies in isolated temporary `go.mod` sandboxes that importing any of the 13 core packages never pulls `pgx`, `gin`, or `go-fintech-india` into a consumer's dependency graph or `go.sum`, and importing `audit/pgstore` or `outbox/pgstore` never pulls `gin` or `go-fintech-india`.
 - **Strict `N + 2` Minor-Release Deprecation Window Gate ([`scripts/check_deprecation.sh`](scripts/check_deprecation.sh) & [`docs/VERSIONING.md`](docs/VERSIONING.md))**: Enforces that every `// Deprecated:` annotation in non-test `.go` files follows `// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.` with at least a 2-minor-release deprecation window (`N + 2`), and verifies against the previous Git release tag that no deprecated symbol is removed before `CHANGELOG.md` reaches `>= vA.B.C`.
 
 ---

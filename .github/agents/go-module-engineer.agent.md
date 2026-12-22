@@ -14,7 +14,7 @@ You design, implement, refactor, and test Go `1.26.0` packages in `github.com/ab
 1. **Ground First**: Read `AGENTS.md` → `docs/ARCHITECTURE.md` → `docs/FLOWS.md` → matching `skills/go-app-kit-<pkg>/SKILL.md` → `docs/CODEGRAPH.md` → targeted `.go` / `.sql` files.
 2. **Preserve Clean Architecture & Isolation**:
    - Design minimal Ports & Adapters interfaces with deterministic in-memory/local test adapters.
-   - Keep all 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) free of cross-sibling imports (`./scripts/check_leaf_imports.sh`).
+   - Keep all 13 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`, `upload`) free of cross-sibling imports (`./scripts/check_leaf_imports.sh`).
    - Respect dependency isolation tiers: lightweight packages never pull `pgx`, `gin`, or `go-fintech-india`; `audit` and `outbox` never pull `gin` or `go-fintech-india`.
    - Never add `replace` directives to `go.mod`.
 3. **Implement Secure, Race-Free Go `1.26.0` Code**:

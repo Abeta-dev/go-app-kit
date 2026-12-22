@@ -9,9 +9,9 @@ This deterministic AST index maps every production package, internal/external de
 | Metric | Measured Value |
 | :--- | :--- |
 | **Module** | `github.com/abeta-dev/go-app-kit` (`v0.19.0`) |
-| **Indexed Go Packages** | `16` (`12` Depth-0 internal leaf packages + `3` adapter/contract subpackages + `examples/invoice_service`) |
-| **Exported AST Symbols** | `768` (types, interfaces, structs, functions, methods, consts, vars) |
-| **Distinct External Packages Imported** | `11` |
+| **Indexed Go Packages** | `17` (`13` Depth-0 internal leaf packages + `3` adapter/contract subpackages + `examples/invoice_service`) |
+| **Exported AST Symbols** | `845` (types, interfaces, structs, functions, methods, consts, vars) |
+| **Distinct External Packages Imported** | `12` |
 | **Local Semantic Graph (Optional)** | `graphify-out/GRAPH_REPORT.md` & `graphify-out/graph.json` (gitignored local cache) |
 
 ## 2. Package Dependency Graph (DAG)
@@ -34,6 +34,7 @@ This deterministic AST index maps every production package, internal/external de
 | `scheduler` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 43 |
 | `storage` | 0 | 1 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/httputil` | 104 |
 | `storage/storagetest` | 1 | 0 | `storage` | _stdlib only_ | 1 |
+| `upload` | 0 | 0 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/fileguard` | 77 |
 
 ### High Fan-In Internal Hub Packages
 
@@ -140,6 +141,12 @@ Use these exact `file:line` coordinates in **Step 6** to verify signatures and e
 ### `storage/storagetest` (1 symbol)
 
 - **Functions / Methods**: `RunStoreSuite` (`storage/storagetest/storagetest.go:41`)
+
+### `upload` (77 symbols)
+
+- **Types / Interfaces / Structs**: `MemoryStore` (`upload/memory_store.go:17`), `PipelineConfig` (`upload/pipeline.go:21`), `Pipeline` (`upload/pipeline.go:34`), `Store` (`upload/ports.go:13`), `ObjectStore` (`upload/ports.go:35`), `PostPresigner` (`upload/ports.go:48`), `LegalHoldChecker` (`upload/ports.go:56`), `LegalHoldCheckerFunc` (`upload/ports.go:61`), `AVScanner` (`upload/ports.go:75`), `AVScannerFunc` (`upload/ports.go:80`), `Clock` (`upload/ports.go:91`), `IDGenerator` (`upload/ports.go:95`), `MetadataStripper` (`upload/ports.go:99`), `ScanEnqueuer` (`upload/ports.go:103`), `ScanVerdictHook` (`upload/ports.go:107`), `Status` (`upload/types.go:36`), `PresignMethod` (`upload/types.go:78`), `Record` (`upload/types.go:113`), `TransitionPatch` (`upload/types.go:132`), `Policy` (`upload/types.go:143`), `StageRequest` (`upload/types.go:155`), `StageResult` (`upload/types.go:164`), `CompleteRequest` (`upload/types.go:174`), `PresignedPut` (`upload/types.go:182`), `PresignedPost` (`upload/types.go:189`), `AVVerdict` (`upload/types.go:196`), `GCReport` (`upload/types.go:202`), `ScanWorkerConfig` (`upload/workers.go:15`), `ScanWorker` (`upload/workers.go:28`), `GCWorkerConfig` (`upload/workers.go:216`), `GCWorker` (`upload/workers.go:227`)
+- **Functions / Methods**: `NewMemoryStore` (`upload/memory_store.go:25`), `*MemoryStore.Create` (`upload/memory_store.go:32`), `*MemoryStore.Get` (`upload/memory_store.go:51`), `*MemoryStore.Transition` (`upload/memory_store.go:66`), `*MemoryStore.ListExpired` (`upload/memory_store.go:91`), `*MemoryStore.ListOrphaned` (`upload/memory_store.go:116`), `*MemoryStore.Delete` (`upload/memory_store.go:140`), `NewPipeline` (`upload/pipeline.go:49`), `*Pipeline.Stage` (`upload/pipeline.go:157`), `*Pipeline.Complete` (`upload/pipeline.go:283`), `LegalHoldCheckerFunc.HasLegalHold` (`upload/ports.go:64`), `AVScannerFunc.Scan` (`upload/ports.go:83`), `Status.Valid` (`upload/types.go:49`), `Status.IsTerminal` (`upload/types.go:59`), `CanTransition` (`upload/types.go:64`), `NewScanWorker` (`upload/workers.go:39`), `*ScanWorker.ProcessScan` (`upload/workers.go:84`), `*strictLimitReader.Read` (`upload/workers.go:198`), `NewGCWorker` (`upload/workers.go:237`), `*GCWorker.Delete` (`upload/workers.go:265`), `*GCWorker.RunOnce` (`upload/workers.go:290`)
+- **Constants / Vars**: `DefaultMaxSizeBytes` (`upload/types.go:19`), `DefaultStageTTL` (`upload/types.go:21`), `DefaultStagingPrefix` (`upload/types.go:23`), `DefaultFinalPrefix` (`upload/types.go:25`), `DefaultGCBatchSize` (`upload/types.go:27`), `DefaultOrphanGrace` (`upload/types.go:29`), `StatusPending` (`upload/types.go:40`), `StatusScanning` (`upload/types.go:41`), `StatusClean` (`upload/types.go:42`), `StatusQuarantined` (`upload/types.go:43`), `StatusRejected` (`upload/types.go:44`), `StatusDeleted` (`upload/types.go:45`), `PresignPUT` (`upload/types.go:82`), `PresignPOST` (`upload/types.go:83`), `ErrInvalidConfig` (`upload/types.go:88`), `ErrInvalidFilename` (`upload/types.go:90`), `ErrInvalidMIME` (`upload/types.go:92`), `ErrSizeExceeded` (`upload/types.go:94`), `ErrNotFound` (`upload/types.go:96`), `ErrInvalidState` (`upload/types.go:98`), `ErrHashMismatch` (`upload/types.go:100`), `ErrLegalHoldActive` (`upload/types.go:102`), `ErrMalwareDetected` (`upload/types.go:104`), `ErrScannerUnavailable` (`upload/types.go:106`), `ErrUnsupportedOperation` (`upload/types.go:108`)
 
 ## 4. Verification Lookup Commands
 

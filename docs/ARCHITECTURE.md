@@ -10,9 +10,9 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 
 `go-app-kit` sits in the **Application Infrastructure Layer** above `github.com/abeta-dev/go-libs` and alongside `github.com/abeta-dev/go-fintech-india`:
 
-- **12 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
+- **13 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 13 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`, `upload`) may import any other sibling package inside `go-app-kit`.
 - **Strict Dependency Isolation**: Enforced on every PR by `./scripts/check_leaf_imports.sh` via `go list -deps` and isolated temporary consumer `go.mod` sandboxes.
-- **Ports & Adapters**: Every external boundary (`outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `outbox.Publisher`, `audit.Store`/`Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`/`Copier`/`OptionCopier`/`CrossBucketCopier`/`VerifiedSHA256Store`/`DefaultCacheControlProvider`, `scheduler.LeaseStore`/`LeaseRenewer`, `dataport.JobStore`, `avscan.Scanner`, `linkpreview.Fetcher`) is defined as a minimal Go interface with production (`audit/pgstore`, `outbox/pgstore`, `avscan.ClamAVScanner`, `linkpreview.HTTPFetcher`) and zero-dependency in-memory/local implementations.
+- **Ports & Adapters**: Every external boundary (`outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `outbox.Publisher`, `audit.Store`/`Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`/`Copier`/`OptionCopier`/`CrossBucketCopier`/`VerifiedSHA256Store`/`DefaultCacheControlProvider`, `scheduler.LeaseStore`/`LeaseRenewer`, `dataport.JobStore`, `avscan.Scanner`, `linkpreview.Fetcher`, `upload.Store`/`ObjectStore`/`PostPresigner`/`AVScanner`/`LegalHoldChecker`) is defined as a minimal Go interface with production (`audit/pgstore`, `outbox/pgstore`, `avscan.ClamAVScanner`, `linkpreview.HTTPFetcher`) and zero-dependency in-memory/local implementations.
 - **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.18.0`, `github.com/abeta-dev/go-fintech-india v0.13.0`); local multi-module work uses a caller-owned `go.work`.
 - **Strict `N + 2` Deprecation Contract**: Legacy `pdf.WkhtmlRenderer` / `pdf.NewWkhtmlRenderer` (deprecated since `v0.8.0`, remove in `>= v0.10.0`) is enforced by `./scripts/check_deprecation.sh` and [`docs/VERSIONING.md`](VERSIONING.md). Legacy `audit.NewPGRecorder` and `outbox.NewPGStore` (previously deprecated in `v0.14.0`) were retired in `v0.18.0`.
 
@@ -22,7 +22,7 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 
 ```mermaid
 flowchart TB
-    subgraph "12 Independent Core Packages (Zero Cross-Sibling Imports, Zero pgx, Zero gin, Zero go-fintech-india)"
+    subgraph "13 Independent Core Packages (Zero Cross-Sibling Imports, Zero pgx, Zero gin, Zero go-fintech-india)"
         direction LR
         Outbox["outbox\n(RelayStore + MemoryStore +\nRelay + NormalizeEvent)"]
         Audit["audit\n(Store + ChainLocker + SHA-256 v2\nVerifyChainAcrossEpochsFrom)"]
@@ -36,6 +36,7 @@ flowchart TB
         DataPort["dataport\n(Engine[T] + csvimport +\nFSM DryRun/Commit/Rollback)"]
         AVScan["avscan\n(Scanner + ClamAVScanner\nzPING/zINSTREAM + Noop/Func)"]
         LinkPrev["linkpreview\n(HTTPFetcher + urlguard SSRF +\nBounded O(n) OpenGraph Parser)"]
+        Upload["upload\n(Pipeline + fileguard + ScanWorker +\nLegal-Hold Fail-Closed GCWorker)"]
     end
 
     subgraph "Adapter & Contract Subpackages (Parent Package Only)"
@@ -70,6 +71,7 @@ flowchart TB
 | **`dataport`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-dataport/SKILL.md`](../skills/go-app-kit-dataport/SKILL.md) |
 | **`avscan`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-avscan/SKILL.md`](../skills/go-app-kit-avscan/SKILL.md) |
 | **`linkpreview`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-linkpreview/SKILL.md`](../skills/go-app-kit-linkpreview/SKILL.md) |
+| **`upload`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-upload/SKILL.md`](../skills/go-app-kit-upload/SKILL.md) |
 | **`audit`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
 | **`audit/pgstore`** | Parent `audit` only | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
 | **`outbox`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-outbox/SKILL.md`](../skills/go-app-kit-outbox/SKILL.md) |
@@ -97,6 +99,7 @@ Heavy drivers are isolated in nested Go modules instead of the root module: `mon
 | **`dataport`** | `JobStore`, `RowValidator[T]`, `CommitFunc[T]`, `RollbackFunc` | `Engine[T]`, `MemoryJobStore`, `NewLifecycleMachine` | Built atop `go-libs/csvimport` and `go-libs/fsm` (zero `pgx`/`gin`/`go-fintech-india`); enforces `dry_run -> committed -> rolled_back` FSM transitions, exception/empty-batch guards (`SkipInvalid`, `ErrHasRowExceptions`, `ErrNoValidRows`), per-job transition serialization, and deep-cloned `MemoryJobStore` records. |
 | **`avscan`** | `Scanner` (`Scan`, `Ping`), `DialFunc` | `ClamAVScanner`, `NoopScanner`, `FuncScanner` | Zero external dependencies; TCP `zPING`/`zINSTREAM` chunked framing (`MinChunkSize..MaxChunkSize`), fail-closed default (`WithFailOpen(false)`), strict `WithMaxBytes` & `MaxResponseBytes` caps, immediate `context.AfterFunc` socket cancellation, and malware/oversize verdicts that never fail open. |
 | **`linkpreview`** | `Fetcher` (`Fetch`) | `HTTPFetcher` (`NewFetcher`), `CachedFetcher` (`NewCachedFetcher`) | Built atop `go-libs/urlguard` + Go stdlib only; SSRF validation via `urlguard.Validate` + `SafeDialFunc` (`WithDialFunc`) + `SafeCheckRedirect` + single-label hostname blocking, `WithSkipHosts`/`WithHostPolicy` domain-only fallbacks, bounded LRU positive/negative TTL caching with singleflight coalescing, redirect credential stripping, bounded `</head>` scanning (`MaxBodyBytes`), `SanitizePreview`, `ExtractFirstURL`, and extracted URL re-validation (`http`/`https` only). |
+| **`upload`** | `Store`, `ObjectStore`, `PostPresigner`, `AVScanner`, `LegalHoldChecker` | `Pipeline`, `ScanWorker`, `GCWorker`, `MemoryStore`, `AVScannerFunc`, `LegalHoldCheckerFunc` | Built atop `go-libs/fileguard` + Go stdlib only; non-overlapping staging/final key prefixes, R2-safe POST/PUT presign fallback, bounded `fileguard` magic-byte/archive verification, constant-time SHA-256 verification, optional `MetadataStripper` with re-verification, TOCTOU-safe `Promote` with transition-failure cleanup, fail-closed `ScanWorker` (delete or forensic `QuarantinePrefix`), and fail-closed legal-hold `GCWorker` (`RunOnce`/`Delete`). |
 
 ---
 

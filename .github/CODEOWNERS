@@ -101,7 +101,14 @@
 /linkpreview/           @umesh0492
 
 # ------------------------------------------------------------------------------
-# 13. @go-app-kit-platform-governance-agent (skills/go-app-kit/SKILL.md)
+# 13. @go-app-kit-upload-agent (skills/go-app-kit-upload/SKILL.md)
+#     Staged secure upload pipeline atop go-libs/fileguard with R2-safe
+#     POST/PUT presigning, TOCTOU-safe promotion, AV scan & legal-hold GC workers.
+# ------------------------------------------------------------------------------
+/upload/                @umesh0492
+
+# ------------------------------------------------------------------------------
+# 14. @go-app-kit-platform-governance-agent (skills/go-app-kit/SKILL.md)
 #    Cross-package composition (examples/invoice_service), CI/CD workflows,
 #    truth gates, companion skills, documentation, and dependency governance.
 # ------------------------------------------------------------------------------
