@@ -3,6 +3,7 @@
 package notifications
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -491,3 +492,156 @@ type errBodyReadCloser struct {
 
 func (e errBodyReadCloser) Read([]byte) (int, error) { return 0, e.err }
 func (e errBodyReadCloser) Close() error             { return nil }
+
+func TestResendSender_CustomHeaders_DefaultPerMessageAndInjectionDefense(t *testing.T) {
+	t.Parallel()
+
+	var receivedRaw map[string]any
+	var receivedBody resendSendEmailRequest
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedRaw = nil
+		receivedBody = resendSendEmailRequest{}
+		var raw bytes.Buffer
+		_, _ = raw.ReadFrom(r.Body)
+		assert.NoError(t, json.Unmarshal(raw.Bytes(), &receivedRaw))
+		assert.NoError(t, json.Unmarshal(raw.Bytes(), &receivedBody))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"email_hdr_01"}`))
+	}))
+	defer ts.Close()
+
+	// 1. Omitted when neither default headers nor per-message header:* metadata are set
+	plainSender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_hdr_plain",
+		FromEmail:  "noreply@example.com",
+		BaseURL:    ts.URL,
+		HTTPClient: ts.Client(),
+	}, nil, WithDefaultHeaders(nil))
+	require.NoError(t, err)
+	require.NoError(t, plainSender.Send(context.Background(), Message{
+		Title:      "No Headers",
+		Body:       "Plain body",
+		Recipients: []string{"user@example.com"},
+	}))
+	_, hasHeadersKey := receivedRaw["headers"]
+	assert.False(t, hasHeadersKey, "headers key must be omitted from JSON when empty")
+	assert.Nil(t, receivedBody.Headers)
+
+	// 2. Default headers via ResendConfig.DefaultHeaders + WithDefaultHeaders (RFC 8058),
+	// defensive cloning against caller mutation, and per-message header:* merge & case-insensitive override
+	cfgHeaders := map[string]string{
+		"X-Entity-Ref-ID": "default-ref",
+	}
+	optHeaders := map[string]string{
+		"List-Unsubscribe":      "<https://example.com/unsubscribe/default>",
+		"List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+	}
+	sender, err := NewResendSender(ResendConfig{
+		APIKey:         "re_test_hdr_merge",
+		FromEmail:      "updates@example.com",
+		BaseURL:        ts.URL,
+		HTTPClient:     ts.Client(),
+		DefaultHeaders: cfgHeaders,
+	}, WithDefaultHeaders(optHeaders))
+	require.NoError(t, err)
+
+	// Mutate caller maps after construction to prove defensive cloning
+	cfgHeaders["X-Entity-Ref-ID"] = "mutated"
+	optHeaders["List-Unsubscribe"] = "<https://evil.example/mutated>"
+
+	// 2a. Defaults only
+	require.NoError(t, sender.Send(context.Background(), Message{
+		Title:      "Weekly Digest",
+		Body:       "Digest body",
+		Recipients: []string{"reader@example.com"},
+	}))
+	assert.Equal(t, map[string]string{
+		"X-Entity-Ref-ID":       "default-ref",
+		"List-Unsubscribe":      "<https://example.com/unsubscribe/default>",
+		"List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+	}, receivedBody.Headers)
+
+	// 2b. Per-message header:* overrides default case-insensitively without duplicate JSON keys
+	require.NoError(t, sender.Send(context.Background(), Message{
+		Title:      "Personalized Digest",
+		Body:       "Digest body",
+		Recipients: []string{"reader@example.com"},
+		Metadata: map[string]string{
+			"header:list-unsubscribe": " <https://example.com/unsubscribe/tok-42>, <mailto:unsub@example.com> ",
+			"header:X-Trace-ID":       "trace-99",
+			"non_header_key":          "ignored",
+		},
+	}))
+	assert.Equal(t, map[string]string{
+		"X-Entity-Ref-ID":       "default-ref",
+		"list-unsubscribe":      "<https://example.com/unsubscribe/tok-42>, <mailto:unsub@example.com>",
+		"List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+		"X-Trace-ID":            "trace-99",
+	}, receivedBody.Headers)
+
+	// 2c. WithDefaultHeaders initializes DefaultHeaders when ResendConfig.DefaultHeaders is nil
+	optOnlySender, err := NewResendSender(ResendConfig{
+		APIKey:     "re_test_hdr_opt_only",
+		FromEmail:  "updates@example.com",
+		BaseURL:    ts.URL,
+		HTTPClient: ts.Client(),
+	}, WithDefaultHeaders(map[string]string{
+		"List-Unsubscribe":      "<https://example.com/unsub>",
+		"List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+	}))
+	require.NoError(t, err)
+	require.NoError(t, optOnlySender.Send(context.Background(), Message{
+		Title:      "Opt Only",
+		Body:       "Body",
+		Recipients: []string{"reader@example.com"},
+	}))
+	assert.Equal(t, map[string]string{
+		"List-Unsubscribe":      "<https://example.com/unsub>",
+		"List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+	}, receivedBody.Headers)
+
+	// 3. Invalid default headers rejected fail-closed at NewResendSender
+	invalidHeaderMaps := []map[string]string{
+		{"": "val"},
+		{"Bad Name": "val"},
+		{"X-Injected:Name": "val"},
+		{"X-CR\rName": "val"},
+		{"X-LF\nName": "val"},
+		{"X-NonASCII-\u00e9": "val"},
+		{"List-Unsubscribe": "<https://example.com>\r\nBcc: attacker@example.com"},
+		{"List-Unsubscribe": "<https://example.com>\n"},
+		{"List-Unsubscribe": "<https://example.com>\r"},
+		{"List-Unsubscribe": "<https://example.com>\x00"},
+		{"List-Unsubscribe": "   "},
+		{"X-Dup": "one", "x-dup": "two"},
+	}
+	for _, badHeaders := range invalidHeaderMaps {
+		s, err := NewResendSender(ResendConfig{
+			APIKey:    "re_test_hdr_bad",
+			FromEmail: "updates@example.com",
+		}, WithDefaultHeaders(badHeaders))
+		assert.ErrorIs(t, err, ErrResendInvalidHeader, "expected ErrResendInvalidHeader for %#v", badHeaders)
+		assert.Nil(t, s)
+	}
+
+	// 4. Invalid per-message Metadata["header:*"] rejected fail-closed at SendWithResult
+	invalidPerMsgMeta := []map[string]string{
+		{"header:": "val"},
+		{"header:Bad Name": "val"},
+		{"header:X-Col:on": "val"},
+		{"header:X-CRLF\r\n": "val"},
+		{"header:List-Unsubscribe": "<https://example.com>\r\nBcc: evil@example.com"},
+		{"header:List-Unsubscribe": "<https://example.com>\n"},
+		{"header:List-Unsubscribe": "   "},
+		{"header:X-Dup": "one", "header:x-dup": "two"},
+	}
+	for _, badMeta := range invalidPerMsgMeta {
+		_, err := plainSender.SendWithResult(context.Background(), Message{
+			Title:      "Bad Header",
+			Body:       "Body",
+			Recipients: []string{"reader@example.com"},
+			Metadata:   badMeta,
+		})
+		assert.ErrorIs(t, err, ErrResendInvalidHeader, "expected ErrResendInvalidHeader for %#v", badMeta)
+	}
+}

@@ -664,3 +664,106 @@ func (s *batchShutdownStore) Reschedule(_ context.Context, id uuid.UUID, _ time.
 	s.rescheduled = append(s.rescheduled, id)
 	return nil
 }
+
+func TestRelay_BackoffFunc_CustomScheduleNegativeClampingAndNilDefault(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Custom fixed retry schedule [5m, 15m, 60m] receives 0-based RetryCount on each failure
+	schedule := []time.Duration{5 * time.Minute, 15 * time.Minute, 60 * time.Minute}
+	var observedAttempts []int
+
+	store := newMockStore()
+	evt, err := outbox.NewEvent("Notification", "NTF-1", "EmailRequested", map[string]string{"id": "1"}, 5)
+	require.NoError(t, err)
+	require.NoError(t, store.Enqueue(ctx, *evt))
+
+	relay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore: store,
+		Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+			return errors.New("provider 503")
+		}),
+		BackoffFunc: func(attempt int) time.Duration {
+			observedAttempts = append(observedAttempts, attempt)
+			return schedule[min(attempt, len(schedule)-1)]
+		},
+	})
+	require.NoError(t, err)
+
+	for i, wantDelay := range schedule {
+		before := time.Now().UTC()
+		count, procErr := relay.ProcessBatch(ctx)
+		after := time.Now().UTC()
+		require.NoError(t, procErr)
+		assert.Equal(t, 1, count)
+
+		store.mu.Lock()
+		failed := store.failedEvents[evt.ID]
+		store.mu.Unlock()
+
+		assert.False(t, failed.finalFail, "attempt %d must remain retryable", i)
+		assert.False(t, failed.nextRetry.Before(before.Add(wantDelay)), "attempt %d nextRetry %v must be >= %v", i, failed.nextRetry, before.Add(wantDelay))
+		assert.False(t, failed.nextRetry.After(after.Add(wantDelay)), "attempt %d nextRetry %v must be <= %v", i, failed.nextRetry, after.Add(wantDelay))
+	}
+	assert.Equal(t, []int{0, 1, 2}, observedAttempts)
+
+	// 2. Negative and zero BackoffFunc return values clamp to 0; negative RetryCount clamps attempt to 0
+	negStore := newMockStore()
+	negEvt, err := outbox.NewEvent("Notification", "NTF-2", "EmailRequested", map[string]string{"id": "2"}, 5)
+	require.NoError(t, err)
+	negEvt.RetryCount = -2
+	require.NoError(t, negStore.Enqueue(ctx, *negEvt))
+
+	var clampedAttempt int
+	negRelay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore: negStore,
+		Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+			return errors.New("transient error")
+		}),
+		BackoffFunc: func(attempt int) time.Duration {
+			clampedAttempt = attempt
+			return -30 * time.Second
+		},
+	})
+	require.NoError(t, err)
+
+	beforeNeg := time.Now().UTC()
+	count, err := negRelay.ProcessBatch(ctx)
+	afterNeg := time.Now().UTC()
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	assert.Equal(t, 0, clampedAttempt, "negative RetryCount must clamp to attempt 0")
+
+	negStore.mu.Lock()
+	negFailed := negStore.failedEvents[negEvt.ID]
+	negStore.mu.Unlock()
+	assert.False(t, negFailed.nextRetry.Before(beforeNeg), "negative backoff must clamp to 0, not schedule in the past")
+	assert.False(t, negFailed.nextRetry.After(afterNeg.Add(time.Second)), "clamped 0 backoff must schedule immediately")
+
+	// 3. Nil BackoffFunc preserves default BackoffWithJitter behavior
+	defStore := newMockStore()
+	defEvt, err := outbox.NewEvent("Notification", "NTF-3", "EmailRequested", map[string]string{"id": "3"}, 5)
+	require.NoError(t, err)
+	require.NoError(t, defStore.Enqueue(ctx, *defEvt))
+
+	defRelay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore:  defStore,
+		BackoffBase: 50 * time.Millisecond,
+		BackoffMax:  200 * time.Millisecond,
+		Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+			return errors.New("transient default error")
+		}),
+	})
+	require.NoError(t, err)
+
+	beforeDef := time.Now().UTC()
+	count, err = defRelay.ProcessBatch(ctx)
+	afterDef := time.Now().UTC()
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+
+	defStore.mu.Lock()
+	defFailed := defStore.failedEvents[defEvt.ID]
+	defStore.mu.Unlock()
+	assert.False(t, defFailed.nextRetry.Before(beforeDef))
+	assert.False(t, defFailed.nextRetry.After(afterDef.Add(200*time.Millisecond)))
+}

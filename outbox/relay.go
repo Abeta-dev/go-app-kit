@@ -37,8 +37,9 @@ type RelayConfig struct {
 	LeaseDuration  time.Duration // Worker lease lock duration (default: 60s, minimum: 5s, must exceed PublishTimeout)
 	BackoffBase    time.Duration
 	BackoffMax     time.Duration
-	Concurrency    int        // Number of parallel poller worker goroutines (default: 1)
-	RelayStore     RelayStore // Driver-agnostic outbox persistence adapter
+	BackoffFunc    func(attempt int) time.Duration // Optional custom retry backoff schedule; receives 0-based attempt (RetryCount before increment), clamps negative durations to 0, and must be safe for concurrent calls when Concurrency > 1; defaults to BackoffWithJitter when nil
+	Concurrency    int                             // Number of parallel poller worker goroutines (default: 1)
+	RelayStore     RelayStore                      // Driver-agnostic outbox persistence adapter
 	Publisher      Publisher
 	Logger         *slog.Logger
 }
@@ -157,6 +158,16 @@ func (r *Relay) handleDeferral(ctx context.Context, event Event, until time.Time
 	return r.cfg.RelayStore.MarkFailed(ctx, event.ID, reason, until, false)
 }
 
+func (r *Relay) computeBackoff(attempt int) time.Duration {
+	if r.cfg.BackoffFunc != nil {
+		if d := r.cfg.BackoffFunc(max(attempt, 0)); d > 0 {
+			return d
+		}
+		return 0
+	}
+	return BackoffWithJitter(attempt, r.cfg.BackoffBase, r.cfg.BackoffMax)
+}
+
 func (r *Relay) handlePublishFailure(ctx context.Context, event Event, pubErr error) error {
 	if deferUntil, reason, ok := AsDeferUntil(pubErr); ok {
 		return r.handleDeferral(ctx, event, deferUntil, reason)
@@ -166,7 +177,7 @@ func (r *Relay) handlePublishFailure(ctx context.Context, event Event, pubErr er
 	isPoisonPill := IsNonRetryable(pubErr)
 	finalFail := newRetryCount >= event.MaxRetries || isPoisonPill
 
-	backoff := BackoffWithJitter(event.RetryCount, r.cfg.BackoffBase, r.cfg.BackoffMax)
+	backoff := r.computeBackoff(event.RetryCount)
 	nextRetry := time.Now().UTC().Add(backoff)
 
 	r.cfg.Logger.Warn("outbox event publish failed",

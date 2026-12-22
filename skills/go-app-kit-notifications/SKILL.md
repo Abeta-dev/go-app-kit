@@ -79,12 +79,16 @@ if err := verifier.Verify(timestampHeader, signatureHeader, payloadBytes); err !
 	// Reject with HTTP 401 Unauthorized
 }
 
-// Standard Webhooks / Svix verification (Resend, Svix, etc.)
+// Standard Webhooks / Svix verification (Resend, Svix, etc.) + Resend event decoding
 svixVerifier, _ := notifications.NewStandardWebhookVerifier(whsecSecret,
 	notifications.WithStandardWebhookTolerance(5*time.Minute),
 )
-if err := svixVerifier.Verify(r.Header, rawBody); err != nil {
+if err := svixVerifier.VerifyHeaders(r.Header, rawBody); err != nil {
 	// Reject with HTTP 401 Unauthorized
+}
+evt, err := notifications.ParseResendWebhookEvent(rawBody)
+if err == nil && evt.IsPermanentSuppression() {
+	// Suppress future non-essential sends to evt.Data.To
 }
 ```
 
@@ -111,9 +115,9 @@ decision := notifications.EvaluateCascade(
 
 ---
 
-## 5. Resend HTTP API Sender (`Tags`, `SendWithResult`, `*ProviderError`) & Quiet-Hours (`*time.Location`)
+## 5. Resend HTTP API Sender (`Headers`, `Tags`, `SendWithResult`, `*ProviderError`) & Quiet-Hours (`*time.Location`)
 
-Use `NewResendSender` for pure-stdlib `POST /emails` dispatch (validating strict HTTP/HTTPS `BaseURL` via `ErrResendInvalidBaseURL`, rejecting control characters in `APIKey` via `ErrResendInvalidAPIKey`, refusing HTTP redirects on the default client, supporting `HTMLBody` or `Metadata["html"]`, `Metadata["reply_to"]`, `Metadata["idempotency_key"]`, typed `ResendTag` via `DefaultTags` / `Metadata["tags"]` / `Metadata["tag:<name>"]`, message ID capture via `SendWithResult` or `OnSent`, and PII-free structured `*ProviderError` never leaking raw HTTP bodies). Use `NewQuietHours` (`IsQuiet`/`NextAllowedTime` by IANA string or `IsQuietIn`/`NextAllowedTimeIn` by pre-loaded `*time.Location`) to defer non-urgent notifications across daytime, overnight, and DST transitions:
+Use `NewResendSender` for pure-stdlib `POST /emails` dispatch (validating strict HTTP/HTTPS `BaseURL` via `ErrResendInvalidBaseURL`, rejecting control characters in `APIKey` via `ErrResendInvalidAPIKey`, refusing HTTP redirects on the default client, supporting `HTMLBody` or `Metadata["html"]`, `Metadata["reply_to"]`, `Metadata["idempotency_key"]`, custom email headers via `WithDefaultHeaders` / `DefaultHeaders` and per-message `Metadata["header:<Name>"]` with `ErrResendInvalidHeader` CR/LF injection defense for RFC 8058 `List-Unsubscribe`, typed `ResendTag` via `DefaultTags` / `Metadata["tags"]` / `Metadata["tag:<name>"]`, message ID capture via `SendWithResult` or `OnSent`, and PII-free structured `*ProviderError` never leaking raw HTTP bodies). Use `NewQuietHours` (`IsQuiet`/`NextAllowedTime` by IANA string or `IsQuietIn`/`NextAllowedTimeIn` by pre-loaded `*time.Location`) to defer non-urgent notifications across daytime, overnight, and DST transitions:
 
 ```go
 resendSender, err := notifications.NewResendSender(notifications.ResendConfig{

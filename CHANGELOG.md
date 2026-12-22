@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- outbox: Added optional `BackoffFunc` (`func(attempt int) time.Duration`) on `RelayConfig` so callers can plug custom retry backoff schedules (clamping negative durations to zero) while defaulting to `BackoffWithJitter` when nil.
+- notifications: Added custom email header support on `ResendSender` (`ResendOption`, `WithDefaultHeaders`, `DefaultHeaders` on `ResendConfig`, per-message `header:<Name>` metadata merging with case-insensitive override, and `ErrResendInvalidHeader` CR/LF and control-character injection rejection for RFC 8058 unsubscribe headers) and a generic Resend inbound webhook event parser (`ResendWebhookEvent`, `ResendWebhookData`, `ResendWebhookBounce`, `ParseResendWebhookEvent`, `IsPermanentSuppression`, `ErrInvalidResendWebhook`, `ResendEventEmailSent`, `ResendEventEmailDelivered`, `ResendEventEmailDeliveryDelayed`, `ResendEventEmailBounced`, `ResendEventEmailComplained`, `ResendEventEmailOpened`, `ResendEventEmailClicked`, `ResendEventEmailFailed`) pairing directly with `NewStandardWebhookVerifier`.
+
 ## [0.19.0] - 2026-12-21
 
 ### Added
