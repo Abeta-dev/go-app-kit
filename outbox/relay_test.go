@@ -3,6 +3,7 @@ package outbox_test
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -766,4 +767,85 @@ func TestRelay_BackoffFunc_CustomScheduleNegativeClampingAndNilDefault(t *testin
 	defStore.mu.Unlock()
 	assert.False(t, defFailed.nextRetry.Before(beforeDef))
 	assert.False(t, defFailed.nextRetry.After(afterDef.Add(200*time.Millisecond)))
+
+	// 4. Panicking BackoffFunc recovers cleanly and falls back to BackoffWithJitter
+	panicStore := newMockStore()
+	panicEvt, err := outbox.NewEvent("Notification", "NTF-4", "EmailRequested", map[string]string{"id": "4"}, 5)
+	require.NoError(t, err)
+	require.NoError(t, panicStore.Enqueue(ctx, *panicEvt))
+
+	panicRelay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore:  panicStore,
+		BackoffBase: 50 * time.Millisecond,
+		BackoffMax:  200 * time.Millisecond,
+		Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+			return errors.New("transient panic test error")
+		}),
+		BackoffFunc: func(int) time.Duration {
+			panic("slice index out of range")
+		},
+	})
+	require.NoError(t, err)
+	beforePanic := time.Now().UTC()
+	count, err = panicRelay.ProcessBatch(ctx)
+	afterPanic := time.Now().UTC()
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	panicStore.mu.Lock()
+	panicFailed := panicStore.failedEvents[panicEvt.ID]
+	panicStore.mu.Unlock()
+	assert.False(t, panicFailed.finalFail)
+	assert.False(t, panicFailed.nextRetry.Before(beforePanic))
+	assert.False(t, panicFailed.nextRetry.After(afterPanic.Add(200*time.Millisecond)))
+
+	// 5. Extreme BackoffFunc overflow (math.MaxInt64) clamps to 30-day safety ceiling
+	maxStore := newMockStore()
+	maxEvt, err := outbox.NewEvent("Notification", "NTF-5", "EmailRequested", map[string]string{"id": "5"}, 5)
+	require.NoError(t, err)
+	require.NoError(t, maxStore.Enqueue(ctx, *maxEvt))
+
+	maxRelay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore: maxStore,
+		Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+			return errors.New("transient overflow test error")
+		}),
+		BackoffFunc: func(int) time.Duration {
+			return time.Duration(math.MaxInt64)
+		},
+	})
+	require.NoError(t, err)
+	beforeMax := time.Now().UTC()
+	count, err = maxRelay.ProcessBatch(ctx)
+	afterMax := time.Now().UTC()
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	maxStore.mu.Lock()
+	maxFailed := maxStore.failedEvents[maxEvt.ID]
+	maxStore.mu.Unlock()
+	const wantCap = 30 * 24 * time.Hour
+	assert.False(t, maxFailed.nextRetry.Before(beforeMax.Add(wantCap)))
+	assert.False(t, maxFailed.nextRetry.After(afterMax.Add(wantCap)))
+
+	// 6. Terminal dead-letter failures (poison pill / max retries exhausted) skip calling BackoffFunc
+	termStore := newMockStore()
+	termEvt, err := outbox.NewEvent("Notification", "NTF-6", "EmailRequested", map[string]string{"id": "6"}, 1)
+	require.NoError(t, err)
+	require.NoError(t, termStore.Enqueue(ctx, *termEvt))
+
+	calledOnTerminal := false
+	termRelay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore: termStore,
+		Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+			return errors.New("terminal failure")
+		}),
+		BackoffFunc: func(int) time.Duration {
+			calledOnTerminal = true
+			return time.Minute
+		},
+	})
+	require.NoError(t, err)
+	count, err = termRelay.ProcessBatch(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	assert.False(t, calledOnTerminal, "BackoffFunc must not be invoked on terminal dead-letter failures")
 }

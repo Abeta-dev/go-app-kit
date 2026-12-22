@@ -214,8 +214,8 @@ jobs:
                 fi
               done
             else
-              echo "Submitting single approval review on PR #${pr_num}..."
-              gh pr review "${pr_num}" --approve --body-file "${report_file}" || \
+              echo "Submitting informational Module Code-Owner COMMENT review on PR #${pr_num} (non-approval)..."
+              gh pr review "${pr_num}" --comment --body-file "${report_file}" || \
                 gh pr review "${pr_num}" --comment --body-file "${report_file}" || true
             fi
 

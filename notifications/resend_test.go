@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -601,6 +602,10 @@ func TestResendSender_CustomHeaders_DefaultPerMessageAndInjectionDefense(t *test
 	}, receivedBody.Headers)
 
 	// 3. Invalid default headers rejected fail-closed at NewResendSender
+	tooManyHeaders := make(map[string]string, maxResendHeaders+1)
+	for i := range maxResendHeaders + 1 {
+		tooManyHeaders[fmt.Sprintf("X-Hdr-%d", i)] = "ok"
+	}
 	invalidHeaderMaps := []map[string]string{
 		{"": "val"},
 		{"Bad Name": "val"},
@@ -608,12 +613,30 @@ func TestResendSender_CustomHeaders_DefaultPerMessageAndInjectionDefense(t *test
 		{"X-CR\rName": "val"},
 		{"X-LF\nName": "val"},
 		{"X-NonASCII-\u00e9": "val"},
+		{strings.Repeat("X", maxResendHeaderNameBytes+1): "val"},
 		{"List-Unsubscribe": "<https://example.com>\r\nBcc: attacker@example.com"},
 		{"List-Unsubscribe": "<https://example.com>\n"},
 		{"List-Unsubscribe": "<https://example.com>\r"},
 		{"List-Unsubscribe": "<https://example.com>\x00"},
+		{"List-Unsubscribe": "<https://example.com>\u0085"},
+		{"List-Unsubscribe": "<https://example.com>\u2028"},
+		{"List-Unsubscribe": "<https://example.com>\u202e"},
+		{"List-Unsubscribe": "bad-\xff-utf8"},
+		{"List-Unsubscribe": strings.Repeat("a", maxResendHeaderValueBytes+1)},
 		{"List-Unsubscribe": "   "},
 		{"X-Dup": "one", "x-dup": "two"},
+		// Reserved RFC 5322 / MIME / HTTP headers must be rejected case-insensitively
+		{"Authorization": "Bearer forged"},
+		{"authorization": "Bearer forged"},
+		{"Content-Type": "multipart/mixed"},
+		{"Host": "evil.example"},
+		{"Content-Length": "999"},
+		{"Idempotency-Key": "forged"},
+		{"Bcc": "exfil@evil.example"},
+		{"From": "ceo@victim.example"},
+		{"Reply-To": "spoof@evil.example"},
+		{"DKIM-Signature": "forged"},
+		tooManyHeaders,
 	}
 	for _, badHeaders := range invalidHeaderMaps {
 		s, err := NewResendSender(ResendConfig{
@@ -625,6 +648,10 @@ func TestResendSender_CustomHeaders_DefaultPerMessageAndInjectionDefense(t *test
 	}
 
 	// 4. Invalid per-message Metadata["header:*"] rejected fail-closed at SendWithResult
+	tooManyMeta := make(map[string]string, maxResendHeaders+1)
+	for i := range maxResendHeaders + 1 {
+		tooManyMeta[fmt.Sprintf("header:X-Meta-%d", i)] = "ok"
+	}
 	invalidPerMsgMeta := []map[string]string{
 		{"header:": "val"},
 		{"header:Bad Name": "val"},
@@ -632,8 +659,14 @@ func TestResendSender_CustomHeaders_DefaultPerMessageAndInjectionDefense(t *test
 		{"header:X-CRLF\r\n": "val"},
 		{"header:List-Unsubscribe": "<https://example.com>\r\nBcc: evil@example.com"},
 		{"header:List-Unsubscribe": "<https://example.com>\n"},
+		{"header:List-Unsubscribe": "<https://example.com>\u202e"},
 		{"header:List-Unsubscribe": "   "},
 		{"header:X-Dup": "one", "header:x-dup": "two"},
+		{"header:Bcc": "attacker@evil.example"},
+		{"header:Authorization": "Bearer spoof"},
+		{"header:Content-Type": "text/html"},
+		{"header:Idempotency-Key": "spoof"},
+		tooManyMeta,
 	}
 	for _, badMeta := range invalidPerMsgMeta {
 		_, err := plainSender.SendWithResult(context.Background(), Message{

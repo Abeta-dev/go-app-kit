@@ -22,9 +22,10 @@ import (
 )
 
 const (
-	defaultPublicPrefix   = "public/"
-	defaultPrivatePrefix  = "private/"
-	defaultCleanupTimeout = 5 * time.Second
+	defaultPublicPrefix        = "public/"
+	defaultPrivatePrefix       = "private/"
+	defaultPrivateCacheControl = "private, no-store"
+	defaultCleanupTimeout      = 5 * time.Second
 )
 
 // Scope identifies whether an object key belongs to the public or private storage boundary.
@@ -197,15 +198,20 @@ func (s *ScopedStore) ScopeForKey(key string) (Scope, error) {
 	return "", ErrScopeViolation
 }
 
-func (s *ScopedStore) resolveStore(key string) (Store, error) {
+func (s *ScopedStore) resolveScopeAndStore(key string) (Scope, Store, error) {
 	scope, err := s.ScopeForKey(key)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	if scope == ScopePublic {
-		return s.publicStore, nil
+		return scope, s.publicStore, nil
 	}
-	return s.privateStore, nil
+	return scope, s.privateStore, nil
+}
+
+func (s *ScopedStore) resolveStore(key string) (Store, error) {
+	_, store, err := s.resolveScopeAndStore(key)
+	return store, err
 }
 
 // Put validates the key scope and writes the object to the matching backing Store.
@@ -370,10 +376,71 @@ func verifyPreCopyDigest(
 	return expected, true, nil
 }
 
+func dstDefaultCacheControl(dstStore Store) string {
+	if provider, ok := dstStore.(DefaultCacheControlProvider); ok {
+		return provider.DefaultCacheControl()
+	}
+	return ""
+}
+
+func desiredCrossScopeCacheControl(dstScope Scope, dstStore Store) string {
+	if cc := dstDefaultCacheControl(dstStore); cc != "" {
+		return cc
+	}
+	if dstScope == ScopePrivate {
+		return defaultPrivateCacheControl
+	}
+	return ""
+}
+
+func canAttemptServerSideCopy(dstScope Scope, srcStore, dstStore Store) bool {
+	if sameStore(srcStore, dstStore) {
+		_, ok := srcStore.(Copier)
+		return ok
+	}
+	if dstScope == ScopePrivate && dstDefaultCacheControl(dstStore) == "" {
+		return false
+	}
+	cbc, ok := dstStore.(CrossBucketCopier)
+	return ok && cbc.CanCopyFrom(srcStore)
+}
+
+func buildServerSideCopyFn(
+	srcScope, dstScope Scope,
+	srcStore, dstStore Store,
+	srcMeta ObjectMeta,
+	srcKey, dstKey string,
+) func(context.Context) error {
+	if sameStore(srcStore, dstStore) {
+		if srcScope != dstScope {
+			desiredCC := desiredCrossScopeCacheControl(dstScope, dstStore)
+			if srcMeta.CacheControl != desiredCC {
+				optCopier, ok := srcStore.(OptionCopier)
+				if !ok {
+					return nil
+				}
+				opts := CopyOptions{CacheControl: desiredCC}
+				if desiredCC == "" {
+					opts = CopyOptions{
+						ContentType:     srcMeta.ContentType,
+						Metadata:        srcMeta.Metadata,
+						ReplaceMetadata: true,
+					}
+				}
+				return func(c context.Context) error { return optCopier.CopyWithOptions(c, srcKey, dstKey, opts) }
+			}
+		}
+		copier := srcStore.(Copier)
+		return func(c context.Context) error { return copier.Copy(c, srcKey, dstKey) }
+	}
+	cbc := dstStore.(CrossBucketCopier)
+	return func(c context.Context) error { return cbc.CopyFromStore(c, srcStore, srcKey, dstKey) }
+}
+
 func (s *ScopedStore) tryPromoteServerSide(
 	ctx context.Context,
+	srcScope, dstScope Scope,
 	srcStore, dstStore Store,
-	copyFn func(context.Context) error,
 	srcKey, dstKey, expectedSHA256 string,
 ) (info ObjectInfo, handled bool, err error) {
 	srcMeta, err := srcStore.Head(ctx, srcKey)
@@ -398,6 +465,10 @@ func (s *ScopedStore) tryPromoteServerSide(
 		}
 	}
 
+	copyFn := buildServerSideCopyFn(srcScope, dstScope, srcStore, dstStore, srcMeta, srcKey, dstKey)
+	if copyFn == nil {
+		return ObjectInfo{}, false, nil
+	}
 	if err := copyFn(ctx); err != nil {
 		return ObjectInfo{}, true, err
 	}
@@ -411,26 +482,17 @@ func (s *ScopedStore) tryPromoteServerSide(
 	return dstMeta, true, nil
 }
 
-func selectServerSideCopy(srcStore, dstStore Store, srcKey, dstKey string) func(context.Context) error {
-	if sameStore(srcStore, dstStore) {
-		if copier, ok := srcStore.(Copier); ok {
-			return func(c context.Context) error { return copier.Copy(c, srcKey, dstKey) }
-		}
-		return nil
+func resolvePromoteCacheControl(srcScope, dstScope Scope, dstStore Store, srcCacheControl string) string {
+	if srcScope == dstScope {
+		return srcCacheControl
 	}
-	if cbc, ok := dstStore.(CrossBucketCopier); ok && cbc.CanCopyFrom(srcStore) {
-		return func(c context.Context) error { return cbc.CopyFromStore(c, srcStore, srcKey, dstKey) }
+	if dstDefaultCacheControl(dstStore) != "" {
+		return ""
 	}
-	return nil
-}
-
-func resolvePromoteCacheControl(srcStore, dstStore Store, srcCacheControl string) string {
-	if !sameStore(srcStore, dstStore) {
-		if provider, ok := dstStore.(DefaultCacheControlProvider); ok && provider.DefaultCacheControl() != "" {
-			return ""
-		}
+	if dstScope == ScopePrivate {
+		return defaultPrivateCacheControl
 	}
-	return srcCacheControl
+	return ""
 }
 
 // Promote safely promotes a staged object at srcKey to dstKey (within or across scopes).
@@ -440,19 +502,21 @@ func resolvePromoteCacheControl(srcStore, dstStore Store, srcCacheControl string
 // Store implementing Copier, or when the destination Store implements CrossBucketCopier and
 // reports CanCopyFrom(srcStore), Promote enforces MaxObjectBytes via Head and performs a
 // zero-RAM server-side copy (gating expectedSHA256 trust behind VerifiedSHA256Store so mutable
-// client-supplied metadata like S3 x-amz-meta-sha256 can never bypass digest verification);
-// otherwise it falls back to bounded streaming copy (respecting destination DefaultCacheControlProvider
-// across distinct stores). Once dstKey is durably written, srcKey is deleted.
+// client-supplied metadata like S3 x-amz-meta-sha256 can never bypass digest verification, and
+// preventing cross-scope Cache-Control leaks by defaulting unset private destinations to
+// "private, no-store" and clearing private headers on public promotions); otherwise it falls back
+// to bounded streaming copy with the same cross-scope Cache-Control boundary rules. Once dstKey
+// is durably written, srcKey is deleted.
 func (s *ScopedStore) Promote(ctx context.Context, srcKey, dstKey, expectedSHA256 string) (ObjectInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return ObjectInfo{}, err
 	}
 
-	srcStore, err := s.resolveStore(srcKey)
+	srcScope, srcStore, err := s.resolveScopeAndStore(srcKey)
 	if err != nil {
 		return ObjectInfo{}, err
 	}
-	dstStore, err := s.resolveStore(dstKey)
+	dstScope, dstStore, err := s.resolveScopeAndStore(dstKey)
 	if err != nil {
 		return ObjectInfo{}, err
 	}
@@ -460,8 +524,8 @@ func (s *ScopedStore) Promote(ctx context.Context, srcKey, dstKey, expectedSHA25
 		return ObjectInfo{}, ErrInvalidKey
 	}
 
-	if copyFn := selectServerSideCopy(srcStore, dstStore, srcKey, dstKey); copyFn != nil {
-		info, handled, copyErr := s.tryPromoteServerSide(ctx, srcStore, dstStore, copyFn, srcKey, dstKey, expectedSHA256)
+	if canAttemptServerSideCopy(dstScope, srcStore, dstStore) {
+		info, handled, copyErr := s.tryPromoteServerSide(ctx, srcScope, dstScope, srcStore, dstStore, srcKey, dstKey, expectedSHA256)
 		if handled {
 			return info, copyErr
 		}
@@ -493,7 +557,7 @@ func (s *ScopedStore) Promote(ctx context.Context, srcKey, dstKey, expectedSHA25
 	dstMeta, err := dstStore.Put(ctx, PutInput{
 		Key:          dstKey,
 		ContentType:  srcMeta.ContentType,
-		CacheControl: resolvePromoteCacheControl(srcStore, dstStore, srcMeta.CacheControl),
+		CacheControl: resolvePromoteCacheControl(srcScope, dstScope, dstStore, srcMeta.CacheControl),
 		Body:         bytes.NewReader(data),
 		Metadata:     srcMeta.Metadata,
 	})

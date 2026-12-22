@@ -50,8 +50,11 @@ func TestParseResendWebhookEvent_ValidPayloadsAndSuppression(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, verifier.VerifyHeaders(headers, permanentBouncePayload))
 
-	evt, err := ParseResendWebhookEvent(permanentBouncePayload)
+	evt, err := verifier.VerifyAndParseResendWebhook(headers, permanentBouncePayload)
 	require.NoError(t, err)
+	evtOneShot, err := VerifyAndParseResendWebhook(rawSecret, headers, permanentBouncePayload, WithStandardWebhookClock(func() time.Time { return fixedNow }))
+	require.NoError(t, err)
+	assert.Equal(t, evt, evtOneShot)
 	assert.Equal(t, ResendEventEmailBounced, evt.Type)
 	assert.Equal(t, time.Date(2026, 12, 22, 10, 0, 0, 126_000_000, time.UTC), evt.CreatedAt)
 	assert.Equal(t, "56761188-7520-42d8-8898-ff6fc54ce618", evt.Data.EmailID)
@@ -159,7 +162,9 @@ func TestParseResendWebhookEvent_Errors(t *testing.T) {
 		{name: "json null", body: []byte(`null`)},
 		{name: "missing type", body: []byte(`{"data":{"email_id":"e1"}}`)},
 		{name: "blank type", body: []byte(`{"type":"   ","data":{"email_id":"e1"}}`)},
+		{name: "type with internal whitespace", body: []byte(`{"type":"email.bounced evil","data":{"email_id":"e1"}}`)},
 		{name: "control char in type", body: []byte("{\"type\":\"email.bounced\\r\\n\"}")},
+		{name: "bidi override in type", body: []byte("{\"type\":\"email.bounced\u202e\"}")},
 		{name: "invalid created_at", body: []byte(`{"type":"email.delivered","created_at":"not-a-date"}`)},
 		{name: "trailing garbage", body: []byte(`{"type":"email.delivered"}{"extra":true}`)},
 	}
@@ -170,4 +175,35 @@ func TestParseResendWebhookEvent_Errors(t *testing.T) {
 			assert.ErrorIs(t, err, ErrInvalidResendWebhook)
 		})
 	}
+
+	// Sanitized JSON error must NEVER leak untrusted payload secrets/PII into err.Error()
+	const secretCanary = "whsec_SUPER_SECRET_CANARY_TOKEN"
+	_, err := ParseResendWebhookEvent([]byte(`{"type":"email.bounced","created_at":"` + secretCanary + `"}`))
+	require.ErrorIs(t, err, ErrInvalidResendWebhook)
+	assert.NotContains(t, err.Error(), secretCanary)
+
+	// Uppercase type normalizes to canonical lowercase; empty To slice normalizes to nil; BiDi/controls stripped
+	dirtyEvt, err := ParseResendWebhookEvent([]byte("{\"type\":\" EMAIL.BOUNCED \",\"data\":{\"email_id\":\"e1\\r\\n\u202e\",\"to\":[],\"subject\":\"Hi\\u0000\u202eThere\",\"bounce\":{\"type\":\"Permanent\u202e\",\"message\":\"550\\r\\nInjected\"}}}"))
+	require.NoError(t, err)
+	assert.Equal(t, ResendEventEmailBounced, dirtyEvt.Type)
+	assert.Equal(t, "e1", dirtyEvt.Data.EmailID)
+	assert.Nil(t, dirtyEvt.Data.To)
+	assert.Equal(t, "HiThere", dirtyEvt.Data.Subject)
+	require.NotNil(t, dirtyEvt.Data.Bounce)
+	assert.Equal(t, "Permanent", dirtyEvt.Data.Bounce.Type)
+	assert.Equal(t, "550Injected", dirtyEvt.Data.Bounce.Message)
+	assert.True(t, dirtyEvt.IsPermanentSuppression())
+
+	// VerifyAndParseResendWebhook enforces size cap BEFORE HMAC verification and rejects invalid secret/signature
+	rawSecret := "whsec_" + base64.StdEncoding.EncodeToString([]byte("resend-webhook-signing-secret-32b"))
+	verifier, err := NewStandardWebhookVerifier(rawSecret)
+	require.NoError(t, err)
+	_, err = verifier.VerifyAndParseResendWebhook(http.Header{}, oversized)
+	assert.ErrorIs(t, err, ErrInvalidResendWebhook)
+	_, err = VerifyAndParseResendWebhook(rawSecret, http.Header{}, oversized)
+	assert.ErrorIs(t, err, ErrInvalidResendWebhook)
+	_, err = VerifyAndParseResendWebhook("!!!invalid-base64!!!", http.Header{}, []byte(`{"type":"email.sent"}`))
+	assert.ErrorIs(t, err, ErrInvalidWebhookSecret)
+	_, err = verifier.VerifyAndParseResendWebhook(http.Header{}, []byte(`{"type":"email.sent"}`))
+	assert.ErrorIs(t, err, ErrMissingWebhookID)
 }

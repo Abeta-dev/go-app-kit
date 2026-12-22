@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-const defaultPersistTimeout = 5 * time.Second
+const (
+	defaultPersistTimeout = 5 * time.Second
+	maxCustomBackoff      = 30 * 24 * time.Hour
+)
 
 var (
 	ErrMissingStore         = errors.New("outbox store is required")
@@ -37,7 +40,7 @@ type RelayConfig struct {
 	LeaseDuration  time.Duration // Worker lease lock duration (default: 60s, minimum: 5s, must exceed PublishTimeout)
 	BackoffBase    time.Duration
 	BackoffMax     time.Duration
-	BackoffFunc    func(attempt int) time.Duration // Optional custom retry backoff schedule; receives 0-based attempt (RetryCount before increment), clamps negative durations to 0, and must be safe for concurrent calls when Concurrency > 1; defaults to BackoffWithJitter when nil
+	BackoffFunc    func(attempt int) time.Duration // Optional custom retry backoff schedule; receives 0-based attempt (RetryCount before increment), clamps negative durations to 0 and extreme durations to 30 days, recovers panics by falling back to BackoffWithJitter, and must be safe for concurrent calls when Concurrency > 1; defaults to BackoffWithJitter when nil
 	Concurrency    int                             // Number of parallel poller worker goroutines (default: 1)
 	RelayStore     RelayStore                      // Driver-agnostic outbox persistence adapter
 	Publisher      Publisher
@@ -158,12 +161,23 @@ func (r *Relay) handleDeferral(ctx context.Context, event Event, until time.Time
 	return r.cfg.RelayStore.MarkFailed(ctx, event.ID, reason, until, false)
 }
 
-func (r *Relay) computeBackoff(attempt int) time.Duration {
+func (r *Relay) computeBackoff(attempt int) (delay time.Duration) {
 	if r.cfg.BackoffFunc != nil {
-		if d := r.cfg.BackoffFunc(max(attempt, 0)); d > 0 {
-			return d
+		clampedAttempt := max(attempt, 0)
+		defer func() {
+			if rec := recover(); rec != nil {
+				r.cfg.Logger.Error("outbox BackoffFunc panicked; falling back to default jittered backoff",
+					"attempt", clampedAttempt,
+					"panic", rec,
+				)
+				delay = BackoffWithJitter(clampedAttempt, r.cfg.BackoffBase, r.cfg.BackoffMax)
+			}
+		}()
+		d := r.cfg.BackoffFunc(clampedAttempt)
+		if d <= 0 {
+			return 0
 		}
-		return 0
+		return min(d, maxCustomBackoff)
 	}
 	return BackoffWithJitter(attempt, r.cfg.BackoffBase, r.cfg.BackoffMax)
 }
@@ -177,7 +191,10 @@ func (r *Relay) handlePublishFailure(ctx context.Context, event Event, pubErr er
 	isPoisonPill := IsNonRetryable(pubErr)
 	finalFail := newRetryCount >= event.MaxRetries || isPoisonPill
 
-	backoff := r.computeBackoff(event.RetryCount)
+	var backoff time.Duration
+	if !finalFail {
+		backoff = r.computeBackoff(event.RetryCount)
+	}
 	nextRetry := time.Now().UTC().Add(backoff)
 
 	r.cfg.Logger.Warn("outbox event publish failed",

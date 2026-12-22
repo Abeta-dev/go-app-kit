@@ -18,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -26,8 +28,43 @@ const (
 	maxResendErrorBodyBytes    = 4096
 	maxResendDrainBytes        = 4096
 	maxResendRetryAfter        = 24 * time.Hour
+	maxResendHeaders           = 64
+	maxResendHeaderNameBytes   = 128
+	maxResendHeaderValueBytes  = 2048
 	resendHeaderMetadataPrefix = "header:"
 )
+
+var reservedResendHeaders = map[string]struct{}{
+	"accept":                     {},
+	"arc-authentication-results": {},
+	"arc-message-signature":      {},
+	"arc-seal":                   {},
+	"authentication-results":     {},
+	"authorization":              {},
+	"bcc":                        {},
+	"cc":                         {},
+	"connection":                 {},
+	"content-disposition":        {},
+	"content-length":             {},
+	"content-transfer-encoding":  {},
+	"content-type":               {},
+	"cookie":                     {},
+	"date":                       {},
+	"dkim-signature":             {},
+	"from":                       {},
+	"host":                       {},
+	"idempotency-key":            {},
+	"message-id":                 {},
+	"mime-version":               {},
+	"proxy-authorization":        {},
+	"received":                   {},
+	"reply-to":                   {},
+	"return-path":                {},
+	"sender":                     {},
+	"subject":                    {},
+	"to":                         {},
+	"transfer-encoding":          {},
+}
 
 var (
 	// ErrResendAPIKeyMissing is returned when ResendConfig.APIKey is empty.
@@ -315,8 +352,31 @@ type resendSendEmailRequest struct {
 	Attachments []resendAttachment `json:"attachments,omitempty"`
 }
 
+func isUnsafeHeaderRune(r rune) bool {
+	if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+		return true
+	}
+	return r == 0x061C ||
+		r == 0x200E ||
+		r == 0x200F ||
+		(r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069)
+}
+
+func hasUnsafeHeaderRune(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if isUnsafeHeaderRune(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func isValidEmailHeaderName(name string) bool {
-	if name == "" {
+	if name == "" || len(name) > maxResendHeaderNameBytes {
 		return false
 	}
 	for i := 0; i < len(name); i++ {
@@ -328,29 +388,35 @@ func isValidEmailHeaderName(name string) bool {
 	return true
 }
 
-func validateResendHeader(name, value string) (string, error) {
-	if !isValidEmailHeaderName(name) || hasASCIIControl(value) {
-		return "", ErrResendInvalidHeader
+func validateResendHeader(name, value string) (lower, trimmed string, err error) {
+	if !isValidEmailHeaderName(name) || hasUnsafeHeaderRune(value) {
+		return "", "", ErrResendInvalidHeader
 	}
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return "", ErrResendInvalidHeader
+	lower = strings.ToLower(name)
+	if _, reserved := reservedResendHeaders[lower]; reserved {
+		return "", "", ErrResendInvalidHeader
 	}
-	return trimmed, nil
+	trimmed = strings.TrimSpace(value)
+	if trimmed == "" || len(trimmed) > maxResendHeaderValueBytes {
+		return "", "", ErrResendInvalidHeader
+	}
+	return lower, trimmed, nil
 }
 
 func validateDefaultResendHeaders(headers map[string]string) (map[string]string, error) {
 	if len(headers) == 0 {
 		return nil, nil
 	}
+	if len(headers) > maxResendHeaders {
+		return nil, ErrResendInvalidHeader
+	}
 	out := make(map[string]string, len(headers))
 	seenLower := make(map[string]struct{}, len(headers))
 	for _, k := range slices.Sorted(maps.Keys(headers)) {
-		val, err := validateResendHeader(k, headers[k])
+		lower, val, err := validateResendHeader(k, headers[k])
 		if err != nil {
 			return nil, err
 		}
-		lower := strings.ToLower(k)
 		if _, dup := seenLower[lower]; dup {
 			return nil, ErrResendInvalidHeader
 		}
@@ -368,7 +434,7 @@ func resolveResendHeaders(defaultHeaders, metadata map[string]string) (map[strin
 		}
 	}
 	if len(metaKeys) == 0 {
-		return maps.Clone(defaultHeaders), nil
+		return defaultHeaders, nil
 	}
 
 	out := make(map[string]string, len(defaultHeaders)+len(metaKeys))
@@ -382,11 +448,10 @@ func resolveResendHeaders(defaultHeaders, metadata map[string]string) (map[strin
 	seenMetaLower := make(map[string]struct{}, len(metaKeys))
 	for _, mk := range metaKeys {
 		name := strings.TrimPrefix(mk, resendHeaderMetadataPrefix)
-		val, err := validateResendHeader(name, metadata[mk])
+		lower, val, err := validateResendHeader(name, metadata[mk])
 		if err != nil {
 			return nil, err
 		}
-		lower := strings.ToLower(name)
 		if _, dup := seenMetaLower[lower]; dup {
 			return nil, ErrResendInvalidHeader
 		}
@@ -396,6 +461,9 @@ func resolveResendHeaders(defaultHeaders, metadata map[string]string) (map[strin
 		}
 		out[name] = val
 		lowerToKey[lower] = name
+		if len(out) > maxResendHeaders {
+			return nil, ErrResendInvalidHeader
+		}
 	}
 	return out, nil
 }

@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Standard Resend inbound webhook event types.
@@ -46,7 +48,8 @@ type ResendWebhookData struct {
 }
 
 // ResendWebhookEvent represents a decoded Resend inbound webhook event payload.
-// Pair ParseResendWebhookEvent with StandardWebhookVerifier (or VerifyStandardWebhook)
+// Pair ParseResendWebhookEvent with StandardWebhookVerifier (or use
+// VerifyAndParseResendWebhook / StandardWebhookVerifier.VerifyAndParseResendWebhook)
 // to verify the Svix/Standard Webhooks signature before parsing the request body.
 type ResendWebhookEvent struct {
 	Type      string            `json:"type"`
@@ -54,14 +57,29 @@ type ResendWebhookEvent struct {
 	Data      ResendWebhookData `json:"data"`
 }
 
+func sanitizeWebhookText(raw string) string {
+	valid := strings.ToValidUTF8(raw, "")
+	var b strings.Builder
+	b.Grow(len(valid))
+	for _, r := range valid {
+		if isUnsafeHeaderRune(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func normalizeResendWebhookData(d *ResendWebhookData) {
-	d.EmailID = strings.TrimSpace(d.EmailID)
-	d.From = strings.TrimSpace(d.From)
-	d.Subject = strings.TrimSpace(d.Subject)
-	if len(d.To) > 0 {
+	d.EmailID = sanitizeWebhookText(d.EmailID)
+	d.From = sanitizeWebhookText(d.From)
+	d.Subject = sanitizeWebhookText(d.Subject)
+	if len(d.To) == 0 {
+		d.To = nil
+	} else {
 		cleaned := make([]string, 0, len(d.To))
 		for _, addr := range d.To {
-			if trimmed := strings.TrimSpace(addr); trimmed != "" {
+			if trimmed := sanitizeWebhookText(addr); trimmed != "" {
 				cleaned = append(cleaned, trimmed)
 			}
 		}
@@ -71,13 +89,14 @@ func normalizeResendWebhookData(d *ResendWebhookData) {
 		d.To = cleaned
 	}
 	if d.Bounce != nil {
-		d.Bounce.Type = strings.TrimSpace(d.Bounce.Type)
-		d.Bounce.SubType = strings.TrimSpace(d.Bounce.SubType)
-		d.Bounce.Message = strings.TrimSpace(d.Bounce.Message)
+		d.Bounce.Type = sanitizeWebhookText(d.Bounce.Type)
+		d.Bounce.SubType = sanitizeWebhookText(d.Bounce.SubType)
+		d.Bounce.Message = sanitizeWebhookText(d.Bounce.Message)
 	}
 }
 
 // ParseResendWebhookEvent decodes and validates a verified Resend webhook JSON payload.
+// Errors intentionally omit raw untrusted JSON values to avoid leaking PII or tokens in logs.
 func ParseResendWebhookEvent(body []byte) (ResendWebhookEvent, error) {
 	if len(body) > maxResendWebhookBodyBytes {
 		return ResendWebhookEvent{}, fmt.Errorf("%w: payload exceeds %d bytes", ErrInvalidResendWebhook, maxResendWebhookBodyBytes)
@@ -88,15 +107,15 @@ func ParseResendWebhookEvent(body []byte) (ResendWebhookEvent, error) {
 
 	var evt ResendWebhookEvent
 	if err := json.Unmarshal(body, &evt); err != nil {
-		return ResendWebhookEvent{}, fmt.Errorf("%w: %w", ErrInvalidResendWebhook, err)
+		return ResendWebhookEvent{}, fmt.Errorf("%w: malformed json", ErrInvalidResendWebhook)
 	}
 
-	if hasASCIIControl(evt.Type) {
+	if hasUnsafeHeaderRune(evt.Type) {
 		return ResendWebhookEvent{}, fmt.Errorf("%w: invalid event type", ErrInvalidResendWebhook)
 	}
-	evt.Type = strings.TrimSpace(evt.Type)
-	if evt.Type == "" {
-		return ResendWebhookEvent{}, fmt.Errorf("%w: missing event type", ErrInvalidResendWebhook)
+	evt.Type = strings.ToLower(strings.TrimSpace(evt.Type))
+	if evt.Type == "" || strings.IndexFunc(evt.Type, unicode.IsSpace) >= 0 {
+		return ResendWebhookEvent{}, fmt.Errorf("%w: missing or invalid event type", ErrInvalidResendWebhook)
 	}
 
 	if !evt.CreatedAt.IsZero() {
@@ -104,6 +123,32 @@ func ParseResendWebhookEvent(body []byte) (ResendWebhookEvent, error) {
 	}
 	normalizeResendWebhookData(&evt.Data)
 	return evt, nil
+}
+
+// VerifyAndParseResendWebhook enforces the body size ceiling before verifying the
+// Standard Webhooks / Svix HMAC-SHA256 signature and replay window, then decodes
+// the Resend webhook payload.
+func (v *StandardWebhookVerifier) VerifyAndParseResendWebhook(headers http.Header, body []byte) (ResendWebhookEvent, error) {
+	if len(body) > maxResendWebhookBodyBytes {
+		return ResendWebhookEvent{}, fmt.Errorf("%w: payload exceeds %d bytes", ErrInvalidResendWebhook, maxResendWebhookBodyBytes)
+	}
+	if err := v.VerifyHeaders(headers, body); err != nil {
+		return ResendWebhookEvent{}, err
+	}
+	return ParseResendWebhookEvent(body)
+}
+
+// VerifyAndParseResendWebhook verifies a Standard Webhooks / Svix signed Resend
+// webhook request and decodes its event payload in a single size-bounded call.
+func VerifyAndParseResendWebhook(secret string, headers http.Header, body []byte, opts ...StandardWebhookOption) (ResendWebhookEvent, error) {
+	if len(body) > maxResendWebhookBodyBytes {
+		return ResendWebhookEvent{}, fmt.Errorf("%w: payload exceeds %d bytes", ErrInvalidResendWebhook, maxResendWebhookBodyBytes)
+	}
+	verifier, err := NewStandardWebhookVerifier(secret, opts...)
+	if err != nil {
+		return ResendWebhookEvent{}, err
+	}
+	return verifier.VerifyAndParseResendWebhook(headers, body)
 }
 
 // IsPermanentSuppression reports whether the event signals that future non-essential
