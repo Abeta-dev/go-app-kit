@@ -9,6 +9,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -16,6 +17,20 @@ import (
 
 	"github.com/abeta-dev/go-libs/urlguard"
 )
+
+func (c *Client) errorDrainLimit() int64 {
+	return min(c.maxResponseBytes, int64(maxProbeDrainBytes))
+}
+
+func (c *Client) applyHeaders(req *http.Request) {
+	for k, vals := range c.headers {
+		req.Header[k] = slices.Clone(vals)
+	}
+}
+
+func drainBounded(r io.Reader, limit int64) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(r, limit))
+}
 
 func (c *Client) doGET(ctx context.Context, component, targetURL string) ([]byte, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
@@ -25,11 +40,15 @@ func (c *Client) doGET(ctx context.Context, component, targetURL string) ([]byte
 	if err != nil {
 		return nil, fmt.Errorf("lgtmclient: create %s request: invalid request", component)
 	}
-	req.Header.Set("Accept", "application/json, text/plain;q=0.9, */*;q=0.1")
+	c.applyHeaders(req)
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", "application/json, text/plain;q=0.9, */*;q=0.1")
+	}
 
 	resp, err := c.httpClient.Do(req) //nolint:gosec // targetURL and dialer are validated by urlguard
 	if err != nil {
 		if resp != nil && resp.Body != nil {
+			drainBounded(resp.Body, c.errorDrainLimit())
 			_ = resp.Body.Close()
 		}
 		return nil, classifyTransportErr(ctx, component, err)
@@ -37,7 +56,7 @@ func (c *Client) doGET(ctx context.Context, component, targetURL string) ([]byte
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, c.maxResponseBytes))
+		drainBounded(resp.Body, c.errorDrainLimit())
 		return nil, fmt.Errorf("%w: %s returned HTTP %d", ErrHTTPStatus, component, resp.StatusCode)
 	}
 
@@ -97,6 +116,12 @@ func classifyProbeErr(ctx context.Context, err error) string {
 	}
 	if errors.Is(err, urlguard.ErrTooManyRedirects) {
 		return "redirect blocked"
+	}
+	if errors.Is(err, urlguard.ErrBlockedIP) ||
+		errors.Is(err, urlguard.ErrHostNotAllowed) ||
+		errors.Is(err, urlguard.ErrSchemeNotAllowed) ||
+		errors.Is(err, urlguard.ErrUserInfoNotAllowed) {
+		return "endpoint blocked"
 	}
 	return "unreachable"
 }

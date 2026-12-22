@@ -1,15 +1,19 @@
 package lgtmclient
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/abeta-dev/go-libs/urlguard"
 )
@@ -54,6 +58,7 @@ const (
 
 	maxQueryLength     = 16 * 1024
 	maxProbeDrainBytes = 64 * 1024
+	maxCustomHeaders   = 32
 )
 
 var (
@@ -93,6 +98,7 @@ type Option func(*clientConfig)
 
 type clientConfig struct {
 	httpClient           *http.Client
+	headers              http.Header
 	timeout              time.Duration
 	timeoutSet           bool
 	cacheTTL             time.Duration
@@ -120,6 +126,21 @@ func defaultClientConfig() clientConfig {
 func WithHTTPClient(client *http.Client) Option {
 	return func(c *clientConfig) {
 		c.httpClient = client
+	}
+}
+
+// WithHeaders attaches validated HTTP headers (such as Authorization or
+// X-Scope-OrgID for authenticated/multi-tenant LGTM stacks) to every outbound
+// request while preserving strict default urlguard SSRF enforcement. Header
+// names must be valid RFC 9110 tokens and may not override transport framing
+// headers (Host, Content-Length, Transfer-Encoding, Connection, TE, Upgrade,
+// Proxy-Connection, Keep-Alive); values must be valid UTF-8 free of CR/LF,
+// NUL, control, and Unicode format characters. Header values are defensively
+// cloned and never echoed in error messages.
+func WithHeaders(headers http.Header) Option {
+	cloned := headers.Clone()
+	return func(c *clientConfig) {
+		c.headers = cloned
 	}
 }
 
@@ -184,6 +205,7 @@ func WithProcRoot(dir string) Option {
 type Client struct {
 	endpoints        Endpoints
 	httpClient       *http.Client
+	headers          http.Header
 	httpMethod       string
 	timeout          time.Duration
 	cacheTTL         time.Duration
@@ -212,6 +234,11 @@ func New(endpoints Endpoints, opts ...Option) (*Client, error) {
 		return nil, err
 	}
 
+	headers, err := validateHeaders(cfg.headers)
+	if err != nil {
+		return nil, err
+	}
+
 	guardOpts := buildGuardOptions(cfg.allowPrivateNetworks)
 	normalized, err := validateEndpoints(endpoints, guardOpts)
 	if err != nil {
@@ -226,6 +253,7 @@ func New(endpoints Endpoints, opts ...Option) (*Client, error) {
 	return &Client{
 		endpoints:        normalized,
 		httpClient:       httpClient,
+		headers:          headers,
 		httpMethod:       http.MethodGet,
 		timeout:          effectiveTimeout,
 		cacheTTL:         cfg.cacheTTL,
@@ -233,6 +261,13 @@ func New(endpoints Endpoints, opts ...Option) (*Client, error) {
 		now:              cfg.now,
 		procRoot:         strings.TrimSpace(cfg.procRoot),
 	}, nil
+}
+
+func (c *Client) ready(ctx context.Context) error {
+	if c == nil || c.httpClient == nil || c.now == nil {
+		return fmt.Errorf("%w: client is not initialized", ErrInvalidConfig)
+	}
+	return ctx.Err()
 }
 
 func validateClientConfig(cfg clientConfig) error {
@@ -248,6 +283,74 @@ func validateClientConfig(cfg clientConfig) error {
 	default:
 		return nil
 	}
+}
+
+var forbiddenHeaderNames = map[string]struct{}{
+	"host":              {},
+	"content-length":    {},
+	"transfer-encoding": {},
+	"connection":        {},
+	"te":                {},
+	"upgrade":           {},
+	"proxy-connection":  {},
+	"keep-alive":        {},
+}
+
+func validateHeaders(raw http.Header) (http.Header, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > maxCustomHeaders {
+		return nil, fmt.Errorf("%w: too many custom headers", ErrInvalidConfig)
+	}
+	out := make(http.Header, len(raw))
+	for name, vals := range raw {
+		if !isValidHTTPToken(name) {
+			return nil, fmt.Errorf("%w: invalid header name", ErrInvalidConfig)
+		}
+		if _, blocked := forbiddenHeaderNames[strings.ToLower(name)]; blocked {
+			return nil, fmt.Errorf("%w: forbidden header name", ErrInvalidConfig)
+		}
+		cleanedVals := make([]string, len(vals))
+		for i, v := range vals {
+			if !isValidHeaderValue(v) {
+				return nil, fmt.Errorf("%w: invalid header value", ErrInvalidConfig)
+			}
+			cleanedVals[i] = v
+		}
+		out[http.CanonicalHeaderKey(name)] = cleanedVals
+	}
+	return out, nil
+}
+
+func isValidHTTPToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isAlpha && !isDigit && !strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c)) {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidHeaderValue(v string) bool {
+	if !utf8.ValidString(v) {
+		return false
+	}
+	for _, r := range v {
+		if r == '\t' {
+			continue
+		}
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf) || r == '\u2028' || r == '\u2029' {
+			return false
+		}
+	}
+	return true
 }
 
 func buildGuardOptions(allowPrivate bool) []urlguard.Option {
@@ -294,13 +397,31 @@ func validateEndpointURL(name, raw string, guardOpts []urlguard.Option) (string,
 	if err != nil {
 		return "", fmt.Errorf("%w (%s): %w", ErrInvalidEndpoint, name, unwrapURLGuardSentinel(err))
 	}
-	if parsed.RawQuery != "" || parsed.Fragment != "" {
+	if strings.ContainsAny(trimmed, "?#") || parsed.ForceQuery || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return "", fmt.Errorf("%w (%s): base endpoint must not contain query or fragment", ErrInvalidEndpoint, name)
+	}
+	if err := validateEndpointPath(parsed); err != nil {
+		return "", fmt.Errorf("%w (%s): %w", ErrInvalidEndpoint, name, err)
 	}
 	canonical := *parsed
 	canonical.Path = strings.TrimRight(canonical.Path, "/")
 	canonical.RawPath = ""
 	return canonical.String(), nil
+}
+
+func validateEndpointPath(u *url.URL) error {
+	escaped := strings.ToLower(u.EscapedPath())
+	for _, forbidden := range []string{"%00", "%25", "%2e", "%2f", "%5c"} {
+		if strings.Contains(escaped, forbidden) {
+			return urlguard.ErrInvalidURL
+		}
+	}
+	for seg := range strings.SplitSeq(u.Path, "/") {
+		if seg == "." || seg == ".." {
+			return urlguard.ErrInvalidURL
+		}
+	}
+	return nil
 }
 
 var urlGuardSentinels = []error{

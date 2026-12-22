@@ -108,9 +108,42 @@ func TestNewValidationAndDefaults(t *testing.T) {
 				opts: []Option{WithAllowPrivateNetworks(true)},
 			},
 			{
+				name: "bare force query rejected",
+				ep:   Endpoints{Prometheus: "https://prom.example.com?"},
+			},
+			{
 				name: "fragment in base endpoint rejected",
 				ep:   Endpoints{Tempo: "http://127.0.0.1:3200#frag"},
 				opts: []Option{WithAllowPrivateNetworks(true)},
+			},
+			{
+				name: "bare fragment rejected",
+				ep:   Endpoints{Tempo: "https://tempo.example.com#"},
+			},
+			{
+				name:    "dot-dot path traversal rejected",
+				ep:      Endpoints{Prometheus: "https://prom.example.com/proxy/../admin"},
+				wantErr: urlguard.ErrInvalidURL,
+			},
+			{
+				name:    "dot path segment rejected",
+				ep:      Endpoints{Prometheus: "https://prom.example.com/./metrics"},
+				wantErr: urlguard.ErrInvalidURL,
+			},
+			{
+				name:    "double percent encoding rejected",
+				ep:      Endpoints{Prometheus: "https://prom.example.com/proxy/%252e%252e"},
+				wantErr: urlguard.ErrInvalidURL,
+			},
+			{
+				name:    "percent encoded slash rejected",
+				ep:      Endpoints{Prometheus: "https://prom.example.com/proxy%2Fadmin"},
+				wantErr: urlguard.ErrInvalidURL,
+			},
+			{
+				name:    "percent encoded null byte rejected",
+				ep:      Endpoints{Prometheus: "https://prom.example.com/proxy%00"},
+				wantErr: urlguard.ErrInvalidURL,
 			},
 		}
 
@@ -143,6 +176,10 @@ func TestNewValidationAndDefaults(t *testing.T) {
 	})
 
 	t.Run("invalid numeric and string options fail closed", func(t *testing.T) {
+		tooMany := make(http.Header, maxCustomHeaders+1)
+		for i := range maxCustomHeaders + 1 {
+			tooMany.Set("X-H-"+strings.Repeat("a", i+1), "v")
+		}
 		invalidOpts := []Option{
 			WithTimeout(0),
 			WithTimeout(-time.Second),
@@ -151,9 +188,44 @@ func TestNewValidationAndDefaults(t *testing.T) {
 			WithMaxResponseBytes(-1),
 			WithMaxResponseBytes(math.MaxInt64),
 			WithProcRoot("   "),
+			WithHeaders(tooMany),
+			WithHeaders(http.Header{"": {"v"}}),
+			WithHeaders(http.Header{"Bad Name": {"v"}}),
+			WithHeaders(http.Header{"Host": {"evil.example.com"}}),
+			WithHeaders(http.Header{"Content-Length": {"10"}}),
+			WithHeaders(http.Header{"Authorization": {"Bearer sec\r\nX-Injected: 1"}}),
+			WithHeaders(http.Header{"Authorization": {"Bearer sec\x00ret"}}),
+			WithHeaders(http.Header{"Authorization": {"Bearer sec\u202eret"}}),
+			WithHeaders(http.Header{"Authorization": {"Bearer \xffinvalid"}}),
 		}
 		for _, opt := range invalidOpts {
 			_, err := New(Endpoints{}, opt)
+			require.ErrorIs(t, err, ErrInvalidConfig)
+			require.NotContains(t, err.Error(), "Bearer")
+		}
+	})
+
+	t.Run("valid headers cloned defensively and nil/zero client fails closed", func(t *testing.T) {
+		hdrs := http.Header{
+			"Authorization": {"Bearer\ttoken-secret-value"},
+			"X-Scope-OrgID": {"tenant-1"},
+			"Accept":        {"application/json"},
+		}
+		c, err := New(Endpoints{Prometheus: "https://prom.example.com"}, WithHeaders(hdrs))
+		require.NoError(t, err)
+		hdrs.Set("Authorization", "mutated")
+		require.Equal(t, "Bearer\ttoken-secret-value", c.headers.Get("Authorization"))
+
+		for _, bad := range []*Client{nil, {}} {
+			_, err := bad.ProbeStack(context.Background())
+			require.ErrorIs(t, err, ErrInvalidConfig)
+			_, err = bad.QueryPrometheusInstant(context.Background(), "up")
+			require.ErrorIs(t, err, ErrInvalidConfig)
+			_, err = bad.QueryLokiLogs(context.Background(), `{a="b"}`, 10, time.Minute)
+			require.ErrorIs(t, err, ErrInvalidConfig)
+			_, err = bad.ActiveAlerts(context.Background())
+			require.ErrorIs(t, err, ErrInvalidConfig)
+			_, err = bad.ReadHostStats(context.Background())
 			require.ErrorIs(t, err, ErrInvalidConfig)
 		}
 	})
@@ -223,9 +295,12 @@ func TestInternalHelpers(t *testing.T) {
 	require.Equal(t, 100.0, clampPercent(150))
 	require.Equal(t, 42.35, clampPercent(42.346))
 
+	require.Equal(t, uint64(0), floatToUint64(math.NaN()))
 	require.Equal(t, uint64(0), floatToUint64(-10))
 	require.Equal(t, uint64(math.MaxUint64), floatToUint64(1e30))
 	require.Equal(t, uint64(42), floatToUint64(41.6))
+	require.Equal(t, uint64(math.MaxUint64), satAddUint64(math.MaxUint64-1, 10))
+	require.Equal(t, uint64(5), satAddUint64(2, 3))
 
 	require.Equal(t, "", firstNonEmpty(" ", "\t"))
 	require.Equal(t, "ok", firstNonEmpty("", " ok "))
@@ -250,5 +325,6 @@ func TestInternalHelpers(t *testing.T) {
 	require.Equal(t, "canceled", classifyProbeErr(canceledCtx, context.Canceled))
 	require.Equal(t, "timeout", classifyProbeErr(context.Background(), timeoutNetErr{}))
 	require.Equal(t, "redirect blocked", classifyProbeErr(context.Background(), urlguard.ErrTooManyRedirects))
+	require.Equal(t, "endpoint blocked", classifyProbeErr(context.Background(), urlguard.ErrBlockedIP))
 	require.Equal(t, "unreachable", classifyProbeErr(context.Background(), errors.New("dial tcp")))
 }

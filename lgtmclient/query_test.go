@@ -118,6 +118,30 @@ func TestQueryPrometheusInstant(t *testing.T) {
 		_, err = c.QueryPrometheusInstant(context.Background(), strings.Repeat("a", maxQueryLength+1))
 		require.ErrorIs(t, err, ErrInvalidQuery)
 
+		_, err = c.QueryPrometheusInstant(context.Background(), "up\x00metric")
+		require.ErrorIs(t, err, ErrInvalidQuery)
+
+		// Custom auth headers forwarded and never leaked in transport errors.
+		authClient, err := New(
+			Endpoints{Prometheus: "http://127.0.0.1:9090"},
+			WithAllowPrivateNetworks(true),
+			WithHeaders(http.Header{
+				"Authorization": {"Bearer super-secret-jwt-token"},
+				"Accept":        {"application/json"},
+			}),
+			WithHTTPClient(&http.Client{
+				Transport: stubRoundTripper{fn: func(req *http.Request) (*http.Response, error) {
+					require.Equal(t, "Bearer super-secret-jwt-token", req.Header.Get("Authorization"))
+					require.Equal(t, "application/json", req.Header.Get("Accept"))
+					return nil, errors.New("dial failed with Authorization: Bearer super-secret-jwt-token")
+				}},
+			}),
+		)
+		require.NoError(t, err)
+		_, err = authClient.QueryPrometheusInstant(context.Background(), "up")
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "super-secret-jwt-token")
+
 		unconfigured, err := New(Endpoints{})
 		require.NoError(t, err)
 		_, err = unconfigured.QueryPrometheusInstant(context.Background(), "up")
@@ -248,11 +272,36 @@ func TestQueryLokiLogs(t *testing.T) {
 		_, err = c.QueryLokiLogs(context.Background(), `{job="a"}`, 10, time.Minute)
 		require.ErrorIs(t, err, ErrInvalidResponse)
 
+		// Empty status (e.g. {} from wrong endpoint) fails closed.
+		handler = func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{}`))
+		}
+		_, err = c.QueryLokiLogs(context.Background(), `{job="a"}`, 10, time.Minute)
+		require.ErrorIs(t, err, ErrInvalidResponse)
+
 		handler = func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = w.Write([]byte(`{"status":"success","data":{"result":[{"stream":{},"values":[["not-ns","msg"]]}]}}`))
 		}
 		_, err = c.QueryLokiLogs(context.Background(), `{job="a"}`, 10, time.Minute)
 		require.ErrorIs(t, err, ErrInvalidResponse)
+
+		// Negative entry timestamp rejected.
+		handler = func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"result":[{"stream":{},"values":[["-100","msg"]]}]}}`))
+		}
+		_, err = c.QueryLokiLogs(context.Background(), `{job="a"}`, 10, time.Minute)
+		require.ErrorIs(t, err, ErrInvalidResponse)
+
+		// Extreme clock / since boundaries clamp cleanly without UnixNano overflow.
+		s0, e0 := lokiQueryWindow(time.Date(1960, 1, 1, 0, 0, 0, 0, time.UTC), time.Hour)
+		require.Equal(t, int64(0), s0)
+		require.Equal(t, int64(0), e0)
+		s1, e1 := lokiQueryWindow(time.Date(2400, 1, 1, 0, 0, 0, 0, time.UTC), time.Hour)
+		require.Equal(t, maxLokiUnixSec*1e9, e1)
+		require.Equal(t, e1-int64(time.Hour), s1)
+		s2, e2 := lokiQueryWindow(fixedNow, 200*365*24*time.Hour)
+		require.Equal(t, int64(0), s2)
+		require.Equal(t, fixedNow.UnixNano(), e2)
 	})
 }
 
@@ -334,5 +383,11 @@ func TestActiveAlerts(t *testing.T) {
 		}
 		_, err = c.ActiveAlerts(context.Background())
 		require.ErrorIs(t, err, ErrHTTPStatus)
+
+		handler = func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`null`))
+		}
+		_, err = c.ActiveAlerts(context.Background())
+		require.ErrorIs(t, err, ErrInvalidResponse)
 	})
 }

@@ -77,7 +77,7 @@ type alertmanagerAlert struct {
 // QueryPrometheusInstant executes a PromQL instant query against Prometheus
 // /api/v1/query with bounded JSON decoding and sanitized error reporting.
 func (c *Client) QueryPrometheusInstant(ctx context.Context, promQL string) ([]InstantSample, error) {
-	if err := ctx.Err(); err != nil {
+	if err := c.ready(ctx); err != nil {
 		return nil, err
 	}
 	if c.endpoints.Prometheus == "" {
@@ -165,7 +165,10 @@ func parsePrometheusSample(metric map[string]string, pair []json.RawMessage) (In
 	}, true, nil
 }
 
-const maxUnixSeconds = 253402300799.0 // 9999-12-31T23:59:59Z
+const (
+	maxUnixSeconds = 253402300799.0 // 9999-12-31T23:59:59Z
+	maxLokiUnixSec = int64(9_223_372_036)
+)
 
 func parseUnixSeconds(raw json.RawMessage) (time.Time, error) {
 	var sec float64
@@ -176,10 +179,27 @@ func parseUnixSeconds(raw json.RawMessage) (time.Time, error) {
 	return time.Unix(int64(whole), int64(math.Round(frac*1e9))).UTC(), nil
 }
 
+func lokiQueryWindow(now time.Time, since time.Duration) (startNS, endNS int64) {
+	end := now.UTC()
+	maxTime := time.Unix(maxLokiUnixSec, 0).UTC()
+	epoch := time.Unix(0, 0).UTC()
+	if end.After(maxTime) {
+		end = maxTime
+	} else if end.Before(epoch) {
+		end = epoch
+	}
+	endNS = end.UnixNano()
+	startNS = endNS - int64(since)
+	if startNS < 0 || startNS > endNS {
+		startNS = 0
+	}
+	return startNS, endNS
+}
+
 // QueryLokiLogs executes a LogQL range query against Grafana Loki
 // /loki/api/v1/query_range and returns log entries sorted newest-first.
 func (c *Client) QueryLokiLogs(ctx context.Context, logQL string, limit int, since time.Duration) ([]LogEntry, error) {
-	if err := ctx.Err(); err != nil {
+	if err := c.ready(ctx); err != nil {
 		return nil, err
 	}
 	if c.endpoints.Loki == "" {
@@ -198,18 +218,17 @@ func (c *Client) QueryLokiLogs(ctx context.Context, logQL string, limit int, sin
 		since = DefaultLokiSince
 	}
 
-	end := c.now().UTC()
-	start := end.Add(-since)
+	startNS, endNS := lokiQueryWindow(c.now(), since)
 	targetURL := c.endpoints.Loki + "/loki/api/v1/query_range?query=" + url.QueryEscape(expr) +
 		"&limit=" + strconv.Itoa(limit) +
-		"&direction=backward&start=" + strconv.FormatInt(start.UnixNano(), 10) +
-		"&end=" + strconv.FormatInt(end.UnixNano(), 10)
+		"&direction=backward&start=" + strconv.FormatInt(startNS, 10) +
+		"&end=" + strconv.FormatInt(endNS, 10)
 
 	var env lokiRangeEnvelope
 	if err := c.doGETJSON(ctx, ComponentLoki, targetURL, &env); err != nil {
 		return nil, err
 	}
-	if env.Status != "" && env.Status != "success" {
+	if env.Status != "success" {
 		return nil, fmt.Errorf("%w: loki query returned non-success status", ErrInvalidResponse)
 	}
 
@@ -220,7 +239,7 @@ func (c *Client) QueryLokiLogs(ctx context.Context, logQL string, limit int, sin
 				continue
 			}
 			ns, parseErr := strconv.ParseInt(strings.TrimSpace(pair[0]), 10, 64)
-			if parseErr != nil {
+			if parseErr != nil || ns < 0 {
 				return nil, fmt.Errorf("%w: invalid loki entry timestamp", ErrInvalidResponse)
 			}
 			entries = append(entries, LogEntry{
@@ -230,7 +249,7 @@ func (c *Client) QueryLokiLogs(ctx context.Context, logQL string, limit int, sin
 			})
 		}
 	}
-	slices.SortFunc(entries, func(a, b LogEntry) int {
+	slices.SortStableFunc(entries, func(a, b LogEntry) int {
 		return b.Timestamp.Compare(a.Timestamp)
 	})
 	if len(entries) > limit {
@@ -242,7 +261,7 @@ func (c *Client) QueryLokiLogs(ctx context.Context, logQL string, limit int, sin
 // ActiveAlerts retrieves active alerts from Alertmanager /api/v2/alerts,
 // filtering to active alerts sorted newest-first.
 func (c *Client) ActiveAlerts(ctx context.Context) ([]Alert, error) {
-	if err := ctx.Err(); err != nil {
+	if err := c.ready(ctx); err != nil {
 		return nil, err
 	}
 	if c.endpoints.Alertmanager == "" {
@@ -253,6 +272,9 @@ func (c *Client) ActiveAlerts(ctx context.Context) ([]Alert, error) {
 	var raw []alertmanagerAlert
 	if err := c.doGETJSON(ctx, ComponentAlertmanager, targetURL, &raw); err != nil {
 		return nil, err
+	}
+	if raw == nil {
+		return nil, fmt.Errorf("%w: alertmanager response must be a json array", ErrInvalidResponse)
 	}
 
 	alerts := make([]Alert, 0, len(raw))
@@ -283,7 +305,7 @@ func (c *Client) ActiveAlerts(ctx context.Context) ([]Alert, error) {
 			Annotations: maps.Clone(item.Annotations),
 		})
 	}
-	slices.SortFunc(alerts, func(a, b Alert) int {
+	slices.SortStableFunc(alerts, func(a, b Alert) int {
 		if c := b.StartsAt.Compare(a.StartsAt); c != 0 {
 			return c
 		}
@@ -299,6 +321,9 @@ func validateQueryExpr(expr string) (string, error) {
 	}
 	if len(trimmed) > maxQueryLength {
 		return "", fmt.Errorf("%w: expression exceeds %d bytes", ErrInvalidQuery, maxQueryLength)
+	}
+	if strings.ContainsRune(trimmed, '\x00') {
+		return "", fmt.Errorf("%w: expression must not contain NUL bytes", ErrInvalidQuery)
 	}
 	return trimmed, nil
 }

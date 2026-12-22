@@ -39,11 +39,13 @@ node_memory_MemAvailable_bytes 250000
 node_load1 1.256
 node_load5 0.901
 node_load15 0.504
-node_cpu_seconds_total{cpu="0",other_mode="idle",mode="user"} 30 1700000000000
-node_cpu_seconds_total{cpu="0",mode="system"} 10
+node_cpu_seconds_total{cpu="0",desc="foo}bar,mode=\"idle\"",other_mode="idle",mode="user"} 30 1700000000000
+node_cpu_seconds_total{cpu="0",desc="esc\\",mode="system"} 10
 node_cpu_seconds_total{cpu="0",mode="idle"} 55
 node_cpu_seconds_total{cpu="0",mode="iowait"} 5
 node_cpu_seconds_total{cpu="0",mode="broken" 99
+node_load1 -5
+node_load1 1.256
 node_ignored_line_without_value
 node_bad_float{foo="bar"} notanumber
 {missing_name="1"} 5
@@ -178,12 +180,27 @@ func TestReadHostStatsProcFSBranches(t *testing.T) {
 		_, err = emptyClient.ReadHostStats(context.Background())
 		require.ErrorIs(t, err, ErrHostStatsUnavailable)
 
-		// Missing stat cpu line & cpuModeLabel helper edge cases.
+		// Missing stat cpu line, overflow stat, negative loadavg, and parser helper edge cases.
 		_, ok := parseProcStatCPU([]byte("intr 1 2 3 4 5\n"))
 		require.False(t, ok)
+		_, ok = parseProcStatCPU([]byte("cpu 18446744073709551615 10 0 100 0\n"))
+		require.False(t, ok)
+		_, _, _, ok = parseProcLoadavg([]byte("-0.5 0.4 0.3 1/50 9\n"))
+		require.False(t, ok)
+		_, _, _, ok = parsePromMetricLine("# comment")
+		require.False(t, ok)
+		_, _, _, ok = parsePromMetricLine("node_only_one_field")
+		require.False(t, ok)
+		_, _, _, ok = parsePromMetricLine(`{missing="1"} 5`)
+		require.False(t, ok)
+		_, _, _, ok = parsePromMetricLine(`node_x{a="unterminated`)
+		require.False(t, ok)
 		require.Equal(t, "", cpuModeLabel(`mode="unterminated`))
+		require.Equal(t, "", cpuModeLabel(`mode=unquoted`))
+		require.Equal(t, "", cpuModeLabel(`noequals`))
 		require.Equal(t, "", cpuModeLabel(`other="x"`))
 		require.Equal(t, "", cpuModeLabel(`other_mode=""`))
+		require.Equal(t, "user", cpuModeLabel(`desc="a,mode=\"idle\"",mode="user"`))
 
 		// Only loadavg present (MemTotalBytes == 0 branch in finalizeHostStats).
 		loadOnlyDir := writeProcFixtures(t, "", "0.50 0.40 0.30 1/50 9\n", "")

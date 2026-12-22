@@ -3,7 +3,6 @@ package lgtmclient
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"sync"
@@ -47,7 +46,7 @@ type componentProbeSpec struct {
 // component's canonical readiness/health path, bounded response draining, and
 // short-TTL singleflight-safe caching to prevent dashboard stampedes.
 func (c *Client) ProbeStack(ctx context.Context) (StackHealth, error) {
-	if err := ctx.Err(); err != nil {
+	if err := c.ready(ctx); err != nil {
 		return StackHealth{}, err
 	}
 	if c.cacheTTL == 0 {
@@ -91,6 +90,8 @@ func (c *Client) runProbeInflight(ctx context.Context, call *probeCall) (StackHe
 			c.probeCache = cloneStackHealth(call.result)
 			c.probeCacheValid = true
 			c.probeCacheExpires = c.now().Add(c.cacheTTL)
+		} else if !completed {
+			call.leaderCanceled = true
 		}
 		c.probeMu.Unlock()
 		close(call.done)
@@ -160,10 +161,12 @@ func (c *Client) probeComponent(ctx context.Context, spec componentProbeSpec) Co
 			CheckedAt:  c.now().UTC(),
 		}
 	}
+	c.applyHeaders(req)
 
 	resp, err := c.httpClient.Do(req) //nolint:gosec // targetURL and dialer are validated by urlguard
-	elapsed := max(c.now().Sub(start), 0)
-	checkedAt := c.now().UTC()
+	doneAt := c.now()
+	elapsed := max(doneAt.Sub(start), 0)
+	checkedAt := doneAt.UTC()
 	latencyMs := round2(float64(elapsed.Microseconds()) / 1000.0)
 
 	if err != nil {
@@ -171,6 +174,7 @@ func (c *Client) probeComponent(ctx context.Context, spec componentProbeSpec) Co
 		if resp != nil {
 			statusCode = resp.StatusCode
 			if resp.Body != nil {
+				drainBounded(resp.Body, c.errorDrainLimit())
 				_ = resp.Body.Close()
 			}
 		}
@@ -185,8 +189,7 @@ func (c *Client) probeComponent(ctx context.Context, spec componentProbeSpec) Co
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	drainCap := min(c.maxResponseBytes, int64(maxProbeDrainBytes))
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, drainCap))
+	drainBounded(resp.Body, c.errorDrainLimit())
 
 	healthy := resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
 	errMsg := ""

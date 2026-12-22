@@ -287,3 +287,57 @@ func TestProbeComponentInvalidMethodBranch(t *testing.T) {
 	require.False(t, health.AllHealthy)
 	require.Equal(t, "invalid request", health.Components[0].Error)
 }
+
+func TestProbeStackLeaderPanicAllowsWaiterRecoveryAndForwardsHeaders(t *testing.T) {
+	var seenAuth atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth.Store(r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	// Leader goroutine panics on the 3rd clock call (probeAll CheckedAt after probeComponent
+	// finishes its 2 clock reads); runProbeInflight's defer marks leaderCanceled so the waiter
+	// retries cleanly and succeeds while forwarding WithHeaders.
+	var calls atomic.Int32
+	panicStarted := make(chan struct{})
+	releasePanic := make(chan struct{})
+	c, err := New(
+		Endpoints{Prometheus: srv.URL},
+		WithAllowPrivateNetworks(true),
+		WithCacheTTL(5*time.Second),
+		WithHeaders(http.Header{"Authorization": {"Bearer probe-secret-xyz"}}),
+		WithClock(func() time.Time {
+			if calls.Add(1) == 3 {
+				close(panicStarted)
+				<-releasePanic
+				panic("simulated clock panic")
+			}
+			return time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+		}),
+	)
+	require.NoError(t, err)
+
+	leaderPanicked := make(chan any, 1)
+	go func() {
+		defer func() { leaderPanicked <- recover() }()
+		_, _ = c.ProbeStack(context.Background())
+	}()
+
+	<-panicStarted
+
+	waiterRes := make(chan StackHealth, 1)
+	waiterErr := make(chan error, 1)
+	go func() {
+		h, pErr := c.ProbeStack(context.Background())
+		waiterRes <- h
+		waiterErr <- pErr
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	close(releasePanic)
+	require.Equal(t, "simulated clock panic", <-leaderPanicked)
+	require.NoError(t, <-waiterErr)
+	require.True(t, (<-waiterRes).AllHealthy)
+	require.Equal(t, "Bearer probe-secret-xyz", seenAuth.Load())
+}
