@@ -9,6 +9,9 @@
 //   - featureflag.Store (go-libs) via FeatureFlagStore
 //   - idempotency.Store (go-libs) via IdempotencyStore
 //   - revocation.Backend + revocation.SubjectRevocationStore (go-libs) via RevocationStore
+//   - runtimesettings.Source (go-libs) plus writable CRUD via RuntimeSettingsStore
+//   - single-use SHA-256-hashed TTL OAuth state persistence via OAuthStateStore
+//   - atomic global and per-user cache-eviction epoch counters via CacheEpochStore
 //
 // In addition, Connect and Ping provide configurable MongoDB v2 client bootstrap and
 // health checking, and MetricsMonitor provides generic event.CommandMonitor and

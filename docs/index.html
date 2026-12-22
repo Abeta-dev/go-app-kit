@@ -1234,7 +1234,7 @@
           <div class="stat-lbl">Vulnerabilities (govulncheck)</div>
         </div>
         <div class="stat-card">
-          <div class="stat-val">13</div>
+          <div class="stat-val">15</div>
           <div class="stat-lbl">Core Enterprise Modules</div>
         </div>
         <div class="stat-card">
@@ -1370,6 +1370,20 @@
           </div>
           <div class="module-item">
             <div class="module-item-top">
+              <span class="module-name">lgtmclient</span>
+              <span class="module-cov">100.0%</span>
+            </div>
+            <div class="module-summary">SSRF-hardened LGTM stack health prober, PromQL/LogQL/Alertmanager query client, and node_exporter + Linux procfs host metrics reader atop go-libs/urlguard.</div>
+          </div>
+          <div class="module-item">
+            <div class="module-item-top">
+              <span class="module-name">upload</span>
+              <span class="module-cov">100.0%</span>
+            </div>
+            <div class="module-summary">Staged secure upload pipeline atop go-libs/fileguard with R2-safe POST/PUT presigning, TOCTOU-safe promotion, AV scan worker, and fail-closed legal-hold GC.</div>
+          </div>
+          <div class="module-item">
+            <div class="module-item-top">
               <span class="module-name">privacy</span>
               <span class="module-cov">100.0%</span>
             </div>
@@ -1433,21 +1447,21 @@
     </div>
   </section>
 
-  <!-- 13 Interactive Feature Cards + Companion Spotlight -->
+  <!-- 15 Interactive Feature Cards + Companion Spotlight -->
   <section id="features" class="container" style="padding: 40px 0;">
     <div class="section-head">
       <h2>Core Business Accelerators</h2>
-      <p>Twelve hardened enterprise packages architected for zero data races, high concurrency, and direct statutory companion composition.</p>
+      <p>Fifteen hardened enterprise packages architected for zero data races, high concurrency, and direct statutory companion composition.</p>
     </div>
 
     <!-- Filter & Search Bar -->
     <div class="filter-bar">
-      <input type="text" id="featSearch" class="search-input" aria-label="Search capabilities, algorithms, and exported types" placeholder="🔍 Search capabilities, algorithms, exported types (e.g. GSTIN, SKIP LOCKED, Money, BOM, PresignGet, LeaseStore, DryRun, ClamAV, OpenGraph)...">
+      <input type="text" id="featSearch" class="search-input" aria-label="Search capabilities, algorithms, and exported types" placeholder="🔍 Search capabilities, algorithms, exported types (e.g. GSTIN, SKIP LOCKED, Money, BOM, PresignGet, LeaseStore, DryRun, ClamAV, OpenGraph, LGTM, Stage, Erasure)...">
       <div class="category-pills">
-        <button class="pill-btn active" onclick="filterFeat('all', this)">All (13 Modules + Companion)</button>
-        <button class="pill-btn" onclick="filterFeat('persistence', this)">Persistence &amp; Security (outbox, audit, storage, avscan, mongo, storage/s3)</button>
+        <button class="pill-btn active" onclick="filterFeat('all', this)">All (15 Modules + Companion)</button>
+        <button class="pill-btn" onclick="filterFeat('persistence', this)">Persistence &amp; Security (outbox, audit, storage, avscan, upload, mongo, storage/s3)</button>
         <button class="pill-btn" onclick="filterFeat('messaging', this)">Messaging, Documents &amp; Previews (notifications, pdf, linkpreview)</button>
-        <button class="pill-btn" onclick="filterFeat('export', this)">Streaming, Migration &amp; Scheduling (export, dataport, scheduler)</button>
+        <button class="pill-btn" onclick="filterFeat('export', this)">Streaming, Ops &amp; Scheduling (export, dataport, scheduler, lgtmclient)</button>
         <button class="pill-btn" onclick="filterFeat('fintech', this)">Statutory Companion (go-fintech-india)</button>
       </div>
     </div>
@@ -1822,7 +1836,67 @@
         </div>
       </div>
 
-      <!-- 13. privacy -->
+      <!-- 13. lgtmclient -->
+      <div class="feat-card" data-cat="export" data-keywords="lgtmclient prometheus loki tempo alertmanager grafana otel pyroscope node_exporter procfs health probe promql logql alerts ssrf urlguard">
+        <div>
+          <div class="feat-header">
+            <div class="feat-title-group">
+              <div class="feat-icon">📡</div>
+              <div>
+                <div class="feat-name">lgtmclient</div>
+              </div>
+            </div>
+            <span class="feat-badge">100.0% Coverage</span>
+          </div>
+          <div class="feat-import">
+            <span>import "github.com/abeta-dev/go-app-kit/lgtmclient"</span>
+          </div>
+          <p class="feat-desc">
+            SSRF-hardened LGTM stack health prober, bounded PromQL/LogQL/Alertmanager query client, and <code>node_exporter</code> + Linux procfs host metrics reader atop <code>go-libs/urlguard</code>.
+          </p>
+          <ul class="feat-highlights">
+            <li><strong>SSRF-Safe Default &amp; Internal Opt-In:</strong> Validates all endpoints with <code>urlguard</code> and blocks redirects; opt in via <code>WithAllowPrivateNetworks(true)</code> for VPC, Docker, or loopback stacks.</li>
+            <li><strong>Stampede-Free Concurrent Probing:</strong> <code>ProbeStack</code> probes all configured components concurrently with bounded response draining and singleflight short-TTL caching (<code>WithCacheTTL</code>).</li>
+            <li><strong>Bounded Queries &amp; Portable Host Stats:</strong> Runs <code>QueryPrometheusInstant</code>, <code>QueryLokiLogs</code>, <code>ActiveAlerts</code>, and <code>ReadHostStats</code> (scraping <code>NodeExporter</code> with kernel-confined <code>WithProcRoot</code> fallback).</li>
+          </ul>
+        </div>
+        <div class="feat-action">
+          <span style="font-size: 0.8rem; color: var(--text-muted);">LGTM Stack Prober &amp; Client</span>
+          <button class="feat-btn" onclick="selectCodeTab(0)">View Code ➔</button>
+        </div>
+      </div>
+
+      <!-- 14. upload -->
+      <div class="feat-card" data-cat="persistence" data-keywords="upload staged pipeline fileguard presign post put r2 toctou promote avscan quarantine gc legal hold">
+        <div>
+          <div class="feat-header">
+            <div class="feat-title-group">
+              <div class="feat-icon">🛡️</div>
+              <div>
+                <div class="feat-name">upload</div>
+              </div>
+            </div>
+            <span class="feat-badge">100.0% Coverage</span>
+          </div>
+          <div class="feat-import">
+            <span>import "github.com/abeta-dev/go-app-kit/upload"</span>
+          </div>
+          <p class="feat-desc">
+            Generic staged secure upload pipeline built atop <code>go-libs/fileguard</code> with R2-safe presigning, TOCTOU-safe promotion, AV scanning, and legal-hold GC.
+          </p>
+          <ul class="feat-highlights">
+            <li><strong>Two-Phase Staging &amp; R2 Fallback:</strong> <code>Pipeline.Stage</code> issues isolated staging keys via <code>PresignPost</code> or Content-Length-bound <code>PresignPutWithLength</code> fallback.</li>
+            <li><strong>Deep Content Verification &amp; Promotion:</strong> <code>Pipeline.Complete</code> enforces <code>fileguard.Verifier</code>, constant-time SHA-256 checks, optional <code>MetadataStripper</code>, and atomic <code>Promote</code>.</li>
+            <li><strong>Fail-Closed Scan &amp; Legal-Hold GC:</strong> <code>ScanWorker.ProcessScan</code> quarantines/deletes infected payloads while <code>GCWorker.RunOnce</code> consults <code>LegalHoldChecker</code> fail-closed before every deletion.</li>
+          </ul>
+        </div>
+        <div class="feat-action">
+          <span style="font-size: 0.8rem; color: var(--text-muted);">Staged Secure Uploads &amp; GC</span>
+          <button class="feat-btn" onclick="selectCodeTab(0)">View Code ➔</button>
+        </div>
+      </div>
+
+      <!-- 15. privacy -->
       <div class="feat-card" data-cat="audit" data-keywords="privacy dpdp gdpr portability export json zip secret leak legal hold erasure pseudonymize hard delete idempotent">
         <div>
           <div class="feat-header">
@@ -1853,7 +1927,7 @@
       </div>
 
       <!-- Optional submodule: mongo -->
-      <div class="feat-card" data-cat="persistence" data-keywords="mongo mongodb mongo-driver lease scheduler outbox audit revocation idempotency featureflag connect ping metrics monitor multi-replica submodule">
+      <div class="feat-card" data-cat="persistence" data-keywords="mongo mongodb mongo-driver lease scheduler outbox audit revocation runtimesettings oauthstate cacheepoch idempotency featureflag connect ping metrics monitor multi-replica submodule">
         <div>
           <div class="feat-header">
             <div class="feat-title-group">
@@ -1872,7 +1946,7 @@
           </p>
           <ul class="feat-highlights">
             <li><strong>Multi-Replica Leases &amp; Outbox:</strong> <code>LeaseStore</code> (<code>scheduler.LeaseStore</code>/<code>LeaseRenewer</code>) and fenced <code>OutboxStore</code> with <code>DedupeKey</code> &amp; <code>EnqueueCoalesceAppend</code> (<code>$push</code>/<code>$slice</code>), <code>CancelPendingBy*</code>, <code>OldestDuePendingAt</code>, and <code>Reschedule</code>.</li>
-            <li><strong>Audit, Revocations, Idempotency &amp; Flags:</strong> Append-only <code>AuditStore</code> (<code>AppendWithRetry</code>, reverse-chronological <code>ListFiltered</code>), monotonic TTL <code>RevocationStore</code> (<code>revocation.Backend</code> + <code>SubjectRevocationStore</code>), <code>IdempotencyStore</code>, <code>FeatureFlagStore</code>, and <code>IsDuplicateKey</code>/<code>IsNotFound</code>.</li>
+            <li><strong>Audit, Revocations, Settings, OAuth &amp; Epochs:</strong> Append-only <code>AuditStore</code> (<code>AppendWithRetry</code>, reverse-chronological <code>ListFiltered</code>), monotonic TTL <code>RevocationStore</code>, <code>RuntimeSettingsStore</code> (<code>runtimesettings.Source</code> + CRUD), single-use SHA-256 TTL <code>OAuthStateStore</code>, atomic <code>CacheEpochStore</code>, <code>IdempotencyStore</code>, <code>FeatureFlagStore</code>, and <code>IsDuplicateKey</code>/<code>IsNotFound</code>.</li>
             <li><strong>Client Bootstrap &amp; Telemetry:</strong> Configurable <code>Connect</code>/<code>Ping</code> client factory and generic <code>MetricsMonitor</code> (<code>CommandMonitor</code> + <code>PoolMonitor</code> latency buckets and CMAP pool gauges via immutable <code>MetricsSnapshot</code>).</li>
           </ul>
         </div>
@@ -2555,6 +2629,18 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
           <tr>
+            <td><strong><code>lgtmclient</code></strong></td>
+            <td>SSRF-hardened LGTM stack health prober, PromQL/LogQL/Alertmanager query client &amp; <code>node_exporter</code>/procfs host metrics reader</td>
+            <td><code>go-libs/urlguard</code></td>
+            <td><span class="badge-pill badge-green">100.0%</span></td>
+          </tr>
+          <tr>
+            <td><strong><code>upload</code></strong></td>
+            <td>Staged secure upload pipeline (<code>Pipeline</code>, <code>ScanWorker</code>, <code>GCWorker</code>) with R2-safe POST/PUT presigning, TOCTOU-safe promotion &amp; fail-closed legal-hold GC</td>
+            <td><code>go-libs/fileguard</code></td>
+            <td><span class="badge-pill badge-green">100.0%</span></td>
+          </tr>
+          <tr>
             <td><strong><code>privacy</code></strong></td>
             <td>Zero-dependency DPDP/GDPR portability exporter (JSON/ZIP, secret-leak audit guard, <code>MaxBytes</code> cap) &amp; fail-closed legal-hold idempotent erasure orchestrator</td>
             <td>Zero external</td>
@@ -2615,6 +2701,8 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
             <li><a href="#features">dataport (CSV Migration FSM)</a></li>
             <li><a href="#features">avscan (ClamAV Malware)</a></li>
             <li><a href="#features">linkpreview (SSRF Previews)</a></li>
+            <li><a href="#features">lgtmclient (LGTM Stack Client)</a></li>
+            <li><a href="#features">upload (Staged Uploads &amp; GC)</a></li>
             <li><a href="#features">privacy (DPDP/GDPR)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (Companion) ↗</a></li>
           </ul>
@@ -2625,7 +2713,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <ul>
             <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (64 Packages · v0.19.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (27 Domain Files · v0.14.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (13 Core + 2 PG Adapters · v0.20.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (15 Core + 2 PG Adapters · v0.20.0)</a></li>
             <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.7.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>
