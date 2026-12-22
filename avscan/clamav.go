@@ -341,6 +341,9 @@ func classifyTransportErr(ctx context.Context, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
+	if errors.Is(err, ErrScannerUnavailable) {
+		return err
+	}
 	return fmt.Errorf("%w: %w", ErrScannerUnavailable, err)
 }
 
@@ -365,8 +368,15 @@ func writeFull(w io.Writer, data []byte) error {
 	return nil
 }
 
+// readClamResponse reads a NUL-terminated response for z-prefixed clamd
+// commands (zPING, zINSTREAM) up to MaxResponseBytes. Reaching io.EOF before
+// observing the mandatory NUL terminator fails closed with
+// ErrScannerUnavailable wrapping io.ErrUnexpectedEOF so truncated TCP drops
+// cannot pass as clean or misclassify as ErrInvalidResponse. Any trailing
+// bytes observed after the NUL terminator fail closed with ErrInvalidResponse.
 func readClamResponse(r io.Reader) (string, error) {
-	buf := make([]byte, 0, 128)
+	var stackBuf [128]byte
+	buf := stackBuf[:0]
 	var tmp [128]byte
 	emptyReads := 0
 	for {
@@ -376,6 +386,9 @@ func readClamResponse(r io.Reader) (string, error) {
 			chunk := tmp[:n]
 			idx := bytes.IndexByte(chunk, 0)
 			if idx >= 0 {
+				if idx+1 < n {
+					return "", fmt.Errorf("%w: unexpected trailing bytes after clamd NUL terminator", ErrInvalidResponse)
+				}
 				chunk = chunk[:idx]
 			}
 			if len(buf)+len(chunk) > MaxResponseBytes {
@@ -383,11 +396,14 @@ func readClamResponse(r io.Reader) (string, error) {
 			}
 			buf = append(buf, chunk...)
 			if idx >= 0 {
+				if err != nil && !errors.Is(err, io.EOF) {
+					return "", err
+				}
 				return strings.TrimSpace(string(buf)), nil
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			return strings.TrimSpace(string(buf)), nil
+			return "", fmt.Errorf("%w: %w before clamd NUL terminator", ErrScannerUnavailable, io.ErrUnexpectedEOF)
 		}
 		if err != nil {
 			return "", err
