@@ -290,8 +290,15 @@ func (r *revocationMemoryFake) insertOne(context.Context, any) error { return ni
 func (r *revocationMemoryFake) findOneAndUpdate(context.Context, any, any, bson.D, any) (bool, error) {
 	return false, nil
 }
+func (r *revocationMemoryFake) findOneAndUpsert(context.Context, any, any, any) (bool, error) {
+	return false, nil
+}
+func (r *revocationMemoryFake) findOneAndDelete(context.Context, any, any) (bool, error) {
+	return false, nil
+}
 func (r *revocationMemoryFake) deleteMany(context.Context, any) (int64, error)      { return 0, nil }
 func (r *revocationMemoryFake) find(context.Context, any, bson.D, int64, any) error { return nil }
+func (r *revocationMemoryFake) createIndexes(context.Context, []indexSpec) error    { return nil }
 
 func (r *revocationMemoryFake) findOne(_ context.Context, filter any, _ bson.D, out any) (bool, error) {
 	f := filter.(bson.D)
