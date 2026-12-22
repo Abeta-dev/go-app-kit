@@ -34,10 +34,16 @@ type collection interface {
 	updateOne(ctx context.Context, filter, update any, upsert bool) (int64, error)
 	// findOneAndUpdate atomically updates the first match and decodes the post-image into out.
 	findOneAndUpdate(ctx context.Context, filter, update any, sort bson.D, out any) (bool, error)
+	// findOneAndUpsert atomically updates or inserts a matching document and decodes the post-image into out.
+	findOneAndUpsert(ctx context.Context, filter, update any, out any) (bool, error)
+	// findOneAndDelete atomically deletes the first matching document and decodes it into out.
+	findOneAndDelete(ctx context.Context, filter any, out any) (bool, error)
 	// deleteOne reports how many documents were removed.
 	deleteOne(ctx context.Context, filter any) (int64, error)
 	// deleteMany reports how many documents were removed.
 	deleteMany(ctx context.Context, filter any) (int64, error)
+	// createIndexes creates the given index specifications idempotently.
+	createIndexes(ctx context.Context, specs []indexSpec) error
 }
 
 // driverCollection adapts *mongo.Collection to the collection seam.
@@ -81,6 +87,21 @@ func (d driverCollection) findOneAndUpdate(ctx context.Context, filter, update a
 	}
 	err := d.c.FindOneAndUpdate(ctx, filter, update, opts).Decode(out)
 	return foundOrErr(err)
+}
+
+func (d driverCollection) findOneAndUpsert(ctx context.Context, filter, update any, out any) (bool, error) {
+	opts := options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)
+	err := d.c.FindOneAndUpdate(ctx, filter, update, opts).Decode(out)
+	return foundOrErr(err)
+}
+
+func (d driverCollection) findOneAndDelete(ctx context.Context, filter any, out any) (bool, error) {
+	err := d.c.FindOneAndDelete(ctx, filter).Decode(out)
+	return foundOrErr(err)
+}
+
+func (d driverCollection) createIndexes(ctx context.Context, specs []indexSpec) error {
+	return ensureIndexes(ctx, d.c, specs)
 }
 
 func (d driverCollection) deleteOne(ctx context.Context, filter any) (int64, error) {
