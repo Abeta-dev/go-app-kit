@@ -556,7 +556,9 @@ func TestStore_DedupeSavepointInsideCallerTx(t *testing.T) {
 	beginErr := errors.New("savepoint begin failed")
 	txBeginFail := &mockPGXTx{beginErr: beginErr}
 	sBeginFail, _ := pgstore.NewStore(txBeginFail, pgstore.WithDedupeKeySupport(true))
-	assert.ErrorIs(t, sBeginFail.MarkFailed(ctx, id, "x", next, false, tok), beginErr)
+	errBegin := sBeginFail.MarkFailed(ctx, id, "x", next, false, tok)
+	assert.ErrorIs(t, errBegin, beginErr)
+	assert.Contains(t, errBegin.Error(), "begin savepoint")
 
 	commitErr := errors.New("release savepoint failed")
 	txCommitFail := &mockPGXTx{
@@ -566,7 +568,9 @@ func TestStore_DedupeSavepointInsideCallerTx(t *testing.T) {
 		},
 	}
 	sCommitFail, _ := pgstore.NewStore(txCommitFail, pgstore.WithDedupeKeySupport(true))
-	assert.ErrorIs(t, sCommitFail.MarkFailed(ctx, id, "x", next, false, tok), commitErr)
+	errCommit := sCommitFail.MarkFailed(ctx, id, "x", next, false, tok)
+	assert.ErrorIs(t, errCommit, commitErr)
+	assert.Contains(t, errCommit.Error(), "release savepoint")
 
 	rbErr := errors.New("rollback savepoint failed")
 	txRBFail := &mockPGXTx{
@@ -578,9 +582,14 @@ func TestStore_DedupeSavepointInsideCallerTx(t *testing.T) {
 	sRBFail, _ := pgstore.NewStore(txRBFail, pgstore.WithDedupeKeySupport(true))
 	joinedErr := sRBFail.MarkFailed(ctx, id, "x", next, false, tok)
 	assert.ErrorIs(t, joinedErr, rbErr)
+	assert.Contains(t, joinedErr.Error(), "rollback savepoint")
+	var primaryPgErr *pgconn.PgError
+	require.ErrorAs(t, joinedErr, &primaryPgErr)
+	assert.Equal(t, "23505", primaryPgErr.Code)
 	assert.Len(t, txRBFail.execQueries, 1, "must not run fallback after savepoint rollback error")
 
-	// Non-23505 error & ErrLeaseExpired roll back savepoint cleanly without running fallback.
+	// ErrLeaseExpired and non-23505 DB errors roll back savepoint cleanly without running fallback,
+	// preserving caller tx usability (tx.aborted == false).
 	txLeaseExp := &mockPGXTx{
 		execFunc: func(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
 			return pgconn.NewCommandTag("UPDATE 0"), nil
@@ -590,4 +599,19 @@ func TestStore_DedupeSavepointInsideCallerTx(t *testing.T) {
 	assert.ErrorIs(t, sLeaseExp.Reschedule(ctx, id, next, "stale", tok), outbox.ErrLeaseExpired)
 	assert.Equal(t, 1, txLeaseExp.rollbackCnt)
 	assert.False(t, txLeaseExp.aborted)
+
+	serializationErr := &pgconn.PgError{Code: "40001", Message: "could not serialize access"}
+	txNonUnique := &mockPGXTx{
+		execFunc: func(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
+			return pgconn.CommandTag{}, serializationErr
+		},
+	}
+	sNonUnique, _ := pgstore.NewStore(txNonUnique, pgstore.WithDedupeKeySupport(true))
+	errNonUnique := sNonUnique.MarkFailed(ctx, id, "x", next, false, tok)
+	var gotNonUnique *pgconn.PgError
+	require.ErrorAs(t, errNonUnique, &gotNonUnique)
+	assert.Equal(t, "40001", gotNonUnique.Code)
+	assert.Equal(t, 1, txNonUnique.rollbackCnt)
+	assert.False(t, txNonUnique.aborted)
+	assert.Len(t, txNonUnique.execQueries, 1, "non-23505 DB error must not invoke dedupe-clearing fallback")
 }

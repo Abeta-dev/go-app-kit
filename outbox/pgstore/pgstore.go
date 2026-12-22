@@ -396,12 +396,12 @@ func execFencedInSavepoint(
 ) error {
 	sp, err := tx.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("%s: %w", opErrPrefix, err)
+		return fmt.Errorf("%s: begin savepoint: %w", opErrPrefix, err)
 	}
 	err = execFencedOn(ctx, sp, opErrPrefix, primary, baseArgs, leaseToken)
 	if err == nil {
 		if commitErr := sp.Commit(ctx); commitErr != nil {
-			return fmt.Errorf("%s: %w", opErrPrefix, commitErr)
+			return fmt.Errorf("%s: release savepoint: %w", opErrPrefix, commitErr)
 		}
 		return nil
 	}
@@ -409,7 +409,7 @@ func execFencedInSavepoint(
 	rbErr := sp.Rollback(rbCtx)
 	cancel()
 	if rbErr != nil {
-		return errors.Join(err, fmt.Errorf("%s: %w", opErrPrefix, rbErr))
+		return errors.Join(err, fmt.Errorf("%s: rollback savepoint: %w", opErrPrefix, rbErr))
 	}
 	if isUniqueViolation(err) {
 		return execFencedOn(ctx, tx, opErrPrefix, fallback, baseArgs, leaseToken)

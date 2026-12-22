@@ -697,9 +697,7 @@ func (s *spyCrossBucketStore) CopyFromStore(ctx context.Context, src Store, srcK
 	}
 	dstMeta := cloneObjectMeta(obj.meta)
 	dstMeta.Key = dstKey
-	if s.defaultCC != "" {
-		dstMeta.CacheControl = s.defaultCC
-	}
+	dstMeta.CacheControl = s.defaultCC
 	s.mu.Lock()
 	s.objects[dstKey] = storedObject{
 		meta: dstMeta,
@@ -944,6 +942,23 @@ func TestCacheControl_Put_CopyWithOptions_And_CrossBucketPromote(t *testing.T) {
 		fbInfo, err := scoped.Promote(ctx, "private/stage/fallback.txt", "public/live/fallback.txt", "")
 		if err != nil || fbInfo.CacheControl != "" || privSpy.getCalls != 2 {
 			t.Fatalf("expected private->public with unset default to clear CacheControl: info=%+v get=%d err=%v", fbInfo, privSpy.getCalls, err)
+		}
+
+		// Zero-RAM CrossBucketCopier fast path for private -> public with unset destination default
+		// MUST clear source private Cache-Control without streaming payload bytes.
+		pubSpy.canCopy = true
+		pubCopyCallsBefore := pubSpy.copyCalls
+		privGetCallsBefore := privSpy.getCalls
+		_, _ = scoped.Put(ctx, PutInput{
+			Key:          "private/stage/fast-unset.txt",
+			ContentType:  "text/plain",
+			CacheControl: "private, no-store",
+			Body:         strings.NewReader("fast-unset"),
+		})
+		fastUnsetInfo, err := scoped.Promote(ctx, "private/stage/fast-unset.txt", "public/live/fast-unset.txt", "")
+		if err != nil || fastUnsetInfo.CacheControl != "" || pubSpy.copyCalls != pubCopyCallsBefore+1 || privSpy.getCalls != privGetCallsBefore {
+			t.Fatalf("private->public zero-RAM fast path with unset default must clear CacheControl without streaming: info=%+v copy=%d->%d get=%d->%d err=%v",
+				fastUnsetInfo, pubCopyCallsBefore, pubSpy.copyCalls, privGetCallsBefore, privSpy.getCalls, err)
 		}
 
 		// Cross-scope public -> private when dstStore has NO default CacheControl MUST NOT inherit

@@ -2,6 +2,7 @@ package mongo
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"strings"
@@ -238,18 +239,39 @@ func (s *OutboxStore) CancelPendingBySubject(ctx context.Context, aggregateType,
 	})
 }
 
+func hasExactBSONLength(raw []byte) bool {
+	return len(raw) >= 5 && int(binary.LittleEndian.Uint32(raw[:4])) == len(raw)
+}
+
+func validatedDocElements(doc bson.Raw) ([]bson.RawElement, error) {
+	if !hasExactBSONLength(doc) || doc.Validate() != nil {
+		return nil, ErrUnsafeFilter
+	}
+	return doc.Elements()
+}
+
+func validatedArrayValues(arr bson.RawArray) ([]bson.RawValue, error) {
+	if !hasExactBSONLength(arr) || arr.Validate() != nil {
+		return nil, ErrUnsafeFilter
+	}
+	return arr.Values()
+}
+
 func validateCancelRawLogical(val bson.RawValue, depth int) error {
-	arr, ok := val.ArrayOK()
-	if !ok {
+	if depth > maxCancelFilterDepth {
 		return ErrUnsafeFilter
 	}
-	items, err := arr.Values()
+	arr, ok := val.ArrayOK()
+	if !ok || len(arr) != len(val.Value) {
+		return ErrUnsafeFilter
+	}
+	items, err := validatedArrayValues(arr)
 	if err != nil || len(items) == 0 {
 		return ErrUnsafeFilter
 	}
 	for _, item := range items {
 		sub, ok := item.DocumentOK()
-		if !ok {
+		if !ok || len(sub) != len(item.Value) {
 			return ErrUnsafeFilter
 		}
 		if err := validateCancelRawDoc(sub, depth); err != nil {
@@ -275,6 +297,40 @@ func validateCancelRawElem(elem bson.RawElement, depth int) error {
 	return validateCancelRawValue(val, depth+1)
 }
 
+func validateCancelRawEmbeddedDoc(val bson.RawValue, depth int) error {
+	sub, ok := val.DocumentOK()
+	if !ok || len(sub) != len(val.Value) {
+		return ErrUnsafeFilter
+	}
+	elems, err := validatedDocElements(sub)
+	if err != nil {
+		return ErrUnsafeFilter
+	}
+	for _, elem := range elems {
+		if err := validateCancelRawElem(elem, depth); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateCancelRawArray(val bson.RawValue, depth int) error {
+	arr, ok := val.ArrayOK()
+	if !ok || len(arr) != len(val.Value) {
+		return ErrUnsafeFilter
+	}
+	items, err := validatedArrayValues(arr)
+	if err != nil {
+		return ErrUnsafeFilter
+	}
+	for _, item := range items {
+		if err := validateCancelRawValue(item, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func validateCancelRawValue(val bson.RawValue, depth int) error {
 	if depth > maxCancelFilterDepth {
 		return ErrUnsafeFilter
@@ -283,33 +339,9 @@ func validateCancelRawValue(val bson.RawValue, depth int) error {
 	case bson.TypeRegex, bson.TypeJavaScript, bson.TypeCodeWithScope:
 		return ErrUnsafeFilter
 	case bson.TypeEmbeddedDocument:
-		sub, ok := val.DocumentOK()
-		if !ok {
-			return ErrUnsafeFilter
-		}
-		elems, err := sub.Elements()
-		if err != nil {
-			return ErrUnsafeFilter
-		}
-		for _, elem := range elems {
-			if err := validateCancelRawElem(elem, depth); err != nil {
-				return err
-			}
-		}
+		return validateCancelRawEmbeddedDoc(val, depth)
 	case bson.TypeArray:
-		arr, ok := val.ArrayOK()
-		if !ok {
-			return ErrUnsafeFilter
-		}
-		items, err := arr.Values()
-		if err != nil {
-			return ErrUnsafeFilter
-		}
-		for _, item := range items {
-			if err := validateCancelRawValue(item, depth+1); err != nil {
-				return err
-			}
-		}
+		return validateCancelRawArray(val, depth)
 	}
 	return nil
 }
@@ -318,7 +350,7 @@ func validateCancelRawDoc(doc bson.Raw, depth int) error {
 	if depth > maxCancelFilterDepth {
 		return ErrUnsafeFilter
 	}
-	elems, err := doc.Elements()
+	elems, err := validatedDocElements(doc)
 	if err != nil {
 		return ErrUnsafeFilter
 	}

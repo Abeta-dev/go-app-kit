@@ -36,14 +36,44 @@ func primaryKeyDupKeyErr() error {
 	}}}
 }
 
+func prefixCollidingIndexDupKeyErr() error {
+	return mdb.WriteException{WriteErrors: mdb.WriteErrors{{
+		Code:    11000,
+		Message: `E11000 duplicate key error collection: db.audit_logs index: tenant_id_1_prev_hash_1_custom dup key: { tenant_id: "t1", other: "x" }`,
+	}}}
+}
+
+func forgedIDPayloadDupKeyErr() error {
+	return mdb.WriteException{WriteErrors: mdb.WriteErrors{{
+		Code:    11000,
+		Message: `E11000 duplicate key error collection: db.audit_logs index: _id_ dup key: { _id: "tenant_id: t1, prev_hash: h0" }`,
+	}}}
+}
+
+func forgedIDNoIndexDupKeyErr() error {
+	return mdb.WriteException{WriteErrors: mdb.WriteErrors{{
+		Code:    11000,
+		Message: `E11000 duplicate key error dup key: { _id: "tenant_id: t1, prev_hash: h0" }`,
+	}}}
+}
+
 // appendOnlyFake satisfies ONLY appendReader (no updateOne/findOneAndUpdate/deleteOne),
 // proving at compile time that AuditStore obeys ISP and cannot mutate or delete documents.
 type appendOnlyFake struct {
-	docs []auditDoc
+	docs          []auditDoc
+	enforceUnique bool
 }
 
 func (a *appendOnlyFake) insertOne(_ context.Context, doc any) error {
-	a.docs = append(a.docs, doc.(auditDoc))
+	d := doc.(auditDoc)
+	if a.enforceUnique && d.Hash != "" {
+		for _, existing := range a.docs {
+			if existing.TenantID == d.TenantID && existing.Hash != "" && existing.PrevHash == d.PrevHash {
+				return chainConflictDupKeyErr()
+			}
+		}
+	}
+	a.docs = append(a.docs, d)
 	return nil
 }
 
@@ -311,9 +341,13 @@ func TestAuditLastHashAndLastTail(t *testing.T) {
 		t.Fatalf("ctx: %v", err)
 	}
 
-	// End-to-end: audit.NewRecorder uses AuditStore.LastTail to clamp backward-skewed replica clocks.
-	mem := &appendOnlyFake{}
-	skewStore := newAuditStore(mem)
+	// End-to-end: audit.NewRecorder across two replicas where Replica A's clock is years ahead
+	// of Replica B's clock (backward skew on both CreatedAt AND local UUIDv7 order_id!).
+	mem := &appendOnlyFake{enforceUnique: true}
+	futureUUID := uuid.UUID{0x01, 0x99, 0x00, 0x00, 0x10, 0x00, 0x70, 0x01, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01}
+	laggedUUID := uuid.UUID{0x01, 0x90, 0x00, 0x00, 0x00, 0x00, 0x70, 0x02, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02}
+	replicaA := newAuditStore(mem)
+	replicaA.newOrderID = func() uuid.UUID { return futureUUID }
 	futureTime := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	seedEv := audit.Event{
 		ID:         uuid.Must(uuid.NewV7()),
@@ -329,33 +363,81 @@ func TestAuditLastHashAndLastTail(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedEv.Hash = seedHash
-	if err := skewStore.Append(ctx, seedEv); err != nil {
+	if err := replicaA.Append(ctx, seedEv); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := audit.NewRecorder(skewStore)
+
+	replicaB := newAuditStore(mem)
+	replicaB.newOrderID = func() uuid.UUID { return laggedUUID }
+	rec, err := audit.NewRecorder(replicaB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer rec.Close()
-	if err := rec.Record(ctx, audit.Event{
-		TenantID:   "clamp-tenant",
-		Actor:      audit.Actor{ID: "replica-b"},
-		Action:     "FOLLOWUP",
-		EntityType: "doc",
-		EntityID:   "d1",
-		CreatedAt:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), // behind persisted tail!
-	}); err != nil {
-		t.Fatalf("Record with backward-skewed clock: %v", err)
+	for i := range 2 {
+		if err := rec.Record(ctx, audit.Event{
+			TenantID:   "clamp-tenant",
+			Actor:      audit.Actor{ID: "replica-b"},
+			Action:     "FOLLOWUP",
+			EntityType: "doc",
+			EntityID:   "d1",
+			AfterState: map[string]any{"seq": i},
+			CreatedAt:  time.Date(2026, 1, 1, 0, 0, i, 0, time.UTC), // behind persisted tail!
+		}); err != nil {
+			t.Fatalf("Record(%d) with backward-skewed clock: %v", i, err)
+		}
 	}
-	evs, err := skewStore.ListByTenant(ctx, "clamp-tenant", 0)
-	if err != nil || len(evs) != 2 {
+	if len(mem.docs) != 3 || mem.docs[0].OrderID >= mem.docs[1].OrderID || mem.docs[1].OrderID >= mem.docs[2].OrderID {
+		t.Fatalf("order_ids must strictly increase across backward-skewed replicas: %+v", mem.docs)
+	}
+	evs, err := replicaB.ListByTenant(ctx, "clamp-tenant", 0)
+	if err != nil || len(evs) != 3 {
 		t.Fatalf("ListByTenant: len=%d err=%v", len(evs), err)
 	}
-	if evs[1].CreatedAt.Before(futureTime) {
-		t.Fatalf("recorder must clamp CreatedAt via AuditStore.LastTail: got %v < %v", evs[1].CreatedAt, futureTime)
+	if evs[1].CreatedAt.Before(futureTime) || evs[2].CreatedAt.Before(evs[1].CreatedAt) {
+		t.Fatalf("recorder must clamp CreatedAt via AuditStore.LastTail: got %v, %v < %v", evs[1].CreatedAt, evs[2].CreatedAt, futureTime)
 	}
 	if v := audit.VerifyChainV2(evs, ""); !v.Valid {
 		t.Fatalf("clamped chain must verify: %+v", v)
+	}
+	tailNow, err := replicaB.LastTail(ctx, "clamp-tenant")
+	if err != nil || tailNow.Hash != evs[2].Hash {
+		t.Fatalf("LastTail must point to newest skewed record %q, got %+v err=%v", evs[2].Hash, tailNow, err)
+	}
+
+	// Verify bounded per-tenant order_id cache, failed insert isolation, and clampOrderIDTime edge cases.
+	capStore := newAuditStore(&fakeColl{insert: func(any) error { return errBoom }})
+	capStore.maxTrackedTenants = 0 // exercises default fallback
+	capStore.observeOrderID("t1", "")
+	capStore.observeOrderID("t1", "ord-2")
+	capStore.observeOrderID("t1", "ord-1") // lower order_id must not regress high-water mark
+	if got := capStore.observedOrderID("t1"); got != "ord-2" {
+		t.Fatalf("expected high-water mark ord-2, got %q", got)
+	}
+	if err := capStore.Append(ctx, audit.Event{TenantID: "t1", Action: "FAIL"}); !errors.Is(err, errBoom) {
+		t.Fatalf("expected errBoom, got %v", err)
+	}
+	if got := capStore.observedOrderID("t1"); got != "ord-2" {
+		t.Fatalf("failed insert must not advance observedOrderID, got %q", got)
+	}
+	capStore.maxTrackedTenants = 2
+	capStore.observeOrderID("t2", "ord-a")
+	capStore.observeOrderID("t3", "ord-b") // triggers bounded clear(s.tailOrderIDs)
+	if got := capStore.observedOrderID("t3"); got != "ord-b" {
+		t.Fatalf("expected t3 tracked after cap reset, got %q", got)
+	}
+	if got := clampOrderIDTime(laggedUUID, time.Time{}); got != laggedUUID {
+		t.Fatalf("zero time must not alter candidate: %v", got)
+	}
+	if got := clampOrderIDTime(laggedUUID, time.Unix(-10, 0).UTC()); got != laggedUUID {
+		t.Fatalf("pre-epoch time must not alter candidate: %v", got)
+	}
+	if got := clampOrderIDTime(laggedUUID, futureTime); got.String() <= laggedUUID.String() {
+		t.Fatalf("future CreatedAt must clamp candidate UUIDv7 upward: %v <= %v", got, laggedUUID)
+	}
+	farFuture := time.UnixMilli(int64(maxUUIDv7Millis) + 1000).UTC()
+	if got := clampOrderIDTime(laggedUUID, farFuture); got.String() <= laggedUUID.String() {
+		t.Fatalf("beyond-maxUUIDv7Millis time must clamp to maxUUIDv7Millis: %v", got)
 	}
 }
 
@@ -516,8 +598,15 @@ func TestAuditAppendWithRetry(t *testing.T) {
 		t.Fatalf("capped exhausted retries: err=%v calls=%d want=%d", err, exCalls, MaxAuditAppendAttempts)
 	}
 
-	// Caller _id primary-key E11000 collision and unrelated/unidentified E11000 MUST NOT burn retries!
-	for _, nonChainDup := range []error{primaryKeyDupKeyErr(), dupKeyErr()} {
+	// Caller _id primary-key E11000 collision, prefix-colliding index names, forged _id payloads,
+	// and unrelated/unidentified E11000 MUST NOT burn retries!
+	for _, nonChainDup := range []error{
+		primaryKeyDupKeyErr(),
+		prefixCollidingIndexDupKeyErr(),
+		forgedIDPayloadDupKeyErr(),
+		forgedIDNoIndexDupKeyErr(),
+		dupKeyErr(),
+	} {
 		pkCalls := 0
 		f.insert = func(_ any) error {
 			pkCalls++

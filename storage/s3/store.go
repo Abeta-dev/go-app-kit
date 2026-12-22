@@ -240,10 +240,11 @@ func extractMetadata(raw map[string]string) map[string]string {
 	out := make(map[string]string, len(raw))
 	for k, v := range raw {
 		lk := strings.ToLower(k)
-		lk = strings.TrimPrefix(lk, "x-amz-meta-")
-		// Never surface or re-promote mutable sha256, S3/MinIO control headers,
-		// standard HTTP headers (which minio-go promotes to top-level headers on
-		// CopyObject/PutObject), invalid RFC 7230 tokens, or unsafe header values.
+		// minio-go already strips the single wire x-amz-meta- prefix before populating
+		// ObjectInfo.UserMetadata; stripping it a second time would let a double-prefixed
+		// X-Amz-Meta-X-Amz-Meta-* header smuggle or overwrite legitimate user metadata.
+		// Never surface or re-promote mutable sha256, S3/MinIO control headers (including
+		// x-amz-*), standard HTTP headers, invalid RFC 7230 tokens, or unsafe header values.
 		if !isSafeUserMetadataKey(lk) || hasUnsafeHeaderRune(v) {
 			continue
 		}
@@ -276,7 +277,11 @@ func extractCacheControl(info minio.ObjectInfo) string {
 	if cc == "" && info.Headers != nil {
 		cc = strings.TrimSpace(info.Headers.Get("Cache-Control"))
 	}
-	return cc
+	clean, err := validateCacheControl(cc)
+	if err != nil {
+		return ""
+	}
+	return clean
 }
 
 func objectInfoToMeta(callerKey string, info minio.ObjectInfo) storage.ObjectMeta {
@@ -684,7 +689,10 @@ func (s *Store) populateReplacedCopyDest(
 		return mapS3Error(err)
 	}
 	if contentType == "" {
-		contentType = srcInfo.ContentType
+		if hasUnsafeHeaderRune(srcInfo.ContentType) {
+			return storage.ErrEmptyContentType
+		}
+		contentType = strings.TrimSpace(srcInfo.ContentType)
 	}
 	if !replaceAll && !crossStore && dst.CacheControl == "" {
 		dst.CacheControl = extractCacheControl(srcInfo)

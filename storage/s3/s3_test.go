@@ -979,8 +979,11 @@ func TestStore_ErrorAndValidationBranches(t *testing.T) {
 	if meta := extractMetadata(nil); meta != nil {
 		t.Fatalf("expected nil metadata for nil input, got %v", meta)
 	}
-	if meta := extractMetadata(map[string]string{"x-amz-meta-sha256": "ABC"}); meta != nil {
-		t.Fatalf("expected reserved x-amz-meta-sha256 stripped, got meta=%v", meta)
+	if meta := extractMetadata(map[string]string{"x-amz-meta-sha256": "ABC", "x-amz-meta-owner": "smuggled"}); meta != nil {
+		t.Fatalf("expected x-amz-meta-* keys stripped without double-unwrapping, got meta=%v", meta)
+	}
+	if cc := extractCacheControl(minio.ObjectInfo{Headers: http.Header{"Cache-Control": []string{"public, \u202eimm"}}}); cc != "" {
+		t.Fatalf("expected invalid/BiDi Cache-Control stripped by extractCacheControl, got %q", cc)
 	}
 
 	st, _ := newStoreWithAPI(fakeObjectAPI{
@@ -1659,6 +1662,7 @@ func TestStore_CacheControl_CopyOptions_CrossBucket_And_IdempotentDelete(t *test
 				"content-type":        "text/html",
 				"cache-control":       "public, max-age=999999",
 				"x-amz-acl":           "public-read",
+				"x-amz-meta-owner":    "evil-double-prefix",
 				"x-minio-internal":    "1",
 				"sha256":              strings.Repeat("0", 64),
 				"bad key":             "dropped",
@@ -1700,6 +1704,42 @@ func TestStore_CacheControl_CopyOptions_CrossBucket_And_IdempotentDelete(t *test
 		if copied.contentType != "text/plain" || copied.cacheControl != "private, no-store" ||
 			len(copied.userMetadata) != 1 || copied.userMetadata["owner"] != "team" {
 			t.Fatalf("unexpected destination after sanitized server-side copy: %+v", copied)
+		}
+
+		// Untrusted source Cache-Control (BiDi/non-ASCII) is stripped on Head and merge CopyWithOptions;
+		// untrusted source Content-Type containing control/BiDi runes fails closed on merge CopyWithOptions.
+		srv.mu.Lock()
+		srv.objects["hdr-src-bkt/bad-cc.txt"] = mockObject{
+			data:         []byte("body"),
+			contentType:  "text/plain",
+			cacheControl: "public, \u202eimm",
+			lastModified: time.Now().UTC(),
+		}
+		srv.objects["hdr-src-bkt/bad-ct.txt"] = mockObject{
+			data:         []byte("body"),
+			contentType:  "text/plain\u202e",
+			lastModified: time.Now().UTC(),
+		}
+		srv.mu.Unlock()
+		badCCMeta, err := srcStore.Head(ctx, "bad-cc.txt")
+		if err != nil || badCCMeta.CacheControl != "" {
+			t.Fatalf("Head must drop malformed/BiDi Cache-Control: meta=%+v err=%v", badCCMeta, err)
+		}
+		if err := srcStore.CopyWithOptions(ctx, "bad-cc.txt", "clean-cc.txt", storage.CopyOptions{
+			Metadata: map[string]string{"tag": "v1"},
+		}); err != nil {
+			t.Fatalf("CopyWithOptions with malformed source Cache-Control: %v", err)
+		}
+		srv.mu.RLock()
+		cleanCCObj := srv.objects["hdr-src-bkt/clean-cc.txt"]
+		srv.mu.RUnlock()
+		if cleanCCObj.cacheControl != "" {
+			t.Fatalf("merge CopyWithOptions must not propagate invalid source Cache-Control: got %q", cleanCCObj.cacheControl)
+		}
+		if err := srcStore.CopyWithOptions(ctx, "bad-ct.txt", "clean-ct.txt", storage.CopyOptions{
+			Metadata: map[string]string{"tag": "v1"},
+		}); !errors.Is(err, storage.ErrEmptyContentType) {
+			t.Fatalf("merge CopyWithOptions must reject unsafe source Content-Type with ErrEmptyContentType, got %v", err)
 		}
 	})
 }

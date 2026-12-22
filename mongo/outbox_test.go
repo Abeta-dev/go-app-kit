@@ -670,6 +670,11 @@ func TestOutboxCancelPendingAndOldestDue(t *testing.T) {
 		{{Key: "payload", Value: evilBSONValueMarshaler{}}},
 		{{Key: "payload", Value: regexBSONValueMarshaler{}}},
 		{{Key: "payload", Value: corruptBSONValueMarshaler{}}},
+		{{Key: "payload", Value: badKeyArrayMarshaler{}}},
+		{{Key: "$and", Value: badKeyArrayMarshaler{}}},
+		{{Key: "payload", Value: badNullDocMarshaler{}}},
+		{{Key: "payload", Value: trailingBytesDocMarshaler{}}},
+		{{Key: "payload", Value: trailingBytesArrayMarshaler{}}},
 		{{Key: "payload", Value: failingBSONMarshaler{}}},
 		{{Key: "$comment", Value: bson.D{{Key: "$where", Value: "1==1"}}}, {Key: "aggregate_id", Value: "u1"}},
 		{{Key: "$comment", Value: bson.D{{Key: "$regex", Value: ".*"}}}},
@@ -702,10 +707,13 @@ func TestOutboxCancelPendingAndOldestDue(t *testing.T) {
 		}
 	}
 
-	// Corrupt raw BSON bytes rejected fail-closed without panicking across document, array, and logical validators.
+	// Corrupt raw BSON bytes (truncated, corrupt body, missing NUL terminator, trailing bytes, forged array keys)
+	// are rejected fail-closed without panicking across document, array, and logical validators.
 	truncatedRaw := bson.Raw{0xff, 0x00}
 	corruptBodyRaw := bson.Raw{0x07, 0x00, 0x00, 0x00, 0x02, 'a', 0x00}
-	for _, badRaw := range []bson.Raw{truncatedRaw, corruptBodyRaw} {
+	missingNullRaw := bson.Raw{0x05, 0x00, 0x00, 0x00, 0xff}
+	trailingBytesRaw := bson.Raw{0x05, 0x00, 0x00, 0x00, 0x00, 0x01}
+	for _, badRaw := range []bson.Raw{truncatedRaw, corruptBodyRaw, missingNullRaw, trailingBytesRaw} {
 		if err := validateCancelRawDoc(badRaw, 0); !errors.Is(err, ErrUnsafeFilter) {
 			t.Fatalf("corrupt raw doc %x must return ErrUnsafeFilter, got %v", badRaw, err)
 		}
@@ -718,6 +726,12 @@ func TestOutboxCancelPendingAndOldestDue(t *testing.T) {
 		if err := validateCancelRawLogical(bson.RawValue{Type: bson.TypeArray, Value: badRaw}, 0); !errors.Is(err, ErrUnsafeFilter) {
 			t.Fatalf("corrupt logical array %x must return ErrUnsafeFilter, got %v", badRaw, err)
 		}
+	}
+	if err := validateCancelRawLogical(bson.RawValue{Type: bson.TypeArray, Value: rawBad}, maxCancelFilterDepth+1); !errors.Is(err, ErrUnsafeFilter) {
+		t.Fatalf("logical array exceeding max depth must fail before scanning items: %v", err)
+	}
+	if err := validateCancelRawDoc(rawBad, maxCancelFilterDepth+1); !errors.Is(err, ErrUnsafeFilter) {
+		t.Fatalf("raw doc exceeding max depth must fail closed: %v", err)
 	}
 
 	// Stateful bson.Marshaler TOCTOU defense: CancelPendingByFilter marshals ONCE and sends
@@ -838,6 +852,31 @@ type corruptBSONValueMarshaler struct{}
 
 func (corruptBSONValueMarshaler) MarshalBSONValue() (byte, []byte, error) {
 	return byte(bson.TypeEmbeddedDocument), []byte{0x07, 0x00, 0x00, 0x00, 0x02, 'a', 0x00}, nil
+}
+
+type badKeyArrayMarshaler struct{}
+
+func (badKeyArrayMarshaler) MarshalBSONValue() (byte, []byte, error) {
+	raw, err := bson.Marshal(bson.D{{Key: "$where", Value: "1==1"}})
+	return byte(bson.TypeArray), raw, err
+}
+
+type badNullDocMarshaler struct{}
+
+func (badNullDocMarshaler) MarshalBSONValue() (byte, []byte, error) {
+	return byte(bson.TypeEmbeddedDocument), []byte{0x05, 0x00, 0x00, 0x00, 0xff}, nil
+}
+
+type trailingBytesDocMarshaler struct{}
+
+func (trailingBytesDocMarshaler) MarshalBSONValue() (byte, []byte, error) {
+	return byte(bson.TypeEmbeddedDocument), []byte{0x05, 0x00, 0x00, 0x00, 0x00, 0x01}, nil
+}
+
+type trailingBytesArrayMarshaler struct{}
+
+func (trailingBytesArrayMarshaler) MarshalBSONValue() (byte, []byte, error) {
+	return byte(bson.TypeArray), []byte{0x05, 0x00, 0x00, 0x00, 0x00, 0x01}, nil
 }
 
 type failingBSONMarshaler struct{}

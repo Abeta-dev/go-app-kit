@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/abeta-dev/go-app-kit/audit"
@@ -29,10 +30,11 @@ const (
 	// to prevent unbounded spin loops under sustained contention.
 	MaxAuditAppendAttempts = 32
 
-	auditRetryBaseBackoff        = 2 * time.Millisecond
-	auditRetryMaxBackoff         = 50 * time.Millisecond
-	maxUUIDv7Millis       uint64 = (1 << 48) - 1
-	auditChainIndexName          = "tenant_id_1_prev_hash_1"
+	auditRetryBaseBackoff                = 2 * time.Millisecond
+	auditRetryMaxBackoff                 = 50 * time.Millisecond
+	maxUUIDv7Millis               uint64 = (1 << 48) - 1
+	auditChainIndexName                  = "tenant_id_1_prev_hash_1"
+	defaultMaxTrackedOrderTenants        = 4096
 )
 
 var (
@@ -60,9 +62,12 @@ var (
 // events rejects concurrent multi-replica chain forks fast instead of silently
 // corrupting the ledger.
 type AuditStore struct {
-	c          appendReader
-	newOrderID func() uuid.UUID
-	randInt64N func(int64) int64
+	c                 appendReader
+	newOrderID        func() uuid.UUID
+	randInt64N        func(int64) int64
+	orderMu           sync.Mutex
+	tailOrderIDs      map[string]string
+	maxTrackedTenants int
 }
 
 var (
@@ -81,10 +86,60 @@ func NewAuditStore(coll *mdb.Collection) (*AuditStore, error) {
 
 func newAuditStore(c appendReader) *AuditStore {
 	return &AuditStore{
-		c:          c,
-		newOrderID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) },
-		randInt64N: rand.Int64N,
+		c:                 c,
+		newOrderID:        func() uuid.UUID { return uuid.Must(uuid.NewV7()) },
+		randInt64N:        rand.Int64N,
+		maxTrackedTenants: defaultMaxTrackedOrderTenants,
 	}
+}
+
+func (s *AuditStore) observeOrderID(tenant, orderID string) {
+	if orderID == "" {
+		return
+	}
+	s.orderMu.Lock()
+	defer s.orderMu.Unlock()
+	if s.tailOrderIDs == nil {
+		s.tailOrderIDs = make(map[string]string)
+	}
+	if cur, ok := s.tailOrderIDs[tenant]; ok {
+		if orderID > cur {
+			s.tailOrderIDs[tenant] = orderID
+		}
+		return
+	}
+	limit := s.maxTrackedTenants
+	if limit <= 0 {
+		limit = defaultMaxTrackedOrderTenants
+	}
+	if len(s.tailOrderIDs) >= limit {
+		clear(s.tailOrderIDs)
+	}
+	s.tailOrderIDs[tenant] = orderID
+}
+
+func (s *AuditStore) observedOrderID(tenant string) string {
+	s.orderMu.Lock()
+	defer s.orderMu.Unlock()
+	return s.tailOrderIDs[tenant]
+}
+
+func clampOrderIDTime(cand uuid.UUID, at time.Time) uuid.UUID {
+	if at.IsZero() {
+		return cand
+	}
+	ms := at.UTC().UnixMilli()
+	if ms <= 0 {
+		return cand
+	}
+	target := min(uint64(ms), maxUUIDv7Millis)
+	var buf [8]byte
+	copy(buf[2:8], cand[0:6])
+	if binary.BigEndian.Uint64(buf[:]) < target {
+		binary.BigEndian.PutUint64(buf[:], target)
+		copy(cand[0:6], buf[2:8])
+	}
+	return cand
 }
 
 func auditIndexSpecs() []indexSpec {
@@ -207,9 +262,10 @@ func (s *AuditStore) appendEvent(ctx context.Context, event audit.Event, prevOrd
 	if err != nil {
 		return audit.Event{}, fmt.Errorf("mongo: failed to encode audit event: %w", err)
 	}
+	floorOrderID := max(prevOrderID, s.observedOrderID(tenant))
 	doc := auditDoc{
 		ID:          event.ID.String(),
-		OrderID:     nextOrderID(s.newOrderID(), prevOrderID),
+		OrderID:     nextOrderID(clampOrderIDTime(s.newOrderID(), event.CreatedAt), floorOrderID),
 		TenantID:    tenant,
 		EntityType:  event.EntityType,
 		EntityID:    event.EntityID,
@@ -223,7 +279,27 @@ func (s *AuditStore) appendEvent(ctx context.Context, event audit.Event, prevOrd
 	if err := s.c.insertOne(ctx, doc); err != nil {
 		return audit.Event{}, fmt.Errorf("mongo: failed to append audit event: %w", err)
 	}
+	s.observeOrderID(tenant, doc.OrderID)
 	return event, nil
+}
+
+func isIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.'
+}
+
+func containsDupKeyField(s, field string) bool {
+	needle := field + ":"
+	for offset := 0; ; {
+		idx := strings.Index(s[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		if pos == 0 || !isIdentByte(s[pos-1]) {
+			return true
+		}
+		offset = pos + len(needle)
+	}
 }
 
 func isAuditChainConflict(err error) bool {
@@ -231,11 +307,19 @@ func isAuditChainConflict(err error) bool {
 		return false
 	}
 	msg := err.Error()
-	if strings.Contains(msg, "index: "+auditChainIndexName) {
-		return true
+	if _, afterIdx, ok := strings.Cut(msg, "index: "); ok {
+		idxName, _, _ := strings.Cut(afterIdx, " ")
+		if idxName == auditChainIndexName {
+			return true
+		}
+		if idxName == "_id_" {
+			return false
+		}
 	}
 	if _, after, ok := strings.Cut(msg, "dup key:"); ok {
-		return strings.Contains(after, "tenant_id:") && strings.Contains(after, "prev_hash:")
+		return !containsDupKeyField(after, "_id") &&
+			containsDupKeyField(after, "tenant_id") &&
+			containsDupKeyField(after, "prev_hash")
 	}
 	return false
 }
@@ -313,6 +397,7 @@ func (s *AuditStore) lastTailDoc(ctx context.Context, tenantID string) (auditDoc
 	if !found {
 		return auditDoc{}, false, nil
 	}
+	s.observeOrderID(tenant, doc.OrderID)
 	return doc, true, nil
 }
 
