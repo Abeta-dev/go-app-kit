@@ -27,6 +27,18 @@ func VerifyPresignedURL(baseURL string, secret []byte, rawURL, method string, no
 }
 
 func presignGet(ctx context.Context, baseURL string, secret []byte, nowFn func() time.Time, key string, ttl time.Duration) (PresignedURL, error) {
+	return presignGetWithOptions(ctx, baseURL, secret, nowFn, key, ttl, PresignOptions{})
+}
+
+func presignGetWithOptions(
+	ctx context.Context,
+	baseURL string,
+	secret []byte,
+	nowFn func() time.Time,
+	key string,
+	ttl time.Duration,
+	opts PresignOptions,
+) (PresignedURL, error) {
 	if err := ctx.Err(); err != nil {
 		return PresignedURL{}, err
 	}
@@ -40,12 +52,29 @@ func presignGet(ctx context.Context, baseURL string, secret []byte, nowFn func()
 		return PresignedURL{}, ErrEmptySigningSecret
 	}
 
+	disposition := buildContentDisposition(opts.Filename, opts.Attachment)
+	responseCT := sanitizeHeaderValue(opts.ContentType)
+
 	expiresAt := nowFn().UTC().Add(ttl)
 	expiresUnix := strconv.FormatInt(expiresAt.Unix(), 10)
-	sig := computeHMACSignature(secret, http.MethodGet, key, "", expiresUnix)
+	sig := computeHMACSignatureWithResponseOpts(
+		secret,
+		http.MethodGet,
+		key,
+		"",
+		expiresUnix,
+		disposition,
+		responseCT,
+	)
 
 	q := url.Values{}
 	q.Set("expires", expiresUnix)
+	if disposition != "" {
+		q.Set("response-content-disposition", disposition)
+	}
+	if responseCT != "" {
+		q.Set("response-content-type", responseCT)
+	}
 	q.Set("sig", sig)
 
 	return PresignedURL{

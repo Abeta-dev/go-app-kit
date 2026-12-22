@@ -158,11 +158,28 @@ func (m *mockS3Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	bucket, key, _ := strings.Cut(reqPath, "/")
+	if key == "" && r.Method == http.MethodPut {
+		m.mu.Lock()
+		wasMissing := m.missingBuckets[bucket]
+		delete(m.missingBuckets, bucket)
+		m.mu.Unlock()
+		if !wasMissing {
+			writeS3Error(w, http.StatusConflict, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it.")
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
 	m.mu.RLock()
 	isMissingBucket := m.missingBuckets[bucket]
 	m.mu.RUnlock()
 	if isMissingBucket {
 		writeS3Error(w, http.StatusNotFound, "NoSuchBucket", "The specified bucket does not exist.")
+		return
+	}
+	if key == "" && r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- storage: Added optional presigning capability interfaces (`OptionPresignGetter`, `LengthPresignPutter`, `OptionPresignPutter`, `PostPresigner`), shared presigned request/post types (`PresignedRequest`, `PresignPutOptions`, `PresignedPost`), `ErrUnsupportedOperation` sentinel, and forwarding methods on `ScopedStore` (`PresignGetWithOptions`, `PresignPutWithLength`, `PresignPutWithOptions`, `PresignPost`) alongside `PresignGetWithOptions` on `MemoryStore` and `LocalStore`.
+- storage/s3: Added `WithPresignURLRewriter` (and `ScopedConfig.PresignURLRewriter`) to rewrite presigned GET/PUT/POST URLs while preserving SigV4 query parameters, `IsR2Endpoint` and `SupportsPresignPost` for Cloudflare R2 capability detection, `Ping` (`ErrBucketNotFound`) and idempotent `EnsureBucket` health/bootstrap helpers, and structural presign bridge methods (`PresignPutLengthRequest`, `PresignPutOptionRequest`, `PresignPostForm`) for seamless `ScopedStore` delegation.
+
+### Changed
+- storage: Upgraded `PresignGetWithOptions` `Content-Disposition` formatting to RFC 5987 (`filename="..."` ASCII fallback plus `filename*=UTF-8''...`) via `go-libs/httputil.FormatContentDisposition`, and replaced `io.ReadAll` heap buffering in `ScopedStore.Promote` streaming fallbacks with a bounded `4 MiB` in-memory threshold + owner-only `0600` temp-file spooler hashing via `io.TeeReader` on the fly with guaranteed cleanup.
+- storage/s3: Upgraded `PresignGetWithOptions` `Content-Disposition` formatting to RFC 5987 via `go-libs/httputil.FormatContentDisposition` (adding `github.com/abeta-dev/go-libs v0.17.0` to `storage/s3/go.mod`), and skipped redundant `StatObject` RPCs in `CopyWithOptions`/`CopyFrom` whenever `ReplaceMetadata` is true and `ContentType` is non-empty.
+
 ## [0.19.0] - 2026-12-21
 
 ### Added

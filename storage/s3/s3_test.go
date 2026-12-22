@@ -930,15 +930,19 @@ func (f fakeObjectReader) Close() error                    { return nil }
 func (f fakeObjectReader) Stat() (minio.ObjectInfo, error) { return f.statInfo, f.statErr }
 
 type fakeObjectAPI struct {
-	putErr     error
-	getObj     objectReader
-	getErr     error
-	statInfo   minio.ObjectInfo
-	statErr    error
-	removeErr  error
-	copyErr    error
-	presignErr error
-	postErr    error
+	putErr          error
+	getObj          objectReader
+	getErr          error
+	statInfo        minio.ObjectInfo
+	statErr         error
+	removeErr       error
+	copyErr         error
+	presignErr      error
+	postErr         error
+	bucketExists    bool
+	bucketExistsErr error
+	makeBucketErr   error
+	endpointURL     *url.URL
 }
 
 func (f fakeObjectAPI) PutObject(context.Context, string, string, io.Reader, int64, minio.PutObjectOptions) (minio.UploadInfo, error) {
@@ -964,6 +968,15 @@ func (f fakeObjectAPI) PresignedGetObject(context.Context, string, string, time.
 }
 func (f fakeObjectAPI) PresignedPostPolicy(context.Context, *minio.PostPolicy) (*url.URL, map[string]string, error) {
 	return &url.URL{}, nil, f.postErr
+}
+func (f fakeObjectAPI) BucketExists(context.Context, string) (bool, error) {
+	return f.bucketExists, f.bucketExistsErr
+}
+func (f fakeObjectAPI) MakeBucket(context.Context, string, minio.MakeBucketOptions) error {
+	return f.makeBucketErr
+}
+func (f fakeObjectAPI) EndpointURL() *url.URL {
+	return f.endpointURL
 }
 
 func TestStore_ErrorAndValidationBranches(t *testing.T) {
@@ -1635,4 +1648,352 @@ func TestStore_PresignPutWithOptions_BrowserSafe(t *testing.T) {
 	if _, err := st.PresignPutWithOptions(ctx, "a", time.Minute, PresignPutOptions{ContentType: "image/webp", CacheControl: "public\r\n"}); !errors.Is(err, ErrInvalidCacheControl) {
 		t.Fatalf("expected ErrInvalidCacheControl, got %v", err)
 	}
+}
+
+func TestStore_RFC5987_URLRewriter_R2_Ping_EnsureBucket_ZeroStatCopy(t *testing.T) {
+	t.Parallel()
+	srv := newMockS3Server()
+	defer srv.close()
+	client := newTestClient(t, srv)
+	ctx := context.Background()
+
+	t.Run("RFC5987ContentDisposition", func(t *testing.T) {
+		st, err := NewStore(client, "uploads")
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		dl, err := st.PresignGetWithOptions(ctx, "docs/invoice.pdf", 10*time.Minute, storage.PresignOptions{
+			Filename:   "../../dir/résumé 2026\u202e\r\n.pdf",
+			Attachment: true,
+		})
+		if err != nil {
+			t.Fatalf("PresignGetWithOptions: %v", err)
+		}
+		parsed, err := url.Parse(dl.URL)
+		if err != nil {
+			t.Fatalf("url.Parse: %v", err)
+		}
+		disp := parsed.Query().Get("response-content-disposition")
+		if strings.Contains(disp, `\u`) || strings.ContainsAny(disp, "\r\n") {
+			t.Fatalf("expected RFC 5987 disposition without Go \\u escaping or CRLF, got %q", disp)
+		}
+		want := `attachment; filename="r_sum_ 2026.pdf"; filename*=UTF-8''r%C3%A9sum%C3%A9%202026.pdf`
+		if disp != want {
+			t.Fatalf("unexpected RFC 5987 disposition: got %q want %q", disp, want)
+		}
+		if got := formatContentDisposition("日本語レポート.pdf", false); got != `inline; filename="_______.pdf"; filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%83%AC%E3%83%9D%E3%83%BC%E3%83%88.pdf` {
+			t.Fatalf("unexpected inline CJK disposition: %q", got)
+		}
+	})
+
+	t.Run("WithPresignURLRewriterAndStructuralBridges", func(t *testing.T) {
+		rewriter := func(u *url.URL) string {
+			u.Scheme = "https"
+			u.Host = "proxy.example.com"
+			u.Path = "/s3" + u.Path
+			return u.String()
+		}
+		st, err := NewStore(client, "uploads", WithPresignURLRewriter(rewriter))
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+
+		// PresignGet & PresignGetWithOptions preserve SigV4 query params through rewriter.
+		getRes, err := st.PresignGetWithOptions(ctx, "docs/a.pdf", 5*time.Minute, storage.PresignOptions{Filename: "a.pdf", Attachment: true})
+		if err != nil {
+			t.Fatalf("PresignGetWithOptions: %v", err)
+		}
+		getURL, err := url.Parse(getRes.URL)
+		if err != nil {
+			t.Fatalf("url.Parse(get): %v", err)
+		}
+		if getURL.Scheme != "https" || getURL.Host != "proxy.example.com" || !strings.HasPrefix(getURL.Path, "/s3/") ||
+			getURL.Query().Get("X-Amz-Signature") == "" || getURL.Query().Get("X-Amz-Signature") != getRes.Signature {
+			t.Fatalf("rewritten GET URL did not preserve SigV4 signature: url=%q sig=%q", getRes.URL, getRes.Signature)
+		}
+
+		// PresignPut / PresignPutWithLength / PresignPutWithOptions + structural bridge methods.
+		putReq, err := st.PresignPutWithOptions(ctx, "docs/b.webp", 5*time.Minute, PresignPutOptions{
+			ContentType:             "image/webp",
+			ContentLength:           256,
+			CacheControl:            "public, max-age=60",
+			OmitContentLengthHeader: true,
+		})
+		if err != nil {
+			t.Fatalf("PresignPutWithOptions: %v", err)
+		}
+		putURL, _ := url.Parse(putReq.URL)
+		if putURL.Host != "proxy.example.com" || !strings.HasPrefix(putURL.Path, "/s3/") || putURL.Query().Get("X-Amz-Signature") == "" {
+			t.Fatalf("rewritten PUT URL missing host/SigV4: %q", putReq.URL)
+		}
+
+		// PresignPost rewritten cleanly.
+		postRes, err := st.PresignPost(ctx, "docs/c.pdf", "application/pdf", 1, 1024, 5*time.Minute)
+		if err != nil {
+			t.Fatalf("PresignPost: %v", err)
+		}
+		postURL, _ := url.Parse(postRes.URL)
+		if postURL.Scheme != "https" || postURL.Host != "proxy.example.com" || !strings.HasPrefix(postURL.Path, "/s3/") {
+			t.Fatalf("rewritten POST URL mismatch: %q", postRes.URL)
+		}
+
+		// Structural bridge methods (success + error propagation).
+		uLen, hLen, err := st.PresignPutLengthRequest(ctx, "docs/len.bin", "application/octet-stream", 64, 5*time.Minute)
+		if err != nil || !strings.HasPrefix(uLen.URL, "https://proxy.example.com/s3/") || hLen["Content-Length"] != "64" {
+			t.Fatalf("PresignPutLengthRequest: u=%+v h=%+v err=%v", uLen, hLen, err)
+		}
+		if _, _, err := st.PresignPutLengthRequest(ctx, "docs/len.bin", "application/octet-stream", -1, 5*time.Minute); !errors.Is(err, ErrInvalidContentLength) {
+			t.Fatalf("expected ErrInvalidContentLength from PresignPutLengthRequest, got %v", err)
+		}
+
+		uOpt, hOpt, err := st.PresignPutOptionRequest(ctx, "docs/opt.webp", "image/webp", 64, "max-age=60", true, 5*time.Minute)
+		if err != nil || !strings.HasPrefix(uOpt.URL, "https://proxy.example.com/s3/") || hOpt["Cache-Control"] != "max-age=60" {
+			t.Fatalf("PresignPutOptionRequest: u=%+v h=%+v err=%v", uOpt, hOpt, err)
+		}
+		if _, hasCL := hOpt["Content-Length"]; hasCL {
+			t.Fatalf("PresignPutOptionRequest must omit Content-Length when omitContentLengthHeader=true")
+		}
+		if _, _, err := st.PresignPutOptionRequest(ctx, "docs/opt.webp", "image/webp", -1, "", false, 5*time.Minute); !errors.Is(err, ErrInvalidContentLength) {
+			t.Fatalf("expected ErrInvalidContentLength from PresignPutOptionRequest, got %v", err)
+		}
+
+		pURL, pForm, pExp, err := st.PresignPostForm(ctx, "docs/post.pdf", "application/pdf", 1, 512, 5*time.Minute)
+		if err != nil || !strings.HasPrefix(pURL, "https://proxy.example.com/s3/") || pForm["policy"] == "" || pExp.IsZero() {
+			t.Fatalf("PresignPostForm: url=%q form=%+v exp=%v err=%v", pURL, pForm, pExp, err)
+		}
+		if _, _, _, err := st.PresignPostForm(ctx, "docs/post.pdf", "application/pdf", 10, 5, 5*time.Minute); !errors.Is(err, ErrInvalidContentLength) {
+			t.Fatalf("expected ErrInvalidContentLength from PresignPostForm, got %v", err)
+		}
+
+		// Rewriter returning empty/whitespace falls back to original URL; nil rewriter disables rewriting.
+		fallbackStore, _ := NewStore(client, "uploads", WithPresignURLRewriter(func(*url.URL) string { return "   " }))
+		fbGet, err := fallbackStore.PresignGet(ctx, "docs/a.pdf", 5*time.Minute)
+		if err != nil || !strings.Contains(fbGet.URL, srv.endpoint()) {
+			t.Fatalf("empty rewriter return must fall back to original URL, got %q err=%v", fbGet.URL, err)
+		}
+
+		// ScopedConfig.PresignURLRewriter propagates through NewScopedStore.
+		scopedRW, err := NewScopedStore(client, ScopedConfig{
+			PublicBucket:       "pub-rw",
+			PrivateBucket:      "priv-rw",
+			PresignURLRewriter: rewriter,
+		})
+		if err != nil {
+			t.Fatalf("NewScopedStore(rewriter): %v", err)
+		}
+		rwGet, err := scopedRW.PresignGet(ctx, "public/a.pdf", 5*time.Minute)
+		if err != nil || !strings.HasPrefix(rwGet.URL, "https://proxy.example.com/s3/") {
+			t.Fatalf("ScopedConfig.PresignURLRewriter not applied: %+v err=%v", rwGet, err)
+		}
+	})
+
+	t.Run("IsR2EndpointAndSupportsPresignPost", func(t *testing.T) {
+		r2True := []string{
+			"abc123.r2.cloudflarestorage.com",
+			"abc123.eu.r2.cloudflarestorage.com",
+			"abc123.fedramp.r2.cloudflarestorage.com:443",
+			"https://ACCOUNT99.R2.CLOUDFLARESTORAGE.COM/bucket",
+			"abc123.r2.cloudflarestorage.com.",
+			"r2.cloudflarestorage.com",
+		}
+		for _, ep := range r2True {
+			if !IsR2Endpoint(ep) {
+				t.Fatalf("IsR2Endpoint(%q) = false, want true", ep)
+			}
+		}
+
+		r2False := []string{
+			"",
+			"   ",
+			"://bad-url",
+			"s3.amazonaws.com",
+			"s3.us-east-1.amazonaws.com",
+			"localhost:9000",
+			"[::1]:9000",
+			"evilr2.cloudflarestorage.com",
+			"abc123.r2.cloudflarestorage.com.evil.com",
+		}
+		for _, ep := range r2False {
+			if IsR2Endpoint(ep) {
+				t.Fatalf("IsR2Endpoint(%q) = true, want false", ep)
+			}
+		}
+
+		r2Client, err := NewClient(ClientConfig{
+			Endpoint:        "acct123.r2.cloudflarestorage.com",
+			AccessKeyID:     "ak",
+			SecretAccessKey: "sk",
+			Region:          "auto",
+		})
+		if err != nil {
+			t.Fatalf("NewClient(r2): %v", err)
+		}
+		r2Store, err := NewStore(r2Client, "media")
+		if err != nil {
+			t.Fatalf("NewStore(r2): %v", err)
+		}
+		if r2Store.SupportsPresignPost() {
+			t.Fatalf("expected SupportsPresignPost() == false for Cloudflare R2")
+		}
+
+		minioStore, _ := NewStore(client, "media")
+		if !minioStore.SupportsPresignPost() {
+			t.Fatalf("expected SupportsPresignPost() == true for MinIO/S3")
+		}
+
+		nilEPStore, _ := newStoreWithAPI(fakeObjectAPI{endpointURL: nil}, "media")
+		if !nilEPStore.SupportsPresignPost() {
+			t.Fatalf("expected SupportsPresignPost() == true when EndpointURL is nil")
+		}
+	})
+
+	t.Run("PingAndEnsureBucket", func(t *testing.T) {
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+
+		existingStore, _ := NewStore(client, "existing-bucket")
+		if err := existingStore.Ping(ctx); err != nil {
+			t.Fatalf("Ping(existing): %v", err)
+		}
+		if err := existingStore.EnsureBucket(ctx); err != nil {
+			t.Fatalf("EnsureBucket(existing): %v", err)
+		}
+
+		srv.setMissingBucket("bootstrap-bucket")
+		missingStore, _ := NewStore(client, "bootstrap-bucket")
+		if err := missingStore.Ping(ctx); !errors.Is(err, ErrBucketNotFound) {
+			t.Fatalf("Ping(missing): expected ErrBucketNotFound, got %v", err)
+		}
+		if err := missingStore.EnsureBucket(ctx); err != nil {
+			t.Fatalf("EnsureBucket(missing): %v", err)
+		}
+		if err := missingStore.Ping(ctx); err != nil {
+			t.Fatalf("Ping after EnsureBucket: %v", err)
+		}
+		// Calling EnsureBucket again is idempotent.
+		if err := missingStore.EnsureBucket(ctx); err != nil {
+			t.Fatalf("EnsureBucket(idempotent repeat): %v", err)
+		}
+
+		// Canceled context and backend/race error branches via fakeObjectAPI.
+		if err := existingStore.Ping(canceled); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Ping canceled: %v", err)
+		}
+		if err := existingStore.EnsureBucket(canceled); !errors.Is(err, context.Canceled) {
+			t.Fatalf("EnsureBucket canceled: %v", err)
+		}
+
+		netErr := errors.New("dial tcp: unreachable")
+		errStore, _ := newStoreWithAPI(fakeObjectAPI{bucketExistsErr: netErr}, "bkt")
+		if err := errStore.Ping(ctx); !errors.Is(err, netErr) {
+			t.Fatalf("Ping backend error: %v", err)
+		}
+		if err := errStore.EnsureBucket(ctx); !errors.Is(err, netErr) {
+			t.Fatalf("EnsureBucket BucketExists error: %v", err)
+		}
+
+		// Concurrent MakeBucket race returning BucketAlreadyOwnedByYou succeeds idempotently.
+		raceOwnedStore, _ := newStoreWithAPI(fakeObjectAPI{
+			bucketExists:  false,
+			makeBucketErr: minio.ErrorResponse{StatusCode: http.StatusConflict, Code: "BucketAlreadyOwnedByYou"},
+		}, "bkt")
+		if err := raceOwnedStore.EnsureBucket(ctx); err != nil {
+			t.Fatalf("EnsureBucket BucketAlreadyOwnedByYou must succeed idempotently, got %v", err)
+		}
+
+		// Foreign bucket collision (BucketAlreadyExists) or IAM error MUST propagate.
+		foreignErr := minio.ErrorResponse{StatusCode: http.StatusConflict, Code: "BucketAlreadyExists"}
+		foreignStore, _ := newStoreWithAPI(fakeObjectAPI{
+			bucketExists:  false,
+			makeBucketErr: foreignErr,
+		}, "bkt")
+		if err := foreignStore.EnsureBucket(ctx); err == nil {
+			t.Fatalf("EnsureBucket BucketAlreadyExists must propagate error")
+		}
+	})
+
+	t.Run("CopyObjectSkipsStatObjectWhenReplaceMetadataAndContentTypeSet", func(t *testing.T) {
+		st, err := NewStore(client, "perf-bkt")
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		if _, err := st.Put(ctx, storage.PutInput{
+			Key:         "src/photo.jpg",
+			ContentType: "image/jpeg",
+			Body:        strings.NewReader("jpeg-bytes"),
+			Metadata:    map[string]string{"legacy": "drop-me"},
+		}); err != nil {
+			t.Fatalf("Put: %v", err)
+		}
+
+		// 1. ReplaceMetadata=true + ContentType!="" + Metadata non-empty -> ZERO StatObject RPCs.
+		srv.mu.Lock()
+		headBefore := srv.headCount
+		copyBefore := srv.copyCount
+		srv.mu.Unlock()
+
+		if err := st.CopyWithOptions(ctx, "src/photo.jpg", "dst/photo-meta.webp", CopyOptions{
+			ContentType:     "image/webp",
+			CacheControl:    "public, max-age=86400",
+			Metadata:        map[string]string{"variant": "card"},
+			ReplaceMetadata: true,
+		}); err != nil {
+			t.Fatalf("CopyWithOptions fast path with metadata: %v", err)
+		}
+
+		srv.mu.RLock()
+		headAfter := srv.headCount
+		copyAfter := srv.copyCount
+		dstWithMeta := srv.objects["perf-bkt/dst/photo-meta.webp"]
+		srv.mu.RUnlock()
+
+		if headAfter != headBefore || copyAfter != copyBefore+1 {
+			t.Fatalf("expected 0 HEAD and 1 COPY RPCs on ReplaceMetadata+ContentType, got head=%d->%d copy=%d->%d",
+				headBefore, headAfter, copyBefore, copyAfter)
+		}
+		if dstWithMeta.contentType != "image/webp" || dstWithMeta.cacheControl != "public, max-age=86400" ||
+			dstWithMeta.userMetadata["variant"] != "card" || dstWithMeta.userMetadata["legacy"] != "" {
+			t.Fatalf("unexpected replaced copy metadata: %+v", dstWithMeta)
+		}
+
+		// 2. ReplaceMetadata=true + ContentType!="" + Metadata==nil -> ZERO StatObject RPCs and empty user metadata.
+		srv.mu.Lock()
+		headBefore2 := srv.headCount
+		srv.mu.Unlock()
+
+		if err := st.CopyWithOptions(ctx, "src/photo.jpg", "dst/photo-clean.webp", CopyOptions{
+			ContentType:     "image/webp",
+			ReplaceMetadata: true,
+		}); err != nil {
+			t.Fatalf("CopyWithOptions fast path without metadata: %v", err)
+		}
+
+		srv.mu.RLock()
+		headAfter2 := srv.headCount
+		dstClean := srv.objects["perf-bkt/dst/photo-clean.webp"]
+		srv.mu.RUnlock()
+		if headAfter2 != headBefore2 {
+			t.Fatalf("expected 0 HEAD RPCs when Metadata is nil, got head=%d->%d", headBefore2, headAfter2)
+		}
+		if dstClean.contentType != "image/webp" || len(dstClean.userMetadata) != 0 {
+			t.Fatalf("expected replaced clean object with empty metadata: %+v", dstClean)
+		}
+
+		// 3. Missing source on zero-StatObject fast path still maps CopyObject NoSuchKey -> ErrObjectNotFound.
+		srv.mu.Lock()
+		headBefore3 := srv.headCount
+		srv.mu.Unlock()
+		if err := st.CopyWithOptions(ctx, "src/missing.jpg", "dst/miss.webp", CopyOptions{
+			ContentType:     "image/webp",
+			ReplaceMetadata: true,
+		}); !errors.Is(err, storage.ErrObjectNotFound) {
+			t.Fatalf("expected ErrObjectNotFound from CopyObject, got %v", err)
+		}
+		srv.mu.RLock()
+		headAfter3 := srv.headCount
+		srv.mu.RUnlock()
+		if headAfter3 != headBefore3 {
+			t.Fatalf("missing source fast path must still skip StatObject, got head=%d->%d", headBefore3, headAfter3)
+		}
+	})
 }

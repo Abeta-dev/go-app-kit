@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/abeta-dev/go-app-kit/storage"
@@ -62,6 +63,16 @@ func extractSigV4Signature(u *url.URL) string {
 	return u.Query().Get("X-Amz-Signature")
 }
 
+func (s *Store) formatPresignedURL(u *url.URL) string {
+	if s.presignURLRewriter != nil {
+		cloned := *u
+		if rewritten := strings.TrimSpace(s.presignURLRewriter(&cloned)); rewritten != "" {
+			return rewritten
+		}
+	}
+	return u.String()
+}
+
 // PresignGet generates a SigV4 presigned GET URL bounded by ttl (1s..7d).
 func (s *Store) PresignGet(ctx context.Context, key string, ttl time.Duration) (storage.PresignedURL, error) {
 	return s.PresignGetWithOptions(ctx, key, ttl, storage.PresignOptions{})
@@ -95,7 +106,7 @@ func (s *Store) PresignGetWithOptions(ctx context.Context, key string, ttl time.
 	}
 
 	return storage.PresignedURL{
-		URL:       u.String(),
+		URL:       s.formatPresignedURL(u),
 		Method:    http.MethodGet,
 		ExpiresAt: expiresAt,
 		Signature: extractSigV4Signature(u),
@@ -208,7 +219,7 @@ func (s *Store) presignPut(
 	}
 
 	return PresignedRequest{
-		URL:       u.String(),
+		URL:       s.formatPresignedURL(u),
 		Method:    http.MethodPut,
 		ExpiresAt: expiresAt,
 		Signature: extractSigV4Signature(u),
@@ -275,8 +286,63 @@ func (s *Store) PresignPost(ctx context.Context, key, contentType string, minByt
 	}
 
 	return PresignedPost{
-		URL:       u.String(),
+		URL:       s.formatPresignedURL(u),
 		FormData:  maps.Clone(formData),
 		ExpiresAt: expiresAt,
 	}, nil
+}
+
+// PresignPutLengthRequest satisfies storage.ScopedStore's structural presign bridge
+// while storage/s3/go.mod pins an earlier root release. Direct *Store callers should
+// prefer PresignPutWithLength.
+func (s *Store) PresignPutLengthRequest(ctx context.Context, key, contentType string, contentLength int64, ttl time.Duration) (storage.PresignedURL, map[string]string, error) {
+	req, err := s.PresignPutWithLength(ctx, key, contentType, contentLength, ttl)
+	if err != nil {
+		return storage.PresignedURL{}, nil, err
+	}
+	return storage.PresignedURL{
+		URL:       req.URL,
+		Method:    req.Method,
+		ExpiresAt: req.ExpiresAt,
+		Signature: req.Signature,
+	}, req.Headers, nil
+}
+
+// PresignPutOptionRequest satisfies storage.ScopedStore's structural presign bridge
+// while storage/s3/go.mod pins an earlier root release. Direct *Store callers should
+// prefer PresignPutWithOptions.
+func (s *Store) PresignPutOptionRequest(
+	ctx context.Context,
+	key, contentType string,
+	contentLength int64,
+	cacheControl string,
+	omitContentLengthHeader bool,
+	ttl time.Duration,
+) (storage.PresignedURL, map[string]string, error) {
+	req, err := s.PresignPutWithOptions(ctx, key, ttl, PresignPutOptions{
+		ContentType:             contentType,
+		ContentLength:           contentLength,
+		CacheControl:            cacheControl,
+		OmitContentLengthHeader: omitContentLengthHeader,
+	})
+	if err != nil {
+		return storage.PresignedURL{}, nil, err
+	}
+	return storage.PresignedURL{
+		URL:       req.URL,
+		Method:    req.Method,
+		ExpiresAt: req.ExpiresAt,
+		Signature: req.Signature,
+	}, req.Headers, nil
+}
+
+// PresignPostForm satisfies storage.ScopedStore's structural presign bridge while
+// storage/s3/go.mod pins an earlier root release. Direct *Store callers should prefer
+// PresignPost.
+func (s *Store) PresignPostForm(ctx context.Context, key, contentType string, minBytes, maxBytes int64, ttl time.Duration) (postURL string, formData map[string]string, expiresAt time.Time, err error) {
+	post, err := s.PresignPost(ctx, key, contentType, minBytes, maxBytes, ttl)
+	if err != nil {
+		return "", nil, time.Time{}, err
+	}
+	return post.URL, post.FormData, post.ExpiresAt, nil
 }

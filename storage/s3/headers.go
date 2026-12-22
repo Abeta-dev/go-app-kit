@@ -3,13 +3,13 @@
 package s3
 
 import (
-	"fmt"
 	"net/url"
 	"path"
 	"strings"
 	"unicode"
 
 	"github.com/abeta-dev/go-app-kit/storage"
+	"github.com/abeta-dev/go-libs/httputil"
 )
 
 const maxCacheControlBytes = 1024
@@ -152,16 +152,17 @@ func cleanDispositionFilename(raw string) string {
 
 func formatContentDisposition(filename string, attachment bool) string {
 	clean := cleanDispositionFilename(filename)
-	if attachment {
-		if clean != "" {
-			return fmt.Sprintf("attachment; filename=%q", clean)
+	if clean == "" {
+		if attachment {
+			return "attachment"
 		}
-		return "attachment"
+		return ""
 	}
-	if clean != "" {
-		return fmt.Sprintf("inline; filename=%q", clean)
+	dispType := "inline"
+	if attachment {
+		dispType = "attachment"
 	}
-	return ""
+	return httputil.FormatContentDisposition(dispType, clean, "")
 }
 
 func escapePathSegments(p string) string {
