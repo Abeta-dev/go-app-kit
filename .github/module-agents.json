@@ -258,6 +258,25 @@
       ]
     },
     {
+      "id": "go-app-kit-upload-agent",
+      "name": "Staged Secure Upload Pipeline Module Agent",
+      "handle": "@go-app-kit-upload-agent",
+      "skill": "skills/go-app-kit-upload/SKILL.md",
+      "owner": "@umesh0492",
+      "paths": [
+        "upload/"
+      ],
+      "packages": [
+        "./upload"
+      ],
+      "rules": [
+        "100.0% statement coverage across upload package (doc.go, types.go, ports.go, memory_store.go, pipeline.go, workers.go)",
+        "Lightweight leaf-import isolation (go-libs/fileguard and Go stdlib only; zero pgx, gin, go-fintech-india, or sibling imports verified by scripts/check_leaf_imports.sh)",
+        "Two-phase non-overlapping staging/final prefixes, R2-safe POST/PUT presigning fallback, deep fileguard verification, TOCTOU-safe SHA-256 promotion, fail-closed AV scanning, and fail-closed legal-hold GC",
+        "Zero data races under go test -race across concurrent Store transitions, Complete, ProcessScan, and GCWorker sweeps"
+      ]
+    },
+    {
       "id": "go-app-kit-mongo-agent",
       "name": "MongoDB Adapter Submodule Agent",
       "handle": "@go-app-kit-mongo-agent",
@@ -307,7 +326,7 @@
         "./examples/invoice_service"
       ],
       "rules": [
-        "100.0% statement coverage across examples/invoice_service, all 13 core packages, and adapter subpackages (./scripts/check_coverage.sh)",
+        "100.0% statement coverage across examples/invoice_service, all 14 core packages, and adapter subpackages (./scripts/check_coverage.sh)",
         "Bash 3.2 static compatibility across all scripts/*.sh (./scripts/test_bash_compat.sh)",
         "Version, symbol inventory, and dependency truth gates (go-libs v0.19.0, go-fintech-india v0.14.0, zero replace directives in go.mod)",
         "SHA-pinned GitHub Actions with least-privilege permissions, Node 24 runtime enforcement, and fork-safe GitHub Agents (.github/copilot-instructions.md, .github/instructions/, .github/agents/, copilot-setup-steps.yml, ai-pr-review.yml, issue-triage.yml)"

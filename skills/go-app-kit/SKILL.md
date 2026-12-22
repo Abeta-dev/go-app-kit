@@ -1,6 +1,6 @@
 ---
 name: go-app-kit
-description: "Compose and maintain enterprise Go application workflows using github.com/abeta-dev/go-app-kit (outbox, pdf, notifications, audit, export, storage, scheduler, expirywatch, consent, dataport, avscan, linkpreview, lgtmclient). Use when building transactional outboxes, GST PDF invoices, multi-channel notifications, compliance audit logs, streaming CSV exports, presigned object storage, lease-fenced job schedulers, expiry compliance evaluators, consent ledgers, staged CSV data migrations, ClamAV malware scanning, SSRF-hardened link previews, LGTM stack health probing/queries/host metrics, or running go-app-kit truth gates."
+description: "Compose and maintain enterprise Go application workflows using github.com/abeta-dev/go-app-kit (outbox, pdf, notifications, audit, export, storage, scheduler, expirywatch, consent, dataport, avscan, linkpreview, lgtmclient, upload). Use when building transactional outboxes, GST PDF invoices, multi-channel notifications, compliance audit logs, streaming CSV exports, presigned object storage, lease-fenced job schedulers, expiry compliance evaluators, consent ledgers, staged CSV data migrations, ClamAV malware scanning, SSRF-hardened link previews, LGTM stack health probing/queries/host metrics, staged secure upload pipelines, or running go-app-kit truth gates."
 ---
 
 # `go-app-kit` — Enterprise Application Accelerator Skill
@@ -24,7 +24,8 @@ Use this umbrella skill when integrating `github.com/abeta-dev/go-app-kit` into 
 | Zero-dependency pluggable malware/antivirus scanner (`Scanner`, `ClamAVScanner`, `NewClamAVScanner`, `zPING`/`zINSTREAM`, `NoopScanner`, `FuncScanner`, fail-closed defaults) | `go-app-kit-avscan` | `skills/go-app-kit-avscan/SKILL.md` |
 | SSRF-hardened OpenGraph & HTML link metadata fetcher (`Fetcher`, `HTTPFetcher`, `NewFetcher`, `CachedFetcher`, `WithDialFunc`, `WithSkipHosts`, `WithHostPolicy`, `SanitizePreview`, `ExtractFirstURL`, `Preview`, `go-libs/urlguard` dial/redirect/extracted-URL sanitization) | `go-app-kit-linkpreview` | `skills/go-app-kit-linkpreview/SKILL.md` |
 | SSRF-hardened LGTM observability stack health prober, PromQL/LogQL/Alertmanager query client, and `node_exporter` + Linux procfs host metrics reader (`New`, `Client`, `WithHeaders`, `ProbeStack`, `QueryPrometheusInstant`, `QueryLokiLogs`, `ActiveAlerts`, `ReadHostStats`) | `go-app-kit-lgtmclient` | `skills/go-app-kit-lgtmclient/SKILL.md` |
-| Optional MongoDB adapter submodule (`mongo-driver/v2`: `LeaseStore`, `OutboxStore`, `AuditStore` + `ListFiltered`/`LastTail`, `RevocationStore`, `FeatureFlagStore`, `IdempotencyStore`, `Connect`/`Ping`, `MetricsMonitor`) | `go-app-kit-mongo` | `skills/go-app-kit-mongo/SKILL.md` |
+| Staged secure upload pipeline (`Pipeline`, `Stage`, `Complete`, `ScanWorker`, `GCWorker`, `MemoryStore`, `QuarantineCacheControl`, `ObjectStatter`, `CacheControlPresigner`, `CacheControlObjectStore`, `go-libs/fileguard` verification, R2-safe POST/PUT presigning, TOCTOU-safe promotion & scan SHA-256 verification, fail-closed legal-hold GC) | `go-app-kit-upload` | `skills/go-app-kit-upload/SKILL.md` |
+| Optional MongoDB adapter submodule (`mongo-driver/v2`: `LeaseStore`, `OutboxStore`, `AuditStore` + `ListFiltered`/`LastTail`, `RevocationStore`, `RuntimeSettingsStore`, `OAuthStateStore`, `CacheEpochStore`, `FeatureFlagStore`, `IdempotencyStore`, `Connect`/`Ping`, `MetricsMonitor`) | `go-app-kit-mongo` | `skills/go-app-kit-mongo/SKILL.md` |
 | Optional S3/R2/MinIO adapter submodule (`minio-go/v7`: `NewClient`, `Store`, `PresignPutWithOptions`/`PresignPost`/RFC 5987 `PresignGetWithOptions`, `WithPresignURLRewriter`, `IsR2Endpoint`, `Ping`/`EnsureBucket`, `NewScopedStore`) | `go-app-kit-storage-s3` | `skills/go-app-kit-storage-s3/SKILL.md` |
 | Indian GSTIN, PAN, Aadhaar Verhoeff D5, IFSC, UPI, exact paise `Money` math | `go-fintech-india` | Companion module `github.com/abeta-dev/go-fintech-india` |
 
@@ -72,7 +73,7 @@ Before finishing any code or documentation change inside `go-app-kit`, run this 
 # 2c. Run strict N+2 minor-release deprecation window gate (see docs/VERSIONING.md)
 ./scripts/check_deprecation.sh
 
-# 3. Run statement coverage gate (verifies 100.0% coverage across all 13 core packages, PostgreSQL adapter subpackages, and examples/invoice_service)
+# 3. Run statement coverage gate (verifies 100.0% coverage across all 14 core packages, PostgreSQL adapter subpackages, and examples/invoice_service)
 ./scripts/check_coverage.sh
 
 # 4. Run version, symbol inventory, package count, secret scan, and coverage truth gate
@@ -91,4 +92,4 @@ make check-release-readiness TAG=vX.Y.Z
 ### Common Failure Modes & Fixes
 - **Secret scan failure (`./scripts/check_secrets.sh`)**: Runs `trufflehog git file://. --only-verified --fail` (when installed) and deterministic regex checks for AWS keys, GitHub tokens, Slack tokens, Brevo keys (`xkeysib-` + 32+ chars), PEM private keys, and embedded database/Redis URL credentials. Never commit real credentials; use obvious short placeholders in docs/tests.
 - **`CHANGELOG.md` symbol check fails**: `./scripts/verify_changelog_symbols.sh` verifies every backticked symbol under `### Added` against non-test `.go` files. Put CI/doc/dependency changes under `### Changed` or `### Fixed`, never under `### Added`.
-- **Coverage mismatch in `README.md`**: `./scripts/check_coverage.sh` enforces `100.0%` statement coverage across all 13 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`), PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), plus `examples/invoice_service` and compares every package row and the global total in `README.md` against `go test -coverprofile=coverage.out ./...`. If statement coverage changes by even `0.1%`, update the table in `README.md` to match the measured numbers.
+- **Coverage mismatch in `README.md`**: `./scripts/check_coverage.sh` enforces `100.0%` statement coverage across all 14 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`, `upload`), PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), plus `examples/invoice_service` and compares every package row and the global total in `README.md` against `go test -coverprofile=coverage.out ./...`. If statement coverage changes by even `0.1%`, update the table in `README.md` to match the measured numbers.

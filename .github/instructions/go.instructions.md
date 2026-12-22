@@ -7,8 +7,8 @@ applyTo: "**/*.go"
 1. **Grounding Before Editing**:
    - Follow `AGENTS.md` → `docs/ARCHITECTURE.md` → `docs/FLOWS.md` → matching `skills/go-app-kit-<pkg>/SKILL.md` → `docs/CODEGRAPH.md` → targeted `.go` source reads.
 2. **Ports & Adapters + Leaf-Import Isolation**:
-   - Keep each of the 13 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) strictly independent with **zero cross-sibling imports** (`./scripts/check_leaf_imports.sh`).
-   - All 13 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) must never import or transitively pull `github.com/jackc/pgx`, `github.com/gin-gonic/gin`, or `github.com/abeta-dev/go-fintech-india`.
+   - Keep each of the 14 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`, `upload`) strictly independent with **zero cross-sibling imports** (`./scripts/check_leaf_imports.sh`).
+   - All 14 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`, `upload`) must never import or transitively pull `github.com/jackc/pgx`, `github.com/gin-gonic/gin`, or `github.com/abeta-dev/go-fintech-india`.
    - PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`) may depend on `pgx/v5` only; never import `gin` or `go-fintech-india`.
    - Multi-package composition belongs in `examples/invoice_service`.
 3. **Concurrency, Resource Hygiene & Context Discipline**:
@@ -25,11 +25,12 @@ applyTo: "**/*.go"
    - `avscan`: Fail closed by default (`WithFailOpen(false)`), never fail open on `ErrInfected`, `ErrMaxSizeExceeded`, `ErrInvalidResponse`, or `ctx.Err()`, cap stream/response sizes, and cancel in-flight sockets via `context.AfterFunc`.
    - `linkpreview`: Enforce `urlguard.Validate`, `urlguard.SafeDialContext`, `urlguard.SafeCheckRedirect`, single-label hostname rejection, redirect credential stripping, bounded `</head>` reads, and extracted URL re-validation (`http`/`https` only).
    - `lgtmclient`: Validate all non-empty endpoints via `go-libs/urlguard` by default (`WithAllowPrivateNetworks(true)` opt-in for private/loopback/single-label clusters), block HTTP redirects, bound response/procfs reads, coalesce `ProbeStack` with singleflight + TTL cache, and redact credentials/URLs from errors.
+   - `upload`: Enforce non-overlapping non-public staging/final/quarantine prefixes, `QuarantineCacheControl` (`"private, no-store"`), R2-safe POST/PUT presigning fallback, bounded `go-libs/fileguard` verification, fail-closed owner/tenant binding on `Complete`, constant-time SHA-256 verification across promotion and tail-drained `ScanWorker` scans, and fail-closed `LegalHoldChecker` enforcement in `GCWorker`.
 5. **Strict `N + 2` Deprecation Window**:
    - Format all deprecations in non-test `.go` files as:
      `// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.`
    - Never remove a deprecated symbol until the target version reaches `>= vA.B.C` (`./scripts/check_deprecation.sh`).
 6. **Linting, Formatting & 100.0% Coverage**:
    - Format with `gofmt`, wrap errors with `%w` (`errorlint`), keep cyclomatic complexity `<= 15` (`gocyclo`), and pass `go vet ./...` and `golangci-lint run ./...` (`.golangci.yml`).
-   - Maintain **100.0% statement coverage** across all 13 core packages, PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service` (`./scripts/check_coverage.sh`), updating `README.md` coverage metrics only if measured totals change.
+   - Maintain **100.0% statement coverage** across all 14 core packages, PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service` (`./scripts/check_coverage.sh`), updating `README.md` coverage metrics only if measured totals change.
    - Never add `replace` directives to `go.mod`.
