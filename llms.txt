@@ -176,7 +176,7 @@ npx skills add abeta-dev/go-app-kit
   - Options: `WithDialTimeout`, `WithIOTimeout`, `WithChunkSize`, `WithMaxBytes`, `WithDialer`, `WithFailOpen`
   - Test/dev adapters: `NoopScanner`, `NewNoopScanner() *NoopScanner`, `FuncScanner`
   - Bounds & sentinels: `DefaultDialTimeout`, `DefaultIOTimeout`, `DefaultChunkSize`, `MinChunkSize`, `MaxChunkSize`, `DefaultMaxBytes`, `MaxResponseBytes`, `ErrInfected`, `ErrScannerUnavailable`, `ErrMaxSizeExceeded`, `ErrInvalidResponse`, `ErrInvalidConfig`
-- **Summary**: Pure standard-library malware scanner port implementing ClamAV TCP & Unix domain socket `zPING` and 4-byte big-endian chunk-framed `zINSTREAM` with `sync.Pool` frame buffers, fail-closed defaults (including early `FOUND` and unprefixed `INSTREAM size limit exceeded. ERROR` recovery under a `min(2s, remaining)` deadline cap), bounded `NoopScanner`, strict stream/response caps, and immediate `context.AfterFunc` socket cancellation.
+- **Summary**: Pure standard-library malware scanner port implementing ClamAV TCP & Unix domain socket `zPING` and 4-byte big-endian chunk-framed `zINSTREAM` with `sync.Pool` frame buffers, fail-closed defaults (requiring `\x00` NUL response framing before `io.EOF` plus early `FOUND` and unprefixed `INSTREAM size limit exceeded. ERROR` recovery under a `min(2s, remaining)` deadline cap), bounded `NoopScanner`, strict stream/response caps, and immediate `context.AfterFunc` socket cancellation.
 
 ### 12. `linkpreview` — SSRF-Hardened OpenGraph & HTML Link Metadata Fetcher
 - **Import Path**: `github.com/abeta-dev/go-app-kit/linkpreview`
