@@ -1,14 +1,14 @@
-# CodeGraph & Exported Symbol Index — `go-app-kit` (v0.20.0)
+# CodeGraph & Exported Symbol Index — `go-app-kit` (v0.21.0)
 
 > **Step 5 of the Mandatory Grounding Order** (`AGENTS.md` -> `docs/ARCHITECTURE.md` -> `docs/FLOWS.md` -> `skills/*/SKILL.md` -> **`docs/CODEGRAPH.md`** -> targeted source reads only for verification).
 
-This deterministic AST index maps every production package, internal/external dependency edge, and exported symbol with exact `file:line` coordinates for `github.com/abeta-dev/go-app-kit` (`v0.20.0`, Go `1.26.0`). Use it to jump directly to verified targets instead of scanning entire source trees.
+This deterministic AST index maps every production package, internal/external dependency edge, and exported symbol with exact `file:line` coordinates for `github.com/abeta-dev/go-app-kit` (`v0.21.0`, Go `1.26.0`). Use it to jump directly to verified targets instead of scanning entire source trees.
 
 ## 1. Graph Summary
 
 | Metric | Measured Value |
 | :--- | :--- |
-| **Module** | `github.com/abeta-dev/go-app-kit` (`v0.20.0`) |
+| **Module** | `github.com/abeta-dev/go-app-kit` (`v0.21.0`) |
 | **Indexed Go Packages** | `19` (`15` Depth-0 internal leaf packages + `3` adapter/contract subpackages + `examples/invoice_service`) |
 | **Exported AST Symbols** | `965` (types, interfaces, structs, functions, methods, consts, vars) |
 | **Distinct External Packages Imported** | `12` |
