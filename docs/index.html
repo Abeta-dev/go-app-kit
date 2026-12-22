@@ -1816,7 +1816,7 @@
       </div>
 
       <!-- Optional submodule: mongo -->
-      <div class="feat-card" data-cat="persistence" data-keywords="mongo mongodb mongo-driver lease scheduler outbox audit idempotency featureflag multi-replica submodule">
+      <div class="feat-card" data-cat="persistence" data-keywords="mongo mongodb mongo-driver lease scheduler outbox audit revocation idempotency featureflag connect ping metrics monitor multi-replica submodule">
         <div>
           <div class="feat-header">
             <div class="feat-title-group">
@@ -1834,9 +1834,9 @@
             Optional MongoDB adapter submodule (own <code>go.mod</code>, <code>mongo-driver/v2</code>) so the root module stays driver-free.
           </p>
           <ul class="feat-highlights">
-            <li><strong>Multi-Replica Leases:</strong> <code>LeaseStore</code> implements <code>scheduler.LeaseStore</code> and <code>LeaseRenewer</code> with a single atomic conditional upsert per job.</li>
-            <li><strong>Fenced Outbox &amp; Burst Coalescing:</strong> <code>OutboxStore</code> leases events atomically with UUID lease tokens, <code>DedupeKey</code> &amp; <code>EnqueueCoalesceAppend</code> (<code>$push</code>/<code>$slice</code>), <code>CancelPendingBy*</code>, <code>OldestDuePendingAt</code>, and <code>Reschedule</code>.</li>
-            <li><strong>Audit, Idempotency, Flags &amp; Helpers:</strong> Append-only <code>AuditStore</code> with <code>AppendWithRetry</code> and chain tail lookup, <code>IsDuplicateKey</code>/<code>IsNotFound</code>, plus <code>IdempotencyStore</code> and <code>FeatureFlagStore</code> (zero <code>pgx/v5</code>).</li>
+            <li><strong>Multi-Replica Leases &amp; Outbox:</strong> <code>LeaseStore</code> (<code>scheduler.LeaseStore</code>/<code>LeaseRenewer</code>) and fenced <code>OutboxStore</code> with <code>DedupeKey</code> &amp; <code>EnqueueCoalesceAppend</code> (<code>$push</code>/<code>$slice</code>), <code>CancelPendingBy*</code>, <code>OldestDuePendingAt</code>, and <code>Reschedule</code>.</li>
+            <li><strong>Audit, Revocations, Idempotency &amp; Flags:</strong> Append-only <code>AuditStore</code> (<code>AppendWithRetry</code>, reverse-chronological <code>ListFiltered</code>), monotonic TTL <code>RevocationStore</code> (<code>revocation.Backend</code> + <code>SubjectRevocationStore</code>), <code>IdempotencyStore</code>, <code>FeatureFlagStore</code>, and <code>IsDuplicateKey</code>/<code>IsNotFound</code>.</li>
+            <li><strong>Client Bootstrap &amp; Telemetry:</strong> Configurable <code>Connect</code>/<code>Ping</code> client factory and generic <code>MetricsMonitor</code> (<code>CommandMonitor</code> + <code>PoolMonitor</code> latency buckets and CMAP pool gauges via immutable <code>MetricsSnapshot</code>).</li>
           </ul>
         </div>
         <div class="feat-action">

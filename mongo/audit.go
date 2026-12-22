@@ -22,6 +22,11 @@ const (
 	// DefaultAuditListLimit bounds ListByTenant and ListByTenantAfter when limit <= 0
 	// or exceeds this ceiling, preventing unbounded memory allocation on large tenants.
 	DefaultAuditListLimit int64 = 10000
+	// DefaultAuditFilterLimit is the default page size used by ListFiltered when
+	// AuditFilter.Limit <= 0.
+	DefaultAuditFilterLimit = 50
+	// MaxAuditFilterLimit is the upper page size ceiling enforced by ListFiltered.
+	MaxAuditFilterLimit = 500
 	// DefaultAuditAppendAttempts is the default retry budget used by AppendWithRetry
 	// when maxAttempts <= 0.
 	DefaultAuditAppendAttempts = 5
@@ -46,7 +51,21 @@ var (
 	// ErrInvalidHashedEvent is returned when a pre-hashed audit event (Hash != "") omits
 	// ID or CreatedAt, since mutating those fields after hashing would invalidate the digest.
 	ErrInvalidHashedEvent = errors.New("mongo: pre-hashed audit event must specify ID and CreatedAt")
+	// ErrEmptyTenantID is returned by AuditStore.ListFiltered when AuditFilter.TenantID is blank.
+	ErrEmptyTenantID = errors.New("mongo: tenant_id is required")
 )
+
+// AuditFilter defines tenant-scoped criteria and reverse-chronological keyset
+// pagination parameters for AuditStore.ListFiltered.
+type AuditFilter struct {
+	TenantID      string
+	Action        string
+	ActorID       string
+	EntityType    string
+	EntityID      string
+	BeforeOrderID string
+	Limit         int
+}
 
 // AuditStore is a MongoDB-backed audit.Store. It depends strictly on the narrow
 // appendReader seam (insert/find only — no update or delete methods exist on its
@@ -309,6 +328,16 @@ func clampAuditLimit(limit int64) int64 {
 	return limit
 }
 
+func clampAuditFilterLimit(limit int) int64 {
+	if limit <= 0 {
+		return DefaultAuditFilterLimit
+	}
+	if limit > MaxAuditFilterLimit {
+		return MaxAuditFilterLimit
+	}
+	return int64(limit)
+}
+
 func decodeAuditEvent(raw string) (audit.Event, error) {
 	var e audit.Event
 	dec := json.NewDecoder(strings.NewReader(raw))
@@ -317,6 +346,18 @@ func decodeAuditEvent(raw string) (audit.Event, error) {
 		return audit.Event{}, err
 	}
 	return e, nil
+}
+
+func decodeAuditDocs(docs []auditDoc) ([]audit.Event, error) {
+	events := make([]audit.Event, 0, len(docs))
+	for _, d := range docs {
+		e, err := decodeAuditEvent(d.Event)
+		if err != nil {
+			return nil, fmt.Errorf("mongo: failed to decode audit event %s: %w", d.ID, err)
+		}
+		events = append(events, e)
+	}
+	return events, nil
 }
 
 // ListByTenant returns up to limit (default/cap DefaultAuditListLimit) of the tenant's
@@ -347,17 +388,52 @@ func (s *AuditStore) ListByTenantAfter(ctx context.Context, tenantID, afterCurso
 	if err != nil {
 		return nil, "", fmt.Errorf("mongo: failed to list audit events: %w", err)
 	}
-	events := make([]audit.Event, 0, len(docs))
-	for _, d := range docs {
-		e, err := decodeAuditEvent(d.Event)
-		if err != nil {
-			return nil, "", fmt.Errorf("mongo: failed to decode audit event %s: %w", d.ID, err)
-		}
-		events = append(events, e)
+	events, err := decodeAuditDocs(docs)
+	if err != nil {
+		return nil, "", err
 	}
 	var nextCursor string
 	if len(docs) > 0 {
 		nextCursor = docs[len(docs)-1].OrderID
 	}
 	return events, nextCursor, nil
+}
+
+// ListFiltered returns matching audit events for filter.TenantID in reverse-chronological
+// order (order_id: -1, newest first) with keyset pagination via BeforeOrderID ($lt).
+// TenantID is required (ErrEmptyTenantID); Limit defaults to DefaultAuditFilterLimit (50)
+// when <= 0 and is clamped to MaxAuditFilterLimit (500).
+func (s *AuditStore) ListFiltered(ctx context.Context, filter AuditFilter) ([]audit.Event, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	tenant := strings.TrimSpace(filter.TenantID)
+	if tenant == "" {
+		return nil, ErrEmptyTenantID
+	}
+	query := bson.D{{Key: "tenant_id", Value: tenant}}
+	if action := strings.TrimSpace(filter.Action); action != "" {
+		query = append(query, bson.E{Key: "action", Value: action})
+	}
+	if actorID := strings.TrimSpace(filter.ActorID); actorID != "" {
+		query = append(query, bson.E{Key: "actor_id", Value: actorID})
+	}
+	if entityType := strings.TrimSpace(filter.EntityType); entityType != "" {
+		query = append(query, bson.E{Key: "entity_type", Value: entityType})
+	}
+	if entityID := strings.TrimSpace(filter.EntityID); entityID != "" {
+		query = append(query, bson.E{Key: "entity_id", Value: entityID})
+	}
+	if before := strings.TrimSpace(filter.BeforeOrderID); before != "" {
+		query = append(query, bson.E{Key: "order_id", Value: bson.D{{Key: "$lt", Value: before}}})
+	}
+	var docs []auditDoc
+	err := s.c.find(ctx,
+		query,
+		bson.D{{Key: "order_id", Value: -1}},
+		clampAuditFilterLimit(filter.Limit), &docs)
+	if err != nil {
+		return nil, fmt.Errorf("mongo: failed to list filtered audit events: %w", err)
+	}
+	return decodeAuditDocs(docs)
 }

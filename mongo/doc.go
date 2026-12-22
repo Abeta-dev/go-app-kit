@@ -5,9 +5,14 @@
 //
 //   - scheduler.LeaseStore + scheduler.LeaseRenewer via LeaseStore
 //   - outbox.RelayStore + outbox.Enqueuer + outbox.Rescheduler via OutboxStore
-//   - audit.Store via AuditStore
+//   - audit.Store (plus AppendWithRetry and ListFiltered) via AuditStore
 //   - featureflag.Store (go-libs) via FeatureFlagStore
 //   - idempotency.Store (go-libs) via IdempotencyStore
+//   - revocation.Backend + revocation.SubjectRevocationStore (go-libs) via RevocationStore
+//
+// In addition, Connect and Ping provide configurable MongoDB v2 client bootstrap and
+// health checking, and MetricsMonitor provides generic event.CommandMonitor and
+// event.PoolMonitor telemetry with immutable MetricsSnapshot views.
 //
 // Every store accepts a *mongo.Collection (so callers own connection pooling,
 // credentials, and read/write concerns) and has an Ensure*Indexes helper that creates

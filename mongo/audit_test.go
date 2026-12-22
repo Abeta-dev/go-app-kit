@@ -52,22 +52,60 @@ func (a *appendOnlyFake) findOne(_ context.Context, filter any, sort bson.D, out
 	return true, nil
 }
 
-func (a *appendOnlyFake) find(_ context.Context, filter any, _ bson.D, limit int64, out any) error {
+func (a *appendOnlyFake) find(_ context.Context, filter any, sort bson.D, limit int64, out any) error {
 	f := filter.(bson.D)
 	tenant := f[0].Value.(string)
-	after := ""
+	var after, before, action, actorID, entityType, entityID string
 	for _, elem := range f {
-		if elem.Key == "order_id" {
-			after = elem.Value.(bson.D)[0].Value.(string)
+		switch elem.Key {
+		case "order_id":
+			op := elem.Value.(bson.D)[0]
+			switch op.Key {
+			case "$gt":
+				after = op.Value.(string)
+			case "$lt":
+				before = op.Value.(string)
+			}
+		case "action":
+			action = elem.Value.(string)
+		case "actor_id":
+			actorID = elem.Value.(string)
+		case "entity_type":
+			entityType = elem.Value.(string)
+		case "entity_id":
+			entityID = elem.Value.(string)
 		}
 	}
 	var matches []auditDoc
 	for _, d := range a.docs {
-		if d.TenantID == tenant && (after == "" || d.OrderID > after) {
-			matches = append(matches, d)
+		if d.TenantID != tenant {
+			continue
 		}
+		if after != "" && d.OrderID <= after {
+			continue
+		}
+		if before != "" && d.OrderID >= before {
+			continue
+		}
+		if action != "" && d.Action != action {
+			continue
+		}
+		if actorID != "" && d.ActorID != actorID {
+			continue
+		}
+		if entityType != "" && d.EntityType != entityType {
+			continue
+		}
+		if entityID != "" && d.EntityID != entityID {
+			continue
+		}
+		matches = append(matches, d)
 	}
+	desc := len(sort) > 0 && sort[0].Value == -1
 	slices.SortFunc(matches, func(x, y auditDoc) int {
+		if desc {
+			return cmp.Compare(y.OrderID, x.OrderID)
+		}
 		return cmp.Compare(x.OrderID, y.OrderID)
 	})
 	if limit > 0 && int64(len(matches)) > limit {
@@ -519,5 +557,97 @@ func TestAuditOrderIDMonotonicUnderBackwardClockSkew(t *testing.T) {
 	maxMSUUID := uuid.UUID{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0xff, 0x8f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}.String()
 	if got := nextOrderID(laggedUUID, maxMSUUID); got <= maxMSUUID {
 		t.Fatalf("max-ms UUID fallback must exceed prevOrderID: got %q", got)
+	}
+}
+
+func TestAuditListFiltered(t *testing.T) {
+	ctx := context.Background()
+	mem := &appendOnlyFake{}
+	store := newAuditStore(mem)
+
+	// Validation: canceled ctx & blank tenant fail closed.
+	if _, err := store.ListFiltered(canceledCtx(), AuditFilter{TenantID: "t1"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled ctx: %v", err)
+	}
+	if _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "   "}); !errors.Is(err, ErrEmptyTenantID) {
+		t.Fatalf("blank tenant: %v", err)
+	}
+
+	// Seed 4 events across two tenants with distinct actions/actors/entities.
+	seed := []audit.Event{
+		{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", Actor: audit.Actor{ID: "u1"}, Action: "CREATE", EntityType: "order", EntityID: "o1"},
+		{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", Actor: audit.Actor{ID: "u2"}, Action: "UPDATE", EntityType: "order", EntityID: "o1"},
+		{ID: uuid.Must(uuid.NewV7()), TenantID: "t2", Actor: audit.Actor{ID: "u1"}, Action: "CREATE", EntityType: "order", EntityID: "o1"},
+		{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", Actor: audit.Actor{ID: "u1"}, Action: "UPDATE", EntityType: "invoice", EntityID: "inv1"},
+		{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", Actor: audit.Actor{ID: "u1"}, Action: "CREATE", EntityType: "order", EntityID: "o2"},
+	}
+	for _, ev := range seed {
+		if err := store.Append(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Default reverse-chronological listing for tenant t1 returns 4 newest-first events (excluding t2).
+	got, err := store.ListFiltered(ctx, AuditFilter{TenantID: " t1 "})
+	if err != nil || len(got) != 4 {
+		t.Fatalf("expected 4 t1 events, got len=%d err=%v", len(got), err)
+	}
+	if got[0].ID != seed[4].ID || got[1].ID != seed[3].ID || got[2].ID != seed[1].ID || got[3].ID != seed[0].ID {
+		t.Fatalf("ListFiltered must return newest-first order: got %v", []uuid.UUID{got[0].ID, got[1].ID, got[2].ID, got[3].ID})
+	}
+
+	// Combined filter on Action, ActorID, EntityType, EntityID, and BeforeOrderID cursor.
+	filtered, err := store.ListFiltered(ctx, AuditFilter{
+		TenantID:      "t1",
+		Action:        " CREATE ",
+		ActorID:       " u1 ",
+		EntityType:    " order ",
+		EntityID:      " o1 ",
+		BeforeOrderID: mem.docs[4].OrderID,
+		Limit:         10,
+	})
+	if err != nil || len(filtered) != 1 || filtered[0].ID != seed[0].ID {
+		t.Fatalf("combined filter: len=%d err=%v", len(filtered), err)
+	}
+
+	// Keyset pagination newest-first with BeforeOrderID ($lt) & limit clamping (default 50, max 500).
+	var seenLimit int64
+	var seenSort bson.D
+	var seenFilter bson.D
+	f := &fakeColl{onFind: func(filter any, sort bson.D, limit int64, out any) error {
+		seenFilter = filter.(bson.D)
+		seenSort = sort
+		seenLimit = limit
+		*(out.(*[]auditDoc)) = nil
+		return nil
+	}}
+	sFake := newAuditStore(f)
+	if _, err := sFake.ListFiltered(ctx, AuditFilter{TenantID: "t1", BeforeOrderID: "ord-5", Limit: 0}); err != nil {
+		t.Fatal(err)
+	}
+	if seenLimit != DefaultAuditFilterLimit || seenSort[0].Key != "order_id" || seenSort[0].Value != -1 {
+		t.Fatalf("default limit/sort: limit=%d sort=%+v", seenLimit, seenSort)
+	}
+	if len(seenFilter) != 2 || seenFilter[1].Key != "order_id" || seenFilter[1].Value.(bson.D)[0].Key != "$lt" {
+		t.Fatalf("BeforeOrderID must build $lt filter: %+v", seenFilter)
+	}
+	if _, err := sFake.ListFiltered(ctx, AuditFilter{TenantID: "t1", Limit: MaxAuditFilterLimit + 250}); err != nil || seenLimit != MaxAuditFilterLimit {
+		t.Fatalf("excessive limit must clamp to %d, got %d err=%v", MaxAuditFilterLimit, seenLimit, err)
+	}
+	if _, err := sFake.ListFiltered(ctx, AuditFilter{TenantID: "t1", Limit: 25}); err != nil || seenLimit != 25 {
+		t.Fatalf("in-range limit must pass through, got %d err=%v", seenLimit, err)
+	}
+
+	// Decode and query error propagation.
+	f.onFind = func(_ any, _ bson.D, _ int64, out any) error {
+		*(out.(*[]auditDoc)) = []auditDoc{{ID: "bad", Event: "{"}}
+		return nil
+	}
+	if _, err := sFake.ListFiltered(ctx, AuditFilter{TenantID: "t1"}); err == nil {
+		t.Fatal("corrupt event must fail")
+	}
+	f.onFind = func(any, bson.D, int64, any) error { return errBoom }
+	if _, err := sFake.ListFiltered(ctx, AuditFilter{TenantID: "t1"}); !errors.Is(err, errBoom) {
+		t.Fatalf("find error: %v", err)
 	}
 }

@@ -2,15 +2,18 @@
 
 > Optional adapter submodule (own `go.mod`): `github.com/abeta-dev/go-app-kit/mongo`, built on `go.mongodb.org/mongo-driver/v2`. The root `go-app-kit` module never imports or requires the MongoDB driver.
 
-MongoDB implementations of the go-app-kit persistence ports so a multi-replica service can back scheduler leases, outbox relays, audit chains, idempotency keys, and feature flags in MongoDB instead of process-local in-memory stores.
+MongoDB implementations of the go-app-kit persistence ports, client bootstrap/health helpers (`Connect`, `Ping`), and generic driver telemetry (`MetricsMonitor`) so multi-replica services can back scheduler leases, outbox relays, audit chains, token/subject revocations, idempotency keys, and feature flags in MongoDB instead of process-local in-memory stores.
 
-| Port | Adapter | Notes |
+| Port / Capability | Adapter | Notes |
 | :--- | :--- | :--- |
 | `scheduler.LeaseStore` + `scheduler.LeaseRenewer` | `LeaseStore` | One document per job, acquired atomically with sub-ms TTL rounding; uses MongoDB server `$$NOW` / `$dateAdd` in `Renew` and zero-`now` `TryAcquire` when no custom test clock is injected. |
 | `outbox.RelayStore` + `outbox.Enqueuer` + `outbox.Rescheduler` | `OutboxStore` | ESR-compliant partial polling indexes (`PENDING`, oldest-due `{status: 1, next_retry_at: 1}`, and expired `PROCESSING`), atomic `findOneAndUpdate` leasing with server `$$NOW` and bounded `limit`, partial-batch preservation on mid-loop errors, UUID lease-token + terminal-status fencing, context-aware bounded `DedupeKey` coalescing retries, atomic `$push`/`$slice` burst coalescing (`EnqueueCoalesceAppend`, `CoalesceAppendOptions`) with companion array reader (`GetCoalescedItems`), pending cancellation (`CancelPendingByDedupeKey`, `CancelPendingBySubject`, `CancelPendingByFilter` with recursive `ErrUnsafeFilter` protection), partial-indexed backlog lag probing (`OldestDuePendingAt`), and livelock protection. |
-| `audit.Store` | `AuditStore` | Append-only by construction (depends strictly on narrow `appendReader` seam); assigns monotonic UUIDv7 `order_id` for same-microsecond ordering, refuses mutating `ID`/`CreatedAt` on pre-hashed events (`ErrInvalidHashedEvent`), partial unique `(tenant_id, prev_hash)` fork protection, `AppendWithRetry` conflict-retry loop with clock-skew-safe monotonic `order_id` clamping, fail-closed `ErrTenantMismatch`, `MaxAuditAppendAttempts` cap, and context-aware jittered backoff (`ErrAuditConflictExhausted`), `UseNumber()` decoding for exact `int64 > 2^53` round-trips, `LastHash` non-empty filtering, and `ListByTenantAfter` cursor pagination. |
+| `audit.Store` | `AuditStore` | Append-only by construction (depends strictly on narrow `appendReader` seam); assigns monotonic UUIDv7 `order_id` for same-microsecond ordering, refuses mutating `ID`/`CreatedAt` on pre-hashed events (`ErrInvalidHashedEvent`), partial unique `(tenant_id, prev_hash)` fork protection, `AppendWithRetry` conflict-retry loop with clock-skew-safe monotonic `order_id` clamping, fail-closed `ErrTenantMismatch`, `MaxAuditAppendAttempts` cap, and context-aware jittered backoff (`ErrAuditConflictExhausted`), `UseNumber()` decoding for exact `int64 > 2^53` round-trips, `LastHash` non-empty filtering, forward `ListByTenant`/`ListByTenantAfter` cursor pagination, and reverse-chronological `ListFiltered` (`AuditFilter`, `order_id: -1`, `$lt: BeforeOrderID`, required `TenantID` returning `ErrEmptyTenantID`, default limit `50` / max `500`). |
 | `featureflag.Store` (go-libs) | `FeatureFlagStore` | Flags keyed by flag key, overrides keyed by `(tenant_id, flag_key)`, unified Unicode/control key validation across all writes, and `SERVER-14322` concurrent upsert retry. |
 | `idempotency.Store` (go-libs) | `IdempotencyStore` | Blank-key rejection (`ErrEmptyKey`), safe default TTLs (`DefaultLockTTL = 30s`, `DefaultResponseTTL = 24h`, rejecting negative TTLs with `ErrInvalidTTL`), server-time `$$NOW` locking/takeover, fenced `Save` (`ErrIdempotencyLockLost`), BSON-safe `[]headerKV` encoding for `$`-prefixed headers, and TTL index garbage collection. |
+| `revocation.Backend` + `revocation.SubjectRevocationStore` (go-libs) | `RevocationStore` | Unique `(kind, id)` lookup index + `expireAfterSeconds: 0` TTL index on `expires_at` (`EnsureRevocationIndexes`), permanent revocations omit `expires_at` via `$$REMOVE`, atomic aggregation-pipeline monotonic writes (never downgrading `revoked_at` or shortening `expires_at`), server-time `$$NOW` expiration filtering on reads, nanosecond `SubjectRevokedAt` precision, and `SERVER-14322` concurrent upsert retry. |
+| Client bootstrap & health | `Connect`, `Ping` | Configurable MongoDB v2 client factory (`WithAppName`, `WithMaxPoolSize`, `WithMinPoolSize`, `WithConnectTimeout`, `WithServerAPI`, `WithMonitor`, `WithPoolMonitor`, `WithSkipPing`), preserves URI parameters when unset, disconnects cleanly on failed startup `Ping`, and provides primary-read-preference `Ping(ctx, pinger)` health helper (`Pinger`). |
+| Command & pool telemetry | `MetricsMonitor` | Generic `event.CommandMonitor` + `event.PoolMonitor` (`NewMetricsMonitor`, `WithDurationBuckets`, `WithMaxTrackedCommands`) tracking atomic command totals (`Started`, `Succeeded`, `Failed`), bounded per-command cumulative latency histograms (`CommandMetrics`, `DurationBucket`), and CMAP connection-pool gauges (`PoolMetrics`: `InUse`, `Available`, `Created`, `Closed`, `WaitCount`, `WaitDurationNanos`, `CheckOutFailed`) exposed via immutable `MetricsSnapshot` (`Snapshot()`). |
 
 ## Install
 
@@ -29,35 +32,44 @@ import (
 
 	"github.com/abeta-dev/go-app-kit/scheduler"
 	akmongo "github.com/abeta-dev/go-app-kit/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-func wire(ctx context.Context, uri, nodeID string) (*scheduler.Scheduler, error) {
-	client, err := mongo.Connect(options.Client().ApplyURI(uri))
+func wire(ctx context.Context, uri, nodeID string) (*scheduler.Scheduler, *akmongo.MetricsMonitor, error) {
+	mon := akmongo.NewMetricsMonitor()
+	client, err := akmongo.Connect(ctx, uri,
+		akmongo.WithAppName("worker-svc"),
+		akmongo.WithMaxPoolSize(32),
+		akmongo.WithMinPoolSize(4),
+		akmongo.WithConnectTimeout(5*time.Second),
+		akmongo.WithServerAPI(options.ServerAPI(options.ServerAPIVersion1)),
+		akmongo.WithMonitor(mon.CommandMonitor()),
+		akmongo.WithPoolMonitor(mon.PoolMonitor()),
+	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	db := client.Database("app")
 
 	// One-time (idempotent) index creation, e.g. in a migration step.
 	if err := akmongo.EnsureLeaseIndexes(ctx, db.Collection(akmongo.DefaultLeaseCollection)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	leases, err := akmongo.NewLeaseStore(db.Collection(akmongo.DefaultLeaseCollection))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return scheduler.NewScheduler(leases, nodeID, scheduler.WithJitter(5*time.Second))
+	sched, err := scheduler.NewScheduler(leases, nodeID, scheduler.WithJitter(5*time.Second))
+	return sched, mon, err
 }
 ```
 
-Outbox relay: `store, _ := akmongo.NewOutboxStore(db.Collection(akmongo.DefaultOutboxCollection))` then pass `store` to `outbox.NewRelay` (it satisfies `RelayStore`; enqueue through `store.Enqueue` or `store.EnqueueCoalesceAppend`, and call `store.GetCoalescedItems(ctx, event.ID, opts.Field, &items)` inside your publisher to read burst-coalesced entries since `outbox.Event` carries only the latest `Payload`). Audit: `audit.NewRecorder(auditStore)` or `auditStore.AppendWithRetry(ctx, tenantID, 0, buildFn)`. Driver error helpers: `akmongo.IsDuplicateKey(err)` and `akmongo.IsNotFound(err)`.
+Outbox relay: `store, _ := akmongo.NewOutboxStore(db.Collection(akmongo.DefaultOutboxCollection))` then pass `store` to `outbox.NewRelay` (it satisfies `RelayStore`; enqueue through `store.Enqueue` or `store.EnqueueCoalesceAppend`, and call `store.GetCoalescedItems(ctx, event.ID, opts.Field, &items)` inside your publisher to read burst-coalesced entries since `outbox.Event` carries only the latest `Payload`). Audit: `audit.NewRecorder(auditStore)`, `auditStore.AppendWithRetry(ctx, tenantID, 0, buildFn)`, or newest-first filtered browsing via `auditStore.ListFiltered(ctx, akmongo.AuditFilter{TenantID: tenantID, Limit: 50})`. Revocations: `revStore, _ := akmongo.NewRevocationStore(db.Collection(akmongo.DefaultRevocationCollection))` wired directly into `revocation.NewChecker(revStore)`. Driver error helpers: `akmongo.IsDuplicateKey(err)` and `akmongo.IsNotFound(err)`.
 
 ## Indexes
 
-Every store ships an `Ensure*Indexes` helper (`EnsureLeaseIndexes`, `EnsureOutboxIndexes`, `EnsureAuditIndexes`, `EnsureFeatureFlagIndexes`, `EnsureIdempotencyIndexes`). `EnsureOutboxIndexes` is required for `DedupeKey` coalescing correctness under concurrency (it creates the partial unique index on `PENDING` events). For tamper-resistance grant the application role `insert`/`find` only on the audit collection.
+Every store ships an `Ensure*Indexes` helper (`EnsureLeaseIndexes`, `EnsureOutboxIndexes`, `EnsureAuditIndexes`, `EnsureFeatureFlagIndexes`, `EnsureIdempotencyIndexes`, `EnsureRevocationIndexes`). `EnsureOutboxIndexes` is required for `DedupeKey` coalescing correctness under concurrency (it creates the partial unique index on `PENDING` events). `EnsureRevocationIndexes` creates the unique `(kind, id)` lookup index and `expireAfterSeconds: 0` TTL index on `expires_at`. For tamper-resistance grant the application role `insert`/`find` only on the audit collection.
 
 ## Testing
 

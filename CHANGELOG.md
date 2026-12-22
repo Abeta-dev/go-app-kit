@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- mongo: Added `RevocationStore` (`DefaultRevocationCollection`, `RevocationOption`, `WithRevocationClock`, `NewRevocationStore`, `EnsureRevocationIndexes`, `IsRevoked`, `Revoke`, `SubjectRevokedAt`, `RevokeSubjectAt`) implementing `revocation.Backend` and `revocation.SubjectRevocationStore` with unique `(kind, id)` and TTL `expires_at` indexes, atomic monotonic non-downgrading writes, permanent-entry `$$REMOVE` handling, and `SERVER-14322` concurrent upsert retry; added reverse-chronological `AuditStore.ListFiltered` (`AuditFilter`, `DefaultAuditFilterLimit`, `MaxAuditFilterLimit`, `ErrEmptyTenantID`) with required `TenantID`, `$lt` `BeforeOrderID` keyset pagination, and safe limit clamping (`50` default / `500` cap); added MongoDB v2 client bootstrap `Connect` and health helper `Ping` (`Pinger`, `ConnectOption`, `WithAppName`, `WithMaxPoolSize`, `WithMinPoolSize`, `WithConnectTimeout`, `WithServerAPI`, `WithMonitor`, `WithPoolMonitor`, `WithSkipPing`, `DefaultConnectTimeout`, `DefaultMaxPoolSize`, `ErrEmptyURI`, `ErrNilClient`, `ErrInvalidConnectOption`); and added generic `MetricsMonitor` (`NewMetricsMonitor`, `MonitorOption`, `WithDurationBuckets`, `WithMaxTrackedCommands`, `DefaultDurationBuckets`, `DefaultMaxTrackedCommands`, `DurationBucket`, `CommandMetrics`, `PoolMetrics`, `MetricsSnapshot`, `CommandMonitor`, `PoolMonitor`, `Snapshot`) tracking atomic command counts, bounded per-command cumulative latency histograms, and CMAP connection-pool gauges.
+
 ## [0.19.0] - 2026-12-21
 
 ### Added
