@@ -239,6 +239,25 @@
       ]
     },
     {
+      "id": "go-app-kit-lgtmclient-agent",
+      "name": "SSRF-Hardened LGTM Stack Prober & Query Client Module Agent",
+      "handle": "@go-app-kit-lgtmclient-agent",
+      "skill": "skills/go-app-kit-lgtmclient/SKILL.md",
+      "owner": "@umesh0492",
+      "paths": [
+        "lgtmclient/"
+      ],
+      "packages": [
+        "./lgtmclient"
+      ],
+      "rules": [
+        "100.0% statement coverage across lgtmclient package (config.go, http.go, probe.go, query.go, host.go, doc.go)",
+        "Lightweight leaf-import isolation (go-libs/urlguard and Go stdlib only; zero pgx, gin, go-fintech-india, or sibling imports verified by scripts/check_leaf_imports.sh)",
+        "SSRF-safe by default via urlguard.Validate, SafeDialContext, and redirect blocking (opt-in WithAllowPrivateNetworks for internal VPC/Docker/loopback LGTM deployments) with redacted error strings",
+        "Bounded response caps, singleflight-safe ProbeStack short-TTL caching, deterministic procRoot fallback in ReadHostStats, and zero data races under go test -race"
+      ]
+    },
+    {
       "id": "go-app-kit-mongo-agent",
       "name": "MongoDB Adapter Submodule Agent",
       "handle": "@go-app-kit-mongo-agent",
@@ -288,7 +307,7 @@
         "./examples/invoice_service"
       ],
       "rules": [
-        "100.0% statement coverage across examples/invoice_service, all 12 core packages, and adapter subpackages (./scripts/check_coverage.sh)",
+        "100.0% statement coverage across examples/invoice_service, all 13 core packages, and adapter subpackages (./scripts/check_coverage.sh)",
         "Bash 3.2 static compatibility across all scripts/*.sh (./scripts/test_bash_compat.sh)",
         "Version, symbol inventory, and dependency truth gates (go-libs v0.19.0, go-fintech-india v0.14.0, zero replace directives in go.mod)",
         "SHA-pinned GitHub Actions with least-privilege permissions, Node 24 runtime enforcement, and fork-safe GitHub Agents (.github/copilot-instructions.md, .github/instructions/, .github/agents/, copilot-setup-steps.yml, ai-pr-review.yml, issue-triage.yml)"

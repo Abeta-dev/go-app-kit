@@ -1234,7 +1234,7 @@
           <div class="stat-lbl">Vulnerabilities (govulncheck)</div>
         </div>
         <div class="stat-card">
-          <div class="stat-val">12</div>
+          <div class="stat-val">13</div>
           <div class="stat-lbl">Core Enterprise Modules</div>
         </div>
         <div class="stat-card">
@@ -1368,6 +1368,13 @@
             </div>
             <div class="module-summary">SSRF-hardened OpenGraph, Twitter Card, and HTML link metadata fetcher atop go-libs/urlguard with bounded head scanning and URL sanitization.</div>
           </div>
+          <div class="module-item">
+            <div class="module-item-top">
+              <span class="module-name">lgtmclient</span>
+              <span class="module-cov">100.0%</span>
+            </div>
+            <div class="module-summary">SSRF-hardened LGTM stack health prober, PromQL/LogQL/Alertmanager query client, and node_exporter + Linux procfs host metrics reader atop go-libs/urlguard.</div>
+          </div>
         </div>
       </div>
 
@@ -1426,21 +1433,21 @@
     </div>
   </section>
 
-  <!-- 12 Interactive Feature Cards + Companion Spotlight -->
+  <!-- 13 Interactive Feature Cards + Companion Spotlight -->
   <section id="features" class="container" style="padding: 40px 0;">
     <div class="section-head">
       <h2>Core Business Accelerators</h2>
-      <p>Twelve hardened enterprise packages architected for zero data races, high concurrency, and direct statutory companion composition.</p>
+      <p>Thirteen hardened enterprise packages architected for zero data races, high concurrency, and direct statutory companion composition.</p>
     </div>
 
     <!-- Filter & Search Bar -->
     <div class="filter-bar">
-      <input type="text" id="featSearch" class="search-input" aria-label="Search capabilities, algorithms, and exported types" placeholder="🔍 Search capabilities, algorithms, exported types (e.g. GSTIN, SKIP LOCKED, Money, BOM, PresignGet, LeaseStore, DryRun, ClamAV, OpenGraph)...">
+      <input type="text" id="featSearch" class="search-input" aria-label="Search capabilities, algorithms, and exported types" placeholder="🔍 Search capabilities, algorithms, exported types (e.g. GSTIN, SKIP LOCKED, Money, BOM, PresignGet, LeaseStore, DryRun, ClamAV, OpenGraph, LGTM)...">
       <div class="category-pills">
-        <button class="pill-btn active" onclick="filterFeat('all', this)">All (12 Modules + Companion)</button>
+        <button class="pill-btn active" onclick="filterFeat('all', this)">All (13 Modules + Companion)</button>
         <button class="pill-btn" onclick="filterFeat('persistence', this)">Persistence &amp; Security (outbox, audit, storage, avscan, mongo, storage/s3)</button>
         <button class="pill-btn" onclick="filterFeat('messaging', this)">Messaging, Documents &amp; Previews (notifications, pdf, linkpreview)</button>
-        <button class="pill-btn" onclick="filterFeat('export', this)">Streaming, Migration &amp; Scheduling (export, dataport, scheduler)</button>
+        <button class="pill-btn" onclick="filterFeat('export', this)">Streaming, Ops &amp; Scheduling (export, dataport, scheduler, lgtmclient)</button>
         <button class="pill-btn" onclick="filterFeat('fintech', this)">Statutory Companion (go-fintech-india)</button>
       </div>
     </div>
@@ -1811,6 +1818,36 @@
         </div>
         <div class="feat-action">
           <span style="font-size: 0.8rem; color: var(--text-muted);">SSRF-Hardened Link Previews</span>
+          <button class="feat-btn" onclick="selectCodeTab(0)">View Code ➔</button>
+        </div>
+      </div>
+
+      <!-- 13. lgtmclient -->
+      <div class="feat-card" data-cat="export" data-keywords="lgtmclient prometheus loki tempo alertmanager grafana otel pyroscope node_exporter procfs health probe promql logql alerts ssrf urlguard">
+        <div>
+          <div class="feat-header">
+            <div class="feat-title-group">
+              <div class="feat-icon">📡</div>
+              <div>
+                <div class="feat-name">lgtmclient</div>
+              </div>
+            </div>
+            <span class="feat-badge">100.0% Coverage</span>
+          </div>
+          <div class="feat-import">
+            <span>import "github.com/abeta-dev/go-app-kit/lgtmclient"</span>
+          </div>
+          <p class="feat-desc">
+            SSRF-hardened LGTM stack health prober, bounded PromQL/LogQL/Alertmanager query client, and <code>node_exporter</code> + Linux procfs host metrics reader atop <code>go-libs/urlguard</code>.
+          </p>
+          <ul class="feat-highlights">
+            <li><strong>SSRF-Safe Default &amp; Internal Opt-In:</strong> Validates all endpoints with <code>urlguard</code> and blocks redirects; opt in via <code>WithAllowPrivateNetworks(true)</code> for VPC, Docker, or loopback stacks.</li>
+            <li><strong>Stampede-Free Concurrent Probing:</strong> <code>ProbeStack</code> probes all configured components concurrently with bounded response draining and singleflight short-TTL caching (<code>WithCacheTTL</code>).</li>
+            <li><strong>Bounded Queries &amp; Portable Host Stats:</strong> Runs <code>QueryPrometheusInstant</code>, <code>QueryLokiLogs</code>, <code>ActiveAlerts</code>, and <code>ReadHostStats</code> (scraping <code>NodeExporter</code> with kernel-confined <code>WithProcRoot</code> fallback).</li>
+          </ul>
+        </div>
+        <div class="feat-action">
+          <span style="font-size: 0.8rem; color: var(--text-muted);">LGTM Stack Prober &amp; Client</span>
           <button class="feat-btn" onclick="selectCodeTab(0)">View Code ➔</button>
         </div>
       </div>
@@ -2518,6 +2555,12 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
           <tr>
+            <td><strong><code>lgtmclient</code></strong></td>
+            <td>SSRF-hardened LGTM stack health prober, PromQL/LogQL/Alertmanager query client &amp; <code>node_exporter</code>/procfs host metrics reader</td>
+            <td><code>go-libs/urlguard</code></td>
+            <td><span class="badge-pill badge-green">100.0%</span></td>
+          </tr>
+          <tr>
             <td><strong><code>examples/invoice_service</code></strong></td>
             <td>Reference microservice with end-to-end integration test & exact paise math</td>
             <td>Internal integration</td>
@@ -2572,6 +2615,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
             <li><a href="#features">dataport (CSV Migration FSM)</a></li>
             <li><a href="#features">avscan (ClamAV Malware)</a></li>
             <li><a href="#features">linkpreview (SSRF Previews)</a></li>
+            <li><a href="#features">lgtmclient (LGTM Stack Client)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (Companion) ↗</a></li>
           </ul>
         </div>
@@ -2581,7 +2625,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <ul>
             <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (64 Packages · v0.19.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (27 Domain Files · v0.14.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (12 Core + 2 PG Adapters · v0.20.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (13 Core + 2 PG Adapters · v0.20.0)</a></li>
             <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.7.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>

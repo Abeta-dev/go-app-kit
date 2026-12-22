@@ -9,8 +9,8 @@ This deterministic AST index maps every production package, internal/external de
 | Metric | Measured Value |
 | :--- | :--- |
 | **Module** | `github.com/abeta-dev/go-app-kit` (`v0.20.0`) |
-| **Indexed Go Packages** | `16` (`12` Depth-0 internal leaf packages + `3` adapter/contract subpackages + `examples/invoice_service`) |
-| **Exported AST Symbols** | `768` (types, interfaces, structs, functions, methods, consts, vars) |
+| **Indexed Go Packages** | `17` (`13` Depth-0 internal leaf packages + `3` adapter/contract subpackages + `examples/invoice_service`) |
+| **Exported AST Symbols** | `816` (types, interfaces, structs, functions, methods, consts, vars) |
 | **Distinct External Packages Imported** | `11` |
 | **Local Semantic Graph (Optional)** | `graphify-out/GRAPH_REPORT.md` & `graphify-out/graph.json` (gitignored local cache) |
 
@@ -26,6 +26,7 @@ This deterministic AST index maps every production package, internal/external de
 | `examples/invoice_service` | 2 | 0 | `audit`, `export`, `notifications`, `outbox`, `outbox/pgstore`, `pdf` | `github.com/abeta-dev/go-fintech-india` | 7 |
 | `expirywatch` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 10 |
 | `export` | 0 | 1 | _none (pure leaf)_ | `github.com/andybalholm/brotli` | 26 |
+| `lgtmclient` | 0 | 0 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/urlguard` | 48 |
 | `linkpreview` | 0 | 0 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/urlguard` | 54 |
 | `notifications` | 0 | 1 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/urlguard`, `github.com/abeta-dev/go-libs/workerpool`, `github.com/google/uuid` | 217 |
 | `outbox` | 0 | 2 | _none (pure leaf)_ | `github.com/google/uuid` | 59 |
@@ -94,6 +95,12 @@ Use these exact `file:line` coordinates in **Step 6** to verify signatures and e
 
 - **Types / Interfaces / Structs**: `CSVOptions` (`export/csv.go:14`), `CSVOption` (`export/csv.go:23`), `Option` (`export/csv.go:26`), `CSVStreamer` (`export/csv.go:65`), `Column` (`export/export.go:6`), `Exporter` (`export/export.go:12`), `WriterFlusher` (`export/export.go:21`)
 - **Functions / Methods**: `DefaultCSVOptions` (`export/csv.go:29`), `WithDelimiter` (`export/csv.go:40`), `WithCRLF` (`export/csv.go:45`), `WithBOM` (`export/csv.go:50`), `WithFlushInterval` (`export/csv.go:55`), `WithFormulaSanitization` (`export/csv.go:60`), `NewCSVStreamer` (`export/csv.go:75`), `*CSVStreamer[T].WriteHeader` (`export/csv.go:96`), `SanitizeCSVCell` (`export/csv.go:151`), `SanitizeCSVRow` (`export/csv.go:180`), `RenderCSVBytes` (`export/csv.go:206`), `*CSVStreamer[T].WriteRow` (`export/csv.go:215`), `*CSVStreamer[T].WriteRows` (`export/csv.go:250`), `*CSVStreamer[T].RowCount` (`export/csv.go:260`), `*CSVStreamer[T].Flush` (`export/csv.go:265`), `*CSVStreamer[T].Close` (`export/csv.go:271`), `NegotiateEncoding` (`export/http.go:76`), `StreamHTTP` (`export/http.go:168`), `StreamHTTPCompressed` (`export/http.go:176`)
+
+### `lgtmclient` (48 symbols)
+
+- **Types / Interfaces / Structs**: `Endpoints` (`lgtmclient/config.go:85`), `Option` (`lgtmclient/config.go:97`), `Client` (`lgtmclient/config.go:205`), `HostStats` (`lgtmclient/host.go:15`), `ComponentStatus` (`lgtmclient/probe.go:13`), `StackHealth` (`lgtmclient/probe.go:26`), `InstantSample` (`lgtmclient/query.go:18`), `LogEntry` (`lgtmclient/query.go:25`), `Alert` (`lgtmclient/query.go:32`)
+- **Functions / Methods**: `WithHTTPClient` (`lgtmclient/config.go:126`), `WithHeaders` (`lgtmclient/config.go:140`), `WithTimeout` (`lgtmclient/config.go:149`), `WithCacheTTL` (`lgtmclient/config.go:159`), `WithMaxResponseBytes` (`lgtmclient/config.go:167`), `WithAllowPrivateNetworks` (`lgtmclient/config.go:178`), `WithClock` (`lgtmclient/config.go:186`), `WithProcRoot` (`lgtmclient/config.go:196`), `New` (`lgtmclient/config.go:225`), `*Client.ReadHostStats` (`lgtmclient/host.go:67`), `*Client.ProbeStack` (`lgtmclient/probe.go:48`), `*Client.QueryPrometheusInstant` (`lgtmclient/query.go:79`), `*Client.QueryLokiLogs` (`lgtmclient/query.go:201`), `*Client.ActiveAlerts` (`lgtmclient/query.go:263`)
+- **Constants / Vars**: `DefaultTimeout` (`lgtmclient/config.go:23`), `DefaultCacheTTL` (`lgtmclient/config.go:25`), `DefaultMaxResponseBytes` (`lgtmclient/config.go:27`), `DefaultProcRoot` (`lgtmclient/config.go:29`), `DefaultLokiLimit` (`lgtmclient/config.go:31`), `MaxLokiLimit` (`lgtmclient/config.go:33`), `DefaultLokiSince` (`lgtmclient/config.go:35`), `ComponentPrometheus` (`lgtmclient/config.go:38`), `ComponentLoki` (`lgtmclient/config.go:40`), `ComponentTempo` (`lgtmclient/config.go:42`), `ComponentAlertmanager` (`lgtmclient/config.go:44`), `ComponentGrafana` (`lgtmclient/config.go:46`), `ComponentOTelCollector` (`lgtmclient/config.go:48`), `ComponentPyroscope` (`lgtmclient/config.go:50`), `ComponentNodeExporter` (`lgtmclient/config.go:52`), `HostSourceNodeExporter` (`lgtmclient/config.go:55`), `HostSourceProcFS` (`lgtmclient/config.go:57`), `ErrInvalidConfig` (`lgtmclient/config.go:66`), `ErrInvalidEndpoint` (`lgtmclient/config.go:68`), `ErrNotConfigured` (`lgtmclient/config.go:70`), `ErrInvalidQuery` (`lgtmclient/config.go:72`), `ErrHTTPStatus` (`lgtmclient/config.go:74`), `ErrResponseTooLarge` (`lgtmclient/config.go:76`), `ErrInvalidResponse` (`lgtmclient/config.go:78`), `ErrHostStatsUnavailable` (`lgtmclient/config.go:80`)
 
 ### `linkpreview` (54 symbols)
 

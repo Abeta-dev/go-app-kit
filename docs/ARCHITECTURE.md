@@ -10,7 +10,7 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 
 `go-app-kit` sits in the **Application Infrastructure Layer** above `github.com/abeta-dev/go-libs` and alongside `github.com/abeta-dev/go-fintech-india`:
 
-- **12 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
+- **13 Independent Workflow Packages, Zero Cross-Sibling Coupling**: None of the 13 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any other sibling package inside `go-app-kit`.
 - **Strict Dependency Isolation**: Enforced on every PR by `./scripts/check_leaf_imports.sh` via `go list -deps` and isolated temporary consumer `go.mod` sandboxes.
 - **Ports & Adapters**: Every external boundary (`outbox.RelayStore`/`Enqueuer`/`Rescheduler`, `outbox.Publisher`, `audit.Store`/`Recorder`, `pdf.Renderer`, `notifications.Sender`, `storage.Store`/`Copier`/`OptionCopier`/`CrossBucketCopier`/`VerifiedSHA256Store`/`DefaultCacheControlProvider`, `scheduler.LeaseStore`/`LeaseRenewer`, `dataport.JobStore`, `avscan.Scanner`, `linkpreview.Fetcher`) is defined as a minimal Go interface with production (`audit/pgstore`, `outbox/pgstore`, `avscan.ClamAVScanner`, `linkpreview.HTTPFetcher`) and zero-dependency in-memory/local implementations.
 - **No `replace` Directives**: `go.mod` always resolves published versions (`github.com/abeta-dev/go-libs v0.19.0`, `github.com/abeta-dev/go-fintech-india v0.14.0`); local multi-module work uses a caller-owned `go.work`.
@@ -22,7 +22,7 @@ This document defines the package boundaries, dependency isolation matrix, Ports
 
 ```mermaid
 flowchart TB
-    subgraph "12 Independent Core Packages (Zero Cross-Sibling Imports, Zero pgx, Zero gin, Zero go-fintech-india)"
+    subgraph "13 Independent Core Packages (Zero Cross-Sibling Imports, Zero pgx, Zero gin, Zero go-fintech-india)"
         direction LR
         Outbox["outbox\n(RelayStore + MemoryStore +\nRelay + NormalizeEvent)"]
         Audit["audit\n(Store + ChainLocker + SHA-256 v2\nVerifyChainAcrossEpochsFrom)"]
@@ -36,6 +36,7 @@ flowchart TB
         DataPort["dataport\n(Engine[T] + csvimport +\nFSM DryRun/Commit/Rollback)"]
         AVScan["avscan\n(Scanner + ClamAVScanner\nzPING/zINSTREAM + Noop/Func)"]
         LinkPrev["linkpreview\n(HTTPFetcher + urlguard SSRF +\nBounded O(n) OpenGraph Parser)"]
+        LGTM["lgtmclient\n(ProbeStack + PromQL/LogQL/\nAlertmanager + HostStats)"]
     end
 
     subgraph "Adapter & Contract Subpackages (Parent Package Only)"
@@ -70,6 +71,7 @@ flowchart TB
 | **`dataport`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-dataport/SKILL.md`](../skills/go-app-kit-dataport/SKILL.md) |
 | **`avscan`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-avscan/SKILL.md`](../skills/go-app-kit-avscan/SKILL.md) |
 | **`linkpreview`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-linkpreview/SKILL.md`](../skills/go-app-kit-linkpreview/SKILL.md) |
+| **`lgtmclient`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-lgtmclient/SKILL.md`](../skills/go-app-kit-lgtmclient/SKILL.md) |
 | **`audit`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
 | **`audit/pgstore`** | Parent `audit` only | Allowed | Forbidden | Forbidden | [`skills/go-app-kit-audit/SKILL.md`](../skills/go-app-kit-audit/SKILL.md) |
 | **`outbox`** | Forbidden | Forbidden | Forbidden | Forbidden | [`skills/go-app-kit-outbox/SKILL.md`](../skills/go-app-kit-outbox/SKILL.md) |
@@ -97,6 +99,7 @@ Heavy drivers are isolated in nested Go modules instead of the root module: `mon
 | **`dataport`** | `JobStore`, `RowValidator[T]`, `CommitFunc[T]`, `RollbackFunc` | `Engine[T]`, `MemoryJobStore`, `NewLifecycleMachine` | Built atop `go-libs/csvimport` and `go-libs/fsm` (zero `pgx`/`gin`/`go-fintech-india`); enforces `dry_run -> committed -> rolled_back` FSM transitions, exception/empty-batch guards (`SkipInvalid`, `ErrHasRowExceptions`, `ErrNoValidRows`), per-job transition serialization, and deep-cloned `MemoryJobStore` records. |
 | **`avscan`** | `Scanner` (`Scan`, `Ping`), `DialFunc` | `ClamAVScanner`, `NoopScanner`, `FuncScanner` | Zero external dependencies; TCP `zPING`/`zINSTREAM` chunked framing (`MinChunkSize..MaxChunkSize`), fail-closed default (`WithFailOpen(false)`), strict `WithMaxBytes` & `MaxResponseBytes` caps, immediate `context.AfterFunc` socket cancellation, and malware/oversize verdicts that never fail open. |
 | **`linkpreview`** | `Fetcher` (`Fetch`) | `HTTPFetcher` (`NewFetcher`), `CachedFetcher` (`NewCachedFetcher`) | Built atop `go-libs/urlguard` + Go stdlib only; SSRF validation via `urlguard.Validate` + `SafeDialFunc` (`WithDialFunc`) + `SafeCheckRedirect` + single-label hostname blocking, `WithSkipHosts`/`WithHostPolicy` domain-only fallbacks, bounded LRU positive/negative TTL caching with singleflight coalescing, redirect credential stripping, bounded `</head>` scanning (`MaxBodyBytes`), `SanitizePreview`, `ExtractFirstURL`, and extracted URL re-validation (`http`/`https` only). |
+| **`lgtmclient`** | Concrete `Client` (`New`, `ProbeStack`, `QueryPrometheusInstant`, `QueryLokiLogs`, `ActiveAlerts`, `ReadHostStats`) | Hardened HTTP client (`urlguard.SafeDialContext`, redirect blocking) + `os.OpenRoot` procfs reader | Built atop `go-libs/urlguard` + Go stdlib only; SSRF-safe by default with explicit `WithAllowPrivateNetworks(true)` opt-in for internal clusters, bounded response caps (`DefaultMaxResponseBytes = 2 MiB`), redacted errors, singleflight-cached concurrent `ProbeStack`, and portable `NodeExporter` + injectable `WithProcRoot` fallback host metrics. |
 
 ---
 

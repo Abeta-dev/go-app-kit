@@ -101,7 +101,14 @@
 /linkpreview/           @umesh0492
 
 # ------------------------------------------------------------------------------
-# 13. @go-app-kit-platform-governance-agent (skills/go-app-kit/SKILL.md)
+# 13. @go-app-kit-lgtmclient-agent (skills/go-app-kit-lgtmclient/SKILL.md)
+#     SSRF-hardened LGTM observability stack health prober, PromQL/LogQL/
+#     Alertmanager query client, and node_exporter + Linux procfs host metrics reader.
+# ------------------------------------------------------------------------------
+/lgtmclient/            @umesh0492
+
+# ------------------------------------------------------------------------------
+# 14. @go-app-kit-platform-governance-agent (skills/go-app-kit/SKILL.md)
 #    Cross-package composition (examples/invoice_service), CI/CD workflows,
 #    truth gates, companion skills, documentation, and dependency governance.
 # ------------------------------------------------------------------------------

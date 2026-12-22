@@ -1,6 +1,6 @@
 # Versioning Policy, Leaf-Import Isolation & Deprecation Contract
 
-This document defines the Semantic Versioning contract, the 12-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.20.0`, toolchain baseline: `Go 1.26.0`).
+This document defines the Semantic Versioning contract, the 13-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.20.0`, toolchain baseline: `Go 1.26.0`).
 
 ---
 
@@ -48,13 +48,13 @@ From Day 1, `go-app-kit` enforces a deterministic, machine-verified **`N + 2` Mi
 
 ---
 
-## 3. 12-Package Maturity & Leaf-Import Isolation Matrix
+## 3. 13-Package Maturity & Leaf-Import Isolation Matrix
 
 Every core package in `go-app-kit` is designed as an independent, self-contained leaf domain module. Enforced in CI by [`./scripts/check_leaf_imports.sh`](../scripts/check_leaf_imports.sh) and [`./scripts/check_coverage.sh`](../scripts/check_coverage.sh):
 
-- **Gate 1 — Zero Cross-Package Sibling Coupling**: None of the 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any sibling `github.com/abeta-dev/go-app-kit/*` package across production, internal test, or external test files. Multi-package composition lives exclusively in reference applications such as `examples/invoice_service`.
+- **Gate 1 — Zero Cross-Package Sibling Coupling**: None of the 13 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) may import any sibling `github.com/abeta-dev/go-app-kit/*` package across production, internal test, or external test files. Multi-package composition lives exclusively in reference applications such as `examples/invoice_service`.
 - **Gate 2 — Heavy Dependency & Domain Isolation**: Verified via both `go list -deps` and isolated temporary `go.mod` consumer sandboxes (`go mod init` + `go mod edit -replace` + `go mod tidy`):
-  - Importing any of the 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) or `storage/storagetest` never drags PostgreSQL drivers (`github.com/jackc/pgx`), web frameworks (`github.com/gin-gonic/gin`), or Indian statutory primitives (`github.com/abeta-dev/go-fintech-india`) into a consumer's dependency graph or `go.sum`.
+  - Importing any of the 13 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) or `storage/storagetest` never drags PostgreSQL drivers (`github.com/jackc/pgx`), web frameworks (`github.com/gin-gonic/gin`), or Indian statutory primitives (`github.com/abeta-dev/go-fintech-india`) into a consumer's dependency graph or `go.sum`.
   - Importing PostgreSQL driver adapters (`audit/pgstore` or `outbox/pgstore`) never drags `github.com/gin-gonic/gin` or `github.com/abeta-dev/go-fintech-india` into a consumer's dependency graph or `go.sum`.
 
 | Package | Maturity Tier | Measured Coverage | Sibling `go-app-kit` Imports | Forbidden Transitive Dependencies (`check_leaf_imports.sh`) | API Status & Production Guarantee |
@@ -71,6 +71,7 @@ Every core package in `go-app-kit` is designed as an independent, self-contained
 | **`dataport`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Staged CSV data-migration and ingestion engine atop `go-libs/csvimport` and `go-libs/fsm` (`Engine[T]`, `NewEngine`, `DryRun`, `Commit`, `Rollback`, `NewLifecycleMachine`, `JobStore`, `NewMemoryJobStore`, `RowException`, `Job`, `Status`). |
 | **`avscan`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Zero-dependency pluggable malware/antivirus scanner (`Scanner`, `ClamAVScanner`, `NewClamAVScanner` over TCP `zPING`/`zINSTREAM`, `NoopScanner`, `FuncScanner`, fail-closed defaults, `context.AfterFunc` immediate cancellation). |
 | **`linkpreview`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | SSRF-hardened OpenGraph, Twitter Card, and HTML link metadata fetcher atop `go-libs/urlguard` (`Fetcher`, `HTTPFetcher`, `NewFetcher`, `Preview`, DNS-rebinding-safe dialer, redirect credential stripping, bounded `</head>` scanning, and extracted URL re-validation). |
+| **`lgtmclient`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | SSRF-hardened LGTM stack health prober, PromQL/LogQL/Alertmanager query client, and `node_exporter` + Linux procfs host metrics reader atop `go-libs/urlguard` (`New`, `Client`, `Endpoints`, `ProbeStack`, `QueryPrometheusInstant`, `QueryLokiLogs`, `ActiveAlerts`, `ReadHostStats`). |
 
 ---
 
@@ -82,7 +83,7 @@ Submodules under the repository (currently `mongo/` and `storage/s3/`) are indep
 
 `v1.0.0` marks a permanent backward-compatibility commitment under the Go module compatibility promise. Before cutting `v1.0.0`, all of the following gates must be satisfied:
 
-1. **API Surface Stability**: All 12 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) maintain **Stable** status with zero unscheduled breaking changes across at least two consecutive minor releases.
+1. **API Surface Stability**: All 13 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `scheduler`, `storage`) maintain **Stable** status with zero unscheduled breaking changes across at least two consecutive minor releases.
 2. **Deprecation Queue Resolution**: Any deprecated symbol whose `remove in >= vA.B.C` target is $\le \text{v1.0.0}$ is cleanly retired in accordance with `./scripts/check_deprecation.sh`.
-3. **100.0% Statement Coverage & Race-Free Concurrency**: Continuous **100.0%** statement coverage across all 12 core packages, PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service` under `go test -race ./...`.
+3. **100.0% Statement Coverage & Race-Free Concurrency**: Continuous **100.0%** statement coverage across all 13 core packages, PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service` under `go test -race ./...`.
 4. **Zero-Drift Automated Governance**: 100% pass rate across `./scripts/test_bash_compat.sh`, `./scripts/check_secrets.sh`, `./scripts/check_leaf_imports.sh`, `./scripts/check_deprecation.sh`, `./scripts/check_version.sh`, `./scripts/check_coverage.sh`, and `./scripts/module_agent_review.sh`.
