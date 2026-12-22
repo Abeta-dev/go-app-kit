@@ -89,6 +89,16 @@ func isHTTPToken(s string) bool {
 	return true
 }
 
+func isSafeUserMetadataKey(lk string) bool {
+	if !isHTTPToken(lk) || lk == sha256MetaKey ||
+		strings.HasPrefix(lk, "x-amz-") ||
+		strings.HasPrefix(lk, "x-minio-") {
+		return false
+	}
+	_, blocked := forbiddenMetadataHeaders[lk]
+	return !blocked
+}
+
 // sanitizeUserMetadata validates and normalizes caller metadata before S3 PutObject.
 // It rejects control/BiDi runes, invalid RFC 7230 token keys, standard HTTP headers,
 // x-amz-* / x-minio-* headers (preventing minio-go ACL/header promotion), reserved
@@ -99,16 +109,11 @@ func sanitizeUserMetadata(in map[string]string) (map[string]string, error) {
 	}
 	out := make(map[string]string, len(in))
 	for k, v := range in {
-		if !isHTTPToken(k) || hasUnsafeHeaderRune(v) {
+		if hasUnsafeHeaderRune(v) {
 			return nil, ErrInvalidMetadata
 		}
 		lk := strings.ToLower(k)
-		if lk == sha256MetaKey ||
-			strings.HasPrefix(lk, "x-amz-") ||
-			strings.HasPrefix(lk, "x-minio-") {
-			return nil, ErrInvalidMetadata
-		}
-		if _, blocked := forbiddenMetadataHeaders[lk]; blocked {
+		if !isSafeUserMetadataKey(lk) {
 			return nil, ErrInvalidMetadata
 		}
 		if _, dup := out[lk]; dup {

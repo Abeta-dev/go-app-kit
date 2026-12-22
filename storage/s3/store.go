@@ -43,14 +43,10 @@ var (
 	ErrInvalidContentLength = errors.New("storage/s3: invalid content length bounds")
 	// ErrInvalidMetadata is returned when Put receives malformed, duplicate, reserved, or header-injecting metadata.
 	ErrInvalidMetadata = errors.New("storage/s3: invalid or reserved object metadata")
-	// ErrInvalidCacheControl is returned when a CacheControl header value exceeds 1024 bytes
-	// or contains bytes outside RFC 9111 printable US-ASCII (0x20..0x7e).
-	//
-	// Note: while storage/s3/go.mod pins github.com/abeta-dev/go-app-kit v0.18.0, this sentinel
-	// is a distinct error value from storage.ErrInvalidCacheControl (introduced in v0.19.0);
-	// it will be aliased directly to storage.ErrInvalidCacheControl once storage/s3/go.mod
-	// advances to v0.19.0.
-	ErrInvalidCacheControl = errors.New("storage/s3: invalid cache-control header")
+	// ErrInvalidCacheControl is aliased to storage.ErrInvalidCacheControl and is returned
+	// when a CacheControl header value exceeds 1024 bytes or contains bytes outside
+	// RFC 9111 printable US-ASCII (0x20..0x7e).
+	ErrInvalidCacheControl = storage.ErrInvalidCacheControl
 	// ErrIncompatibleStore is returned by CopyFromStore when the source Store is not a compatible *s3.Store
 	// backed by the same S3 client.
 	ErrIncompatibleStore = errors.New("storage/s3: incompatible source store for server-side copy")
@@ -61,14 +57,9 @@ type PutOptions struct {
 	CacheControl string
 }
 
-// CopyOptions configures optional HTTP header and user-metadata replacement for
-// server-side S3 CopyObject operations.
-type CopyOptions struct {
-	ContentType     string
-	CacheControl    string
-	Metadata        map[string]string
-	ReplaceMetadata bool
-}
+// CopyOptions is an alias for storage.CopyOptions configuring optional HTTP header and
+// user-metadata replacement for server-side S3 CopyObject operations.
+type CopyOptions = storage.CopyOptions
 
 type spoolFile interface {
 	io.ReadWriteSeeker
@@ -142,9 +133,9 @@ func WithIdempotentDelete(enabled bool) Option {
 	}
 }
 
-// Store implements storage.Store, storage.Copier, storage.CrossBucketCopier, and
-// storage.DefaultCacheControlProvider backed by an S3-compatible bucket (AWS S3,
-// Cloudflare R2, or MinIO).
+// Store implements storage.Store, storage.Copier, storage.OptionCopier,
+// storage.CrossBucketCopier, and storage.DefaultCacheControlProvider backed by an
+// S3-compatible bucket (AWS S3, Cloudflare R2, or MinIO).
 //
 // Store intentionally does NOT implement storage.VerifiedSHA256Store because S3 user
 // metadata (x-amz-meta-sha256) can be attached by direct presigned PUT uploaders without
@@ -164,8 +155,11 @@ type Store struct {
 }
 
 var (
-	_ storage.Store  = (*Store)(nil)
-	_ storage.Copier = (*Store)(nil)
+	_ storage.Store                       = (*Store)(nil)
+	_ storage.Copier                      = (*Store)(nil)
+	_ storage.OptionCopier                = (*Store)(nil)
+	_ storage.CrossBucketCopier           = (*Store)(nil)
+	_ storage.DefaultCacheControlProvider = (*Store)(nil)
 )
 
 // NewStore creates an S3-compatible Store bound to bucket using client.
@@ -247,8 +241,10 @@ func extractMetadata(raw map[string]string) map[string]string {
 	for k, v := range raw {
 		lk := strings.ToLower(k)
 		lk = strings.TrimPrefix(lk, "x-amz-meta-")
-		// Never surface or trust mutable client-supplied x-amz-meta-sha256 metadata.
-		if lk == sha256MetaKey {
+		// Never surface or re-promote mutable sha256, S3/MinIO control headers,
+		// standard HTTP headers (which minio-go promotes to top-level headers on
+		// CopyObject/PutObject), invalid RFC 7230 tokens, or unsafe header values.
+		if !isSafeUserMetadataKey(lk) || hasUnsafeHeaderRune(v) {
 			continue
 		}
 		out[lk] = v
@@ -275,30 +271,6 @@ func parseServerVerifiedSHA256(info minio.ObjectInfo) string {
 	return hex.EncodeToString(decoded)
 }
 
-type cacheControlReader interface {
-	CacheControlValue() string
-}
-
-type cacheControlWriter interface {
-	SetCacheControl(string)
-}
-
-func readInputCacheControl(in any) string {
-	if r, ok := in.(cacheControlReader); ok {
-		return r.CacheControlValue()
-	}
-	return ""
-}
-
-func applyMetaCacheControl(meta any, cacheControl string) {
-	if cacheControl == "" {
-		return
-	}
-	if w, ok := meta.(cacheControlWriter); ok {
-		w.SetCacheControl(cacheControl)
-	}
-}
-
 func extractCacheControl(info minio.ObjectInfo) string {
 	cc := strings.TrimSpace(info.Metadata.Get("Cache-Control"))
 	if cc == "" && info.Headers != nil {
@@ -308,16 +280,15 @@ func extractCacheControl(info minio.ObjectInfo) string {
 }
 
 func objectInfoToMeta(callerKey string, info minio.ObjectInfo) storage.ObjectMeta {
-	out := storage.ObjectMeta{
-		Key:         callerKey,
-		ContentType: info.ContentType,
-		SizeBytes:   info.Size,
-		SHA256Hex:   parseServerVerifiedSHA256(info),
-		CreatedAt:   info.LastModified.UTC(),
-		Metadata:    extractMetadata(info.UserMetadata),
+	return storage.ObjectMeta{
+		Key:          callerKey,
+		ContentType:  info.ContentType,
+		CacheControl: extractCacheControl(info),
+		SizeBytes:    info.Size,
+		SHA256Hex:    parseServerVerifiedSHA256(info),
+		CreatedAt:    info.LastModified.UTC(),
+		Metadata:     extractMetadata(info.UserMetadata),
 	}
-	applyMetaCacheControl(&out, extractCacheControl(info))
-	return out
 }
 
 type preparedBody struct {
@@ -432,7 +403,7 @@ func (s *Store) Put(ctx context.Context, in storage.PutInput) (storage.ObjectMet
 	return s.PutWithOptions(ctx, in, PutOptions{})
 }
 
-func resolvePutCacheControl(optsCC string, in any, defaultCC string) (string, error) {
+func resolvePutCacheControl(optsCC, inputCC, defaultCC string) (string, error) {
 	cc, err := validateCacheControl(optsCC)
 	if err != nil {
 		return "", err
@@ -440,7 +411,7 @@ func resolvePutCacheControl(optsCC string, in any, defaultCC string) (string, er
 	if cc != "" {
 		return cc, nil
 	}
-	cc, err = validateCacheControl(readInputCacheControl(in))
+	cc, err = validateCacheControl(inputCC)
 	if err != nil {
 		return "", err
 	}
@@ -451,8 +422,7 @@ func resolvePutCacheControl(optsCC string, in any, defaultCC string) (string, er
 }
 
 // PutWithOptions uploads an object like Put while allowing an explicit PutOptions.CacheControl
-// override (falling back to in.CacheControl when linked with go-app-kit >= v0.19.0, and then
-// to WithDefaultCacheControl).
+// override (falling back to in.CacheControl, and then to WithDefaultCacheControl).
 func (s *Store) PutWithOptions(ctx context.Context, in storage.PutInput, opts PutOptions) (storage.ObjectMeta, error) {
 	if err := ctx.Err(); err != nil {
 		return storage.ObjectMeta{}, err
@@ -464,7 +434,7 @@ func (s *Store) PutWithOptions(ctx context.Context, in storage.PutInput, opts Pu
 	if err != nil {
 		return storage.ObjectMeta{}, err
 	}
-	cacheControl, err := resolvePutCacheControl(opts.CacheControl, in, s.defaultCacheControl)
+	cacheControl, err := resolvePutCacheControl(opts.CacheControl, in.CacheControl, s.defaultCacheControl)
 	if err != nil {
 		return storage.ObjectMeta{}, err
 	}
@@ -490,16 +460,15 @@ func (s *Store) PutWithOptions(ctx context.Context, in storage.PutInput, opts Pu
 		return storage.ObjectMeta{}, mapS3Error(err)
 	}
 
-	out := storage.ObjectMeta{
-		Key:         in.Key,
-		ContentType: contentType,
-		SizeBytes:   prep.size,
-		SHA256Hex:   prep.shaHex,
-		CreatedAt:   s.now().UTC(),
-		Metadata:    cleanMeta,
-	}
-	applyMetaCacheControl(&out, cacheControl)
-	return out, nil
+	return storage.ObjectMeta{
+		Key:          in.Key,
+		ContentType:  contentType,
+		CacheControl: cacheControl,
+		SizeBytes:    prep.size,
+		SHA256Hex:    prep.shaHex,
+		CreatedAt:    s.now().UTC(),
+		Metadata:     cleanMeta,
+	}, nil
 }
 
 // Get retrieves an object stream and metadata from S3. Missing objects return storage.ErrObjectNotFound.
@@ -588,8 +557,9 @@ func (s *Store) CanCopyFrom(src storage.Store) bool {
 
 // CopyFromStore performs a zero-RAM server-side S3 CopyObject of srcKey from src into dstKey
 // on this Store (supporting cross-bucket and cross-prefix promotion on the same S3 client).
-// If this Store has WithDefaultCacheControl configured, it applies that Cache-Control header
-// via ReplaceMetadata while preserving source Content-Type and sanitized user metadata.
+// Cross-store copies always replace metadata so source scope Cache-Control headers never leak
+// into the destination store: this Store's WithDefaultCacheControl (or empty when unset) is
+// applied while preserving source Content-Type and sanitized user metadata.
 func (s *Store) CopyFromStore(ctx context.Context, src storage.Store, srcKey, dstKey string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -608,7 +578,7 @@ func (s *Store) CopyFromStore(ctx context.Context, src storage.Store, srcKey, ds
 	if other.bucket == s.bucket && srcFullKey == s.fullKey(dstKey) {
 		return storage.ErrInvalidKey
 	}
-	return s.copyObject(ctx, other.bucket, srcFullKey, dstKey, CopyOptions{})
+	return s.copyObject(ctx, other.bucket, srcFullKey, dstKey, CopyOptions{}, true)
 }
 
 // Copy performs a zero-RAM server-side S3 CopyObject within the configured bucket.
@@ -633,7 +603,7 @@ func (s *Store) CopyWithOptions(ctx context.Context, srcKey, dstKey string, opts
 	if srcKey == dstKey {
 		return storage.ErrInvalidKey
 	}
-	return s.copyObject(ctx, s.bucket, s.fullKey(srcKey), dstKey, opts)
+	return s.copyObject(ctx, s.bucket, s.fullKey(srcKey), dstKey, opts, false)
 }
 
 // CopyFrom performs a zero-RAM server-side S3 CopyObject from srcBucket/srcKey into dstKey
@@ -656,10 +626,10 @@ func (s *Store) CopyFrom(ctx context.Context, srcBucket, srcKey, dstKey string, 
 	if trimmedSrcBucket == s.bucket && srcKey == s.fullKey(dstKey) {
 		return storage.ErrInvalidKey
 	}
-	return s.copyObject(ctx, trimmedSrcBucket, srcKey, dstKey, opts)
+	return s.copyObject(ctx, trimmedSrcBucket, srcKey, dstKey, opts, false)
 }
 
-func (s *Store) copyObject(ctx context.Context, srcBucket, srcFullKey, dstKey string, opts CopyOptions) error {
+func (s *Store) copyObject(ctx context.Context, srcBucket, srcFullKey, dstKey string, opts CopyOptions, crossStore bool) error {
 	contentType := ""
 	if opts.ContentType != "" {
 		ct, err := validateContentType(opts.ContentType)
@@ -689,11 +659,11 @@ func (s *Store) copyObject(ctx context.Context, srcBucket, srcFullKey, dstKey st
 		Object: s.fullKey(dstKey),
 	}
 
-	needsReplace := opts.ReplaceMetadata || contentType != "" || cacheControl != "" || len(cleanMeta) > 0
+	needsReplace := opts.ReplaceMetadata || crossStore || contentType != "" || cacheControl != "" || len(cleanMeta) > 0
 	if needsReplace {
 		dst.ReplaceMetadata = true
 		dst.CacheControl = cacheControl
-		if err := s.populateReplacedCopyDest(ctx, srcBucket, srcFullKey, contentType, cleanMeta, opts.ReplaceMetadata, &dst); err != nil {
+		if err := s.populateReplacedCopyDest(ctx, srcBucket, srcFullKey, contentType, cleanMeta, opts.ReplaceMetadata, crossStore, &dst); err != nil {
 			return err
 		}
 	}
@@ -706,7 +676,7 @@ func (s *Store) populateReplacedCopyDest(
 	ctx context.Context,
 	srcBucket, srcFullKey, contentType string,
 	cleanMeta map[string]string,
-	replaceAll bool,
+	replaceAll, crossStore bool,
 	dst *minio.CopyDestOptions,
 ) error {
 	srcInfo, err := s.api.StatObject(ctx, srcBucket, srcFullKey, minio.StatObjectOptions{})
@@ -716,7 +686,7 @@ func (s *Store) populateReplacedCopyDest(
 	if contentType == "" {
 		contentType = srcInfo.ContentType
 	}
-	if !replaceAll && dst.CacheControl == "" {
+	if !replaceAll && !crossStore && dst.CacheControl == "" {
 		dst.CacheControl = extractCacheControl(srcInfo)
 	}
 	srcMeta := extractMetadata(srcInfo.UserMetadata)

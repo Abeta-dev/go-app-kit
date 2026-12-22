@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- mongo: Implemented `audit.TailLoader` (`LastTail`) on `AuditStore` so `audit.NewRecorder` clamps skewed replica clocks against persisted `(CreatedAt, ID)` tail coordinates.
+- storage/s3: Implemented `storage.OptionCopier` on `Store` by aliasing `CopyOptions` to `storage.CopyOptions` with zero breaking API changes.
+
+### Fixed
+- mongo: Hardened `OutboxStore.CancelPendingByFilter` against Go struct tag, custom `bson.Marshaler` / `bson.ValueMarshaler`, `$comment`-nesting, and ReDoS `$regex` bypasses by marshaling filters once to `bson.Raw`, recursively validating every serialized BSON element, array item, `$comment` value, and BSON regex/JavaScript type before passing the exact validated BSON bytes to `deleteMany`.
+- mongo: Scoped `AuditStore.AppendWithRetry` `E11000` conflict retries strictly to the `(tenant_id, prev_hash)` unique index so caller `_id` primary-key collisions fail fast without burning retries.
+- storage: Prevented cross-scope `Cache-Control` leaks on `ScopedStore.Promote` when destination defaults are unset by defaulting `public/` -> `private/` promotions to `private, no-store` and clearing source `Cache-Control` on `private/` -> `public/` promotions across both server-side copy (`OptionCopier`/`Copier`/`CrossBucketCopier`) and streaming fallback paths.
+- storage/s3: Filtered forbidden HTTP/S3 control headers (`content-disposition`, `content-encoding`, `content-type`, `cache-control`, `x-amz-*`, `x-minio-*`, `sha256`, non-token keys, and unsafe header runes) in `extractMetadata` / `populateReplacedCopyDest` to block untrusted `x-amz-meta-*` header promotion on server-side copies, defaulted unset `ScopedConfig.PrivateCacheControl` to `private, no-store`, and prevented `CopyFromStore` from silently inheriting source `Cache-Control` across stores.
+- outbox/pgstore: Wrapped `MarkFailed` and `Reschedule` dedupe-conflict primary `UPDATE` statements inside a nested `SAVEPOINT` (`pgx.Tx.Begin` / `Commit` / `Rollback`) when the store runs on a caller `pgx.Tx`, preventing `SQLSTATE 23505` fallback recovery from aborting the outer caller transaction with `SQLSTATE 25P02`.
+
+### Changed
+- dependencies: Upgraded companion modules in root `go.mod` to `github.com/abeta-dev/go-libs v0.18.0` and `github.com/abeta-dev/go-fintech-india v0.13.0`, pinned `storage/s3/go.mod` to `github.com/abeta-dev/go-app-kit v0.19.0` (unifying `storage/s3.ErrInvalidCacheControl = storage.ErrInvalidCacheControl`), pinned `mongo/go.mod` to `github.com/abeta-dev/go-app-kit v0.19.0` and `github.com/abeta-dev/go-libs v0.18.0`, and synchronized companion truth pins across scripts, docs, skills, and portal.
+
 ## [0.19.0] - 2026-12-21
 
 ### Added

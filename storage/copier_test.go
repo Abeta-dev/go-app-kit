@@ -932,25 +932,112 @@ func TestCacheControl_Put_CopyWithOptions_And_CrossBucketPromote(t *testing.T) {
 				fbScopedInfo, privSpy.getCalls, err)
 		}
 
-		// Streaming fallback when dstStore has NO default CacheControl preserves source CacheControl.
+		// Streaming fallback when dstStore (ScopePublic) has NO default CacheControl MUST NOT leak
+		// private-scope CacheControl onto public objects (resets to "").
 		pubSpy.defaultCC = ""
 		_, _ = scoped.Put(ctx, PutInput{
 			Key:          "private/stage/fallback.txt",
 			ContentType:  "text/plain",
-			CacheControl: "max-age=60",
+			CacheControl: "private, no-store",
 			Body:         strings.NewReader("small"),
 		})
 		fbInfo, err := scoped.Promote(ctx, "private/stage/fallback.txt", "public/live/fallback.txt", "")
-		if err != nil || fbInfo.CacheControl != "max-age=60" || privSpy.getCalls != 2 {
-			t.Fatalf("expected streaming fallback preserving CacheControl when dst default unset: info=%+v get=%d err=%v", fbInfo, privSpy.getCalls, err)
+		if err != nil || fbInfo.CacheControl != "" || privSpy.getCalls != 2 {
+			t.Fatalf("expected private->public with unset default to clear CacheControl: info=%+v get=%d err=%v", fbInfo, privSpy.getCalls, err)
 		}
 
-		// Shared backing store NOT implementing Copier falls back cleanly to streaming Promote.
+		// Cross-scope public -> private when dstStore has NO default CacheControl MUST NOT inherit
+		// "public, ..." onto a private object (defaults private destination to "private, no-store",
+		// even when dstStore is a CrossBucketCopier!).
+		privSpy.defaultCC = ""
+		pubSpy.canCopy = true
+		privSpy.canCopy = true
+		_, _ = scoped.Put(ctx, PutInput{
+			Key:          "public/live/asset.txt",
+			ContentType:  "text/plain",
+			CacheControl: "public, max-age=31536000, immutable",
+			Body:         strings.NewReader("secret"),
+		})
+		privCopyCallsBefore := privSpy.copyCalls
+		demoted, err := scoped.Promote(ctx, "public/live/asset.txt", "private/archive/asset.txt", "")
+		if err != nil || demoted.CacheControl != defaultPrivateCacheControl || privSpy.copyCalls != privCopyCallsBefore {
+			t.Fatalf("public->private with unset default must enforce private, no-store without leaking public CC: info=%+v copyCalls=%d->%d err=%v",
+				demoted, privCopyCallsBefore, privSpy.copyCalls, err)
+		}
+
+		// Shared store implementing OptionCopier (MemoryStore) enforces cross-scope Cache-Control
+		// boundaries in both directions without leaking headers across scopes.
+		sharedMem, _ := NewMemoryStore()
+		sharedScoped, err := NewScopedStore(sharedMem, sharedMem)
+		if err != nil {
+			t.Fatalf("NewScopedStore(sharedMem): %v", err)
+		}
+		_, _ = sharedScoped.Put(ctx, PutInput{
+			Key:          "public/shared/pub.txt",
+			ContentType:  "text/plain",
+			CacheControl: "public, max-age=31536000, immutable",
+			Body:         strings.NewReader("body"),
+			Metadata:     map[string]string{"owner": "team"},
+		})
+		sharedPriv, err := sharedScoped.Promote(ctx, "public/shared/pub.txt", "private/shared/pub.txt", "")
+		if err != nil || sharedPriv.CacheControl != defaultPrivateCacheControl || sharedPriv.Metadata["owner"] != "team" {
+			t.Fatalf("shared OptionCopier public->private must set private, no-store: info=%+v err=%v", sharedPriv, err)
+		}
+		sharedPub, err := sharedScoped.Promote(ctx, "private/shared/pub.txt", "public/shared/repub.txt", "")
+		if err != nil || sharedPub.CacheControl != "" || sharedPub.ContentType != "text/plain" || sharedPub.Metadata["owner"] != "team" {
+			t.Fatalf("shared OptionCopier private->public with unset default must clear CacheControl while preserving metadata: info=%+v err=%v", sharedPub, err)
+		}
+
+		// Shared store implementing OptionCopier + DefaultCacheControlProvider applies its default on cross-scope copy.
+		defaultSharedMem, _ := NewMemoryStore()
+		defaultShared := &spyCrossBucketStore{MemoryStore: defaultSharedMem, defaultCC: "private, max-age=60"}
+		defaultSharedScoped, _ := NewScopedStore(defaultShared, defaultShared)
+		_, _ = defaultSharedScoped.Put(ctx, PutInput{
+			Key:          "public/d/a.txt",
+			ContentType:  "text/plain",
+			CacheControl: "public, max-age=3600",
+			Body:         strings.NewReader("x"),
+		})
+		gotDefShared, err := defaultSharedScoped.Promote(ctx, "public/d/a.txt", "private/d/a.txt", "")
+		if err != nil || gotDefShared.CacheControl != "private, max-age=60" {
+			t.Fatalf("shared store with DefaultCacheControl must apply default on cross-scope copy: info=%+v err=%v", gotDefShared, err)
+		}
+
+		// Shared store implementing ONLY Copier (not OptionCopier) falls back to streaming when
+		// cross-scope Promote must rewrite Cache-Control (never leaking public CC into private!).
+		copierOnlyBase, _ := NewMemoryStore()
+		copierOnly := &spyCopierStore{Store: copierOnlyBase, verifiedSHA256: true}
+		copierOnlyScoped, _ := NewScopedStore(copierOnly, copierOnly)
+		_, _ = copierOnlyScoped.Put(ctx, PutInput{
+			Key:          "public/only/a.txt",
+			ContentType:  "text/plain",
+			CacheControl: "public, max-age=86400",
+			Body:         strings.NewReader("x"),
+		})
+		coInfo, err := copierOnlyScoped.Promote(ctx, "public/only/a.txt", "private/only/a.txt", "")
+		if err != nil || coInfo.CacheControl != defaultPrivateCacheControl || copierOnly.copyCalls != 0 || copierOnly.getCalls != 1 {
+			t.Fatalf("Copier-only store must fall back to streaming on cross-scope CC rewrite: info=%+v copy=%d get=%d err=%v",
+				coInfo, copierOnly.copyCalls, copierOnly.getCalls, err)
+		}
+
+		// Shared backing store NOT implementing Copier falls back cleanly to streaming Promote,
+		// preserving Cache-Control on intra-scope moves while enforcing boundary rules cross-scope.
 		type plainStore struct{ Store }
-		plain := &plainStore{Store: pubBase}
+		plainBase, _ := NewMemoryStore()
+		plain := &plainStore{Store: plainBase}
 		plainScoped, err := NewScopedStore(plain, plain)
 		if err != nil {
 			t.Fatalf("NewScopedStore(plain): %v", err)
+		}
+		_, _ = plainScoped.Put(ctx, PutInput{
+			Key:          "private/stage/intra.txt",
+			ContentType:  "text/plain",
+			CacheControl: "private, max-age=120",
+			Body:         strings.NewReader("ok"),
+		})
+		intraInfo, err := plainScoped.Promote(ctx, "private/stage/intra.txt", "private/live/intra.txt", "")
+		if err != nil || intraInfo.CacheControl != "private, max-age=120" {
+			t.Fatalf("intra-scope streaming fallback must preserve CacheControl: info=%+v err=%v", intraInfo, err)
 		}
 		_, _ = plainScoped.Put(ctx, PutInput{Key: "private/stage/p.txt", ContentType: "text/plain", Body: strings.NewReader("ok")})
 		if _, err := plainScoped.Promote(ctx, "private/stage/p.txt", "public/live/p.txt", ""); err != nil {

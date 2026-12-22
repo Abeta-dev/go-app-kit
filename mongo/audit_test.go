@@ -12,7 +12,29 @@ import (
 	"github.com/abeta-dev/go-app-kit/audit"
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	mdb "go.mongodb.org/mongo-driver/v2/mongo"
 )
+
+func chainConflictDupKeyErr() error {
+	return mdb.WriteException{WriteErrors: mdb.WriteErrors{{
+		Code:    11000,
+		Message: `E11000 duplicate key error collection: db.audit_logs index: tenant_id_1_prev_hash_1 dup key: { tenant_id: "t1", prev_hash: "h0" }`,
+	}}}
+}
+
+func customIndexChainConflictDupKeyErr() error {
+	return mdb.WriteException{WriteErrors: mdb.WriteErrors{{
+		Code:    11000,
+		Message: `E11000 duplicate key error collection: db.audit_logs index: custom_audit_fork_idx dup key: { tenant_id: "t1", prev_hash: "h0" }`,
+	}}}
+}
+
+func primaryKeyDupKeyErr() error {
+	return mdb.WriteException{WriteErrors: mdb.WriteErrors{{
+		Code:    11000,
+		Message: `E11000 duplicate key error collection: db.audit_logs index: _id_ dup key: { _id: "01950000-0000-7000-8000-000000000001" }`,
+	}}}
+}
 
 // appendOnlyFake satisfies ONLY appendReader (no updateOne/findOneAndUpdate/deleteOne),
 // proving at compile time that AuditStore obeys ISP and cannot mutate or delete documents.
@@ -247,30 +269,93 @@ func TestAuditSameMicrosecondOrderingAndInt64PrecisionPoC(t *testing.T) {
 	}
 }
 
-func TestAuditLastHash(t *testing.T) {
+func TestAuditLastHashAndLastTail(t *testing.T) {
 	f := &fakeColl{}
 	s := newAuditStore(f)
+	var loader audit.TailLoader = s
 	ctx := context.Background()
 	if h, err := s.LastHash(ctx, "t"); h != "" || err != nil {
 		t.Fatalf("empty chain: %q %v", h, err)
 	}
+	if tail, err := loader.LastTail(ctx, "t"); err != nil || tail.Hash != "" || !tail.CreatedAt.IsZero() || tail.ID != uuid.Nil {
+		t.Fatalf("empty tail: %+v %v", tail, err)
+	}
+	tailID := uuid.Must(uuid.NewV7())
+	tailTime := time.Date(2026, 7, 1, 10, 20, 30, 123456000, time.UTC)
 	f.onFindOne = func(filter any, sort bson.D, out any) (bool, error) {
 		fl := filter.(bson.D)
 		if len(fl) != 2 || fl[0].Value != "t" || fl[1].Key != "hash" || sort[0].Key != "order_id" || sort[0].Value != -1 {
 			t.Fatalf("tail query must trim tenant, filter hash>$gt:'', and sort by order_id:-1: %v %v", filter, sort)
 		}
-		out.(*auditDoc).Hash = "tail"
+		d := out.(*auditDoc)
+		d.ID = tailID.String()
+		d.CreatedAtUs = tailTime.UnixMicro()
+		d.Hash = "tail"
 		return true, nil
 	}
 	if h, err := s.LastHash(ctx, " t "); h != "tail" || err != nil {
-		t.Fatalf("tail: %q %v", h, err)
+		t.Fatalf("tail hash: %q %v", h, err)
+	}
+	tail, err := loader.LastTail(ctx, " t ")
+	if err != nil || tail.Hash != "tail" || tail.ID != tailID || !tail.CreatedAt.Equal(tailTime) {
+		t.Fatalf("LastTail mismatch: got=%+v err=%v", tail, err)
 	}
 	f.onFindOne = func(any, bson.D, any) (bool, error) { return false, errBoom }
 	if _, err := s.LastHash(ctx, "t"); !errors.Is(err, errBoom) {
 		t.Fatalf("err: %v", err)
 	}
+	if _, err := s.LastTail(ctx, "t"); !errors.Is(err, errBoom) {
+		t.Fatalf("LastTail err: %v", err)
+	}
 	if _, err := s.LastHash(canceledCtx(), "t"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("ctx: %v", err)
+	}
+
+	// End-to-end: audit.NewRecorder uses AuditStore.LastTail to clamp backward-skewed replica clocks.
+	mem := &appendOnlyFake{}
+	skewStore := newAuditStore(mem)
+	futureTime := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	seedEv := audit.Event{
+		ID:         uuid.Must(uuid.NewV7()),
+		TenantID:   "clamp-tenant",
+		Actor:      audit.Actor{ID: "replica-a"},
+		Action:     "SEED",
+		EntityType: "doc",
+		EntityID:   "d1",
+		CreatedAt:  futureTime,
+	}
+	seedHash, err := audit.ComputeHashV2("", seedEv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedEv.Hash = seedHash
+	if err := skewStore.Append(ctx, seedEv); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := audit.NewRecorder(skewStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rec.Close()
+	if err := rec.Record(ctx, audit.Event{
+		TenantID:   "clamp-tenant",
+		Actor:      audit.Actor{ID: "replica-b"},
+		Action:     "FOLLOWUP",
+		EntityType: "doc",
+		EntityID:   "d1",
+		CreatedAt:  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), // behind persisted tail!
+	}); err != nil {
+		t.Fatalf("Record with backward-skewed clock: %v", err)
+	}
+	evs, err := skewStore.ListByTenant(ctx, "clamp-tenant", 0)
+	if err != nil || len(evs) != 2 {
+		t.Fatalf("ListByTenant: len=%d err=%v", len(evs), err)
+	}
+	if evs[1].CreatedAt.Before(futureTime) {
+		t.Fatalf("recorder must clamp CreatedAt via AuditStore.LastTail: got %v < %v", evs[1].CreatedAt, futureTime)
+	}
+	if v := audit.VerifyChainV2(evs, ""); !v.Valid {
+		t.Fatalf("clamped chain must verify: %+v", v)
 	}
 }
 
@@ -330,7 +415,8 @@ func TestAuditAppendWithRetry(t *testing.T) {
 		t.Fatalf("expected ErrNilBuildFunc, got %v", err)
 	}
 
-	// Succeeds after 2 E11000 duplicate-key conflicts, reloading fresh tail hash + waiting jittered backoff.
+	// Succeeds after 2 E11000 (tenant_id, prev_hash) duplicate-key conflicts (both default and custom index names),
+	// reloading fresh tail hash + waiting jittered backoff.
 	attempts := 0
 	var seenPrevHashes []string
 	f := &fakeColl{
@@ -343,8 +429,11 @@ func TestAuditAppendWithRetry(t *testing.T) {
 		},
 		insert: func(_ any) error {
 			attempts++
-			if attempts < 3 {
-				return dupKeyErr()
+			if attempts == 1 {
+				return chainConflictDupKeyErr()
+			}
+			if attempts == 2 {
+				return customIndexChainConflictDupKeyErr()
 			}
 			return nil
 		},
@@ -388,7 +477,7 @@ func TestAuditAppendWithRetry(t *testing.T) {
 	f.insert = func(_ any) error {
 		midCalls++
 		cancelMid()
-		return dupKeyErr()
+		return chainConflictDupKeyErr()
 	}
 	if _, err := s.AppendWithRetry(midCtx, "t1", 5, func(prev string) (audit.Event, error) {
 		return audit.Event{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", CreatedAt: fixedTime, PrevHash: prev, Hash: "h"}, nil
@@ -404,7 +493,7 @@ func TestAuditAppendWithRetry(t *testing.T) {
 			time.Sleep(time.Millisecond)
 			cancelTimer()
 		}()
-		return dupKeyErr()
+		return chainConflictDupKeyErr()
 	}
 	if _, err := s.AppendWithRetry(timerCtx, "t1", 5, func(prev string) (audit.Event, error) {
 		return audit.Event{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", CreatedAt: fixedTime, PrevHash: prev, Hash: "h"}, nil
@@ -412,19 +501,34 @@ func TestAuditAppendWithRetry(t *testing.T) {
 		t.Fatalf("cancel during backoff timer: expected context.Canceled, got %v", err)
 	}
 
-	// Exhausted E11000 retries wraps BOTH ErrAuditConflictExhausted and duplicate-key cause,
+	// Exhausted E11000 chain-tail retries wraps BOTH ErrAuditConflictExhausted and duplicate-key cause,
 	// and maxAttempts > MaxAuditAppendAttempts is capped at MaxAuditAppendAttempts (32).
 	s.randInt64N = func(int64) int64 { return 0 }
 	exCalls := 0
 	f.insert = func(_ any) error {
 		exCalls++
-		return dupKeyErr()
+		return chainConflictDupKeyErr()
 	}
 	_, err = s.AppendWithRetry(ctx, "t1", 999, func(prev string) (audit.Event, error) {
 		return audit.Event{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", CreatedAt: fixedTime, PrevHash: prev, Hash: "h"}, nil
 	})
 	if !errors.Is(err, ErrAuditConflictExhausted) || !IsDuplicateKey(err) || exCalls != MaxAuditAppendAttempts {
 		t.Fatalf("capped exhausted retries: err=%v calls=%d want=%d", err, exCalls, MaxAuditAppendAttempts)
+	}
+
+	// Caller _id primary-key E11000 collision and unrelated/unidentified E11000 MUST NOT burn retries!
+	for _, nonChainDup := range []error{primaryKeyDupKeyErr(), dupKeyErr()} {
+		pkCalls := 0
+		f.insert = func(_ any) error {
+			pkCalls++
+			return nonChainDup
+		}
+		_, err = s.AppendWithRetry(ctx, "t1", 5, func(prev string) (audit.Event, error) {
+			return audit.Event{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", CreatedAt: fixedTime, PrevHash: prev, Hash: "h"}, nil
+		})
+		if err == nil || !IsDuplicateKey(err) || errors.Is(err, ErrAuditConflictExhausted) || pkCalls != 1 {
+			t.Fatalf("non-chain E11000 (%v) must fail immediately in 1 call without ErrAuditConflictExhausted: err=%v calls=%d", nonChainDup, err, pkCalls)
+		}
 	}
 
 	// Non-duplicate insert error surfaces immediately without retry.

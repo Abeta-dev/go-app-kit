@@ -421,3 +421,173 @@ func TestStore_DedupeKeySupport_FetchRetryAndReschedule(t *testing.T) {
 	assert.Contains(t, execQueries[1], "dedupe_key = NULL")
 	assert.Contains(t, execQueries[1], "o.lease_token = $4")
 }
+
+// mockPGXTx simulates a caller-owned pgx.Tx including real PostgreSQL transaction abort
+// semantics (SQLSTATE 25P02 when an error occurs outside a rolled-back SAVEPOINT).
+type mockPGXTx struct {
+	pgx.Tx
+	aborted     bool
+	beginErr    error
+	commitErr   error
+	rollbackErr error
+	beginCount  int
+	commitCount int
+	rollbackCnt int
+	execQueries []string
+	execFunc    func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func (tx *mockPGXTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx.beginCount++
+	if tx.aborted {
+		return nil, &pgconn.PgError{Code: "25P02", Message: "current transaction is aborted"}
+	}
+	if tx.beginErr != nil {
+		return nil, tx.beginErr
+	}
+	return &mockSavepointTx{parent: tx}, nil
+}
+
+func (tx *mockPGXTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if tx.aborted {
+		return pgconn.CommandTag{}, &pgconn.PgError{Code: "25P02", Message: "current transaction is aborted"}
+	}
+	tx.execQueries = append(tx.execQueries, sql)
+	tag, err := tx.execFunc(ctx, sql, args...)
+	if err != nil {
+		tx.aborted = true
+	}
+	return tag, err
+}
+
+type mockSavepointTx struct {
+	pgx.Tx
+	parent  *mockPGXTx
+	aborted bool
+}
+
+func (sp *mockSavepointTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if sp.aborted || sp.parent.aborted {
+		return pgconn.CommandTag{}, &pgconn.PgError{Code: "25P02", Message: "current transaction is aborted"}
+	}
+	sp.parent.execQueries = append(sp.parent.execQueries, sql)
+	tag, err := sp.parent.execFunc(ctx, sql, args...)
+	if err != nil {
+		sp.aborted = true
+	}
+	return tag, err
+}
+
+func (sp *mockSavepointTx) Commit(ctx context.Context) error {
+	sp.parent.commitCount++
+	if sp.aborted {
+		return &pgconn.PgError{Code: "25P02", Message: "savepoint is aborted"}
+	}
+	return sp.parent.commitErr
+}
+
+func (sp *mockSavepointTx) Rollback(ctx context.Context) error {
+	sp.parent.rollbackCnt++
+	if sp.parent.rollbackErr != nil {
+		sp.parent.aborted = true
+		return sp.parent.rollbackErr
+	}
+	sp.aborted = false
+	return nil
+}
+
+func TestStore_DedupeSavepointInsideCallerTx(t *testing.T) {
+	ctx := context.Background()
+	id := uuid.New()
+	tok := uuid.New()
+	next := time.Now().UTC().Add(time.Minute)
+
+	// 1. SQLSTATE 23505 on primary UPDATE inside caller pgx.Tx rolls back ONLY the SAVEPOINT,
+	// executes fallback dedupe_key = NULL on the healthy outer tx, and leaves outer tx un-aborted (no 25P02)!
+	for _, op := range []string{"MarkFailed", "Reschedule"} {
+		t.Run("Recover23505_"+op, func(t *testing.T) {
+			attempt := 0
+			tx := &mockPGXTx{
+				execFunc: func(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+					attempt++
+					if attempt == 1 {
+						return pgconn.CommandTag{}, &pgconn.PgError{Code: "23505", ConstraintName: "idx_outbox_pending_dedupe_key"}
+					}
+					return pgconn.NewCommandTag("UPDATE 1"), nil
+				},
+			}
+			s, err := pgstore.NewStore(tx, pgstore.WithDedupeKeySupport(true))
+			require.NoError(t, err)
+
+			if op == "MarkFailed" {
+				require.NoError(t, s.MarkFailed(ctx, id, "race", next, false, tok))
+			} else {
+				require.NoError(t, s.Reschedule(ctx, id, next, "quiet race", tok))
+			}
+			assert.False(t, tx.aborted, "outer caller pgx.Tx must NOT be aborted (no SQLSTATE 25P02)")
+			assert.Equal(t, 1, tx.beginCount)
+			assert.Equal(t, 0, tx.commitCount)
+			assert.Equal(t, 1, tx.rollbackCnt)
+			require.Len(t, tx.execQueries, 2)
+			assert.Contains(t, tx.execQueries[0], "o2.dedupe_key = o.dedupe_key")
+			assert.Contains(t, tx.execQueries[1], "dedupe_key = NULL")
+
+			// Subsequent caller SQL on the same outer pgx.Tx succeeds without 25P02!
+			_, err = tx.Exec(ctx, "SELECT 1")
+			require.NoError(t, err)
+		})
+	}
+
+	// 2. Happy path inside caller pgx.Tx releases savepoint via Commit.
+	happyTx := &mockPGXTx{
+		execFunc: func(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
+			return pgconn.NewCommandTag("UPDATE 1"), nil
+		},
+	}
+	happyStore, err := pgstore.NewStore(happyTx, pgstore.WithDedupeKeySupport(true))
+	require.NoError(t, err)
+	require.NoError(t, happyStore.MarkFailed(ctx, id, "ok", next, false, tok))
+	assert.Equal(t, 1, happyTx.beginCount)
+	assert.Equal(t, 1, happyTx.commitCount)
+	assert.Equal(t, 0, happyTx.rollbackCnt)
+	assert.False(t, happyTx.aborted)
+
+	// 3. Savepoint Begin error, Commit error, Rollback error, ErrLeaseExpired, and non-23505 DB error.
+	beginErr := errors.New("savepoint begin failed")
+	txBeginFail := &mockPGXTx{beginErr: beginErr}
+	sBeginFail, _ := pgstore.NewStore(txBeginFail, pgstore.WithDedupeKeySupport(true))
+	assert.ErrorIs(t, sBeginFail.MarkFailed(ctx, id, "x", next, false, tok), beginErr)
+
+	commitErr := errors.New("release savepoint failed")
+	txCommitFail := &mockPGXTx{
+		commitErr: commitErr,
+		execFunc: func(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
+			return pgconn.NewCommandTag("UPDATE 1"), nil
+		},
+	}
+	sCommitFail, _ := pgstore.NewStore(txCommitFail, pgstore.WithDedupeKeySupport(true))
+	assert.ErrorIs(t, sCommitFail.MarkFailed(ctx, id, "x", next, false, tok), commitErr)
+
+	rbErr := errors.New("rollback savepoint failed")
+	txRBFail := &mockPGXTx{
+		rollbackErr: rbErr,
+		execFunc: func(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
+			return pgconn.CommandTag{}, &pgconn.PgError{Code: "23505"}
+		},
+	}
+	sRBFail, _ := pgstore.NewStore(txRBFail, pgstore.WithDedupeKeySupport(true))
+	joinedErr := sRBFail.MarkFailed(ctx, id, "x", next, false, tok)
+	assert.ErrorIs(t, joinedErr, rbErr)
+	assert.Len(t, txRBFail.execQueries, 1, "must not run fallback after savepoint rollback error")
+
+	// Non-23505 error & ErrLeaseExpired roll back savepoint cleanly without running fallback.
+	txLeaseExp := &mockPGXTx{
+		execFunc: func(_ context.Context, _ string, _ ...any) (pgconn.CommandTag, error) {
+			return pgconn.NewCommandTag("UPDATE 0"), nil
+		},
+	}
+	sLeaseExp, _ := pgstore.NewStore(txLeaseExp, pgstore.WithDedupeKeySupport(true))
+	assert.ErrorIs(t, sLeaseExp.Reschedule(ctx, id, next, "stale", tok), outbox.ErrLeaseExpired)
+	assert.Equal(t, 1, txLeaseExp.rollbackCnt)
+	assert.False(t, txLeaseExp.aborted)
+}

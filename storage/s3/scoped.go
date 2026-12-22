@@ -83,6 +83,8 @@ func buildScopedRouterOptions(cfg ScopedConfig, keyPrefix string) []storage.Scop
 	return scopedOpts
 }
 
+const defaultPrivateCacheControl = "private, no-store"
+
 func newScopedStoreWithAPI(api objectAPI, cfg ScopedConfig) (*storage.ScopedStore, error) {
 	pubCC, err := validateCacheControl(cfg.PublicCacheControl)
 	if err != nil {
@@ -91,6 +93,9 @@ func newScopedStoreWithAPI(api objectAPI, cfg ScopedConfig) (*storage.ScopedStor
 	privCC, err := validateCacheControl(cfg.PrivateCacheControl)
 	if err != nil {
 		return nil, err
+	}
+	if privCC == "" {
+		privCC = defaultPrivateCacheControl
 	}
 
 	baseOpts := buildScopedBaseOptions(cfg)
@@ -106,16 +111,11 @@ func newScopedStoreWithAPI(api objectAPI, cfg ScopedConfig) (*storage.ScopedStor
 		return nil, err
 	}
 
-	privStore := pubStore
-	if privBucket != pubBucket || privCC != pubCC {
-		privOpts := append([]Option(nil), baseOpts...)
-		if privCC != "" {
-			privOpts = append(privOpts, WithDefaultCacheControl(privCC))
-		}
-		privStore, err = newStoreWithAPI(api, privBucket, privOpts...)
-		if err != nil {
-			return nil, err
-		}
+	privOpts := append([]Option(nil), baseOpts...)
+	privOpts = append(privOpts, WithDefaultCacheControl(privCC))
+	privStore, err := newStoreWithAPI(api, privBucket, privOpts...)
+	if err != nil {
+		return nil, err
 	}
 
 	return storage.NewScopedStore(pubStore, privStore, buildScopedRouterOptions(cfg, pubStore.keyPrefix)...)

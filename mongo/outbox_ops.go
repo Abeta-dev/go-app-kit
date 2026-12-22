@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"time"
 	"unicode"
@@ -27,8 +26,9 @@ var (
 	// ErrEmptyFilter is returned by CancelPendingByFilter when no effective filter predicate is supplied.
 	ErrEmptyFilter = errors.New("mongo: cancel filter must not be empty")
 	// ErrUnsafeFilter is returned by CancelPendingByFilter when the caller filter contains disallowed
-	// operators ($where, $function, $accumulator, $expr, $jsonSchema), opaque raw BSON, empty/whitespace
-	// keys, excessive nesting, or degenerate empty logical clauses.
+	// operators ($where, $function, $accumulator, $expr, $jsonSchema, $regex), BSON regex or JavaScript
+	// values, unmarshalable or corrupt BSON, empty/whitespace keys, excessive nesting, or degenerate
+	// empty logical clauses.
 	ErrUnsafeFilter = errors.New("mongo: cancel filter contains disallowed or invalid predicate")
 	// ErrEmptyDedupeKey is returned by EnqueueCoalesceAppend when event.DedupeKey is empty.
 	ErrEmptyDedupeKey = errors.New("mongo: dedupe key is required for coalesce append")
@@ -44,6 +44,7 @@ var forbiddenCancelOperators = map[string]struct{}{
 	"$accumulator": {},
 	"$expr":        {},
 	"$jsonschema":  {},
+	"$regex":       {},
 }
 
 var reservedOutboxFields = map[string]struct{}{
@@ -237,101 +238,29 @@ func (s *OutboxStore) CancelPendingBySubject(ctx context.Context, aggregateType,
 	})
 }
 
-func mapToCancelDoc(m map[string]any) bson.D {
-	out := make(bson.D, 0, len(m))
-	for k, val := range m {
-		out = append(out, bson.E{Key: k, Value: val})
+func validateCancelRawLogical(val bson.RawValue, depth int) error {
+	arr, ok := val.ArrayOK()
+	if !ok {
+		return ErrUnsafeFilter
 	}
-	return out
-}
-
-func isOpaqueBSON(v any) bool {
-	switch v.(type) {
-	case bson.Raw, *bson.Raw, bson.RawValue, *bson.RawValue:
-		return true
-	default:
-		return false
-	}
-}
-
-func asCancelDoc(v any) (bson.D, bool) {
-	if v == nil {
-		return nil, false
-	}
-	switch d := v.(type) {
-	case bson.D:
-		return d, true
-	case bson.M:
-		return mapToCancelDoc(d), true
-	case map[string]any:
-		return mapToCancelDoc(d), true
-	}
-	rv := reflect.ValueOf(v)
-	if rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return nil, false
-		}
-		return asCancelDoc(rv.Elem().Interface())
-	}
-	if rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String {
-		out := make(bson.D, 0, rv.Len())
-		iter := rv.MapRange()
-		for iter.Next() {
-			out = append(out, bson.E{Key: iter.Key().String(), Value: iter.Value().Interface()})
-		}
-		return out, true
-	}
-	return nil, false
-}
-
-func asCancelSlice(v any) ([]any, bool) {
-	if v == nil {
-		return nil, false
-	}
-	switch s := v.(type) {
-	case bson.A:
-		return s, true
-	case []any:
-		return s, true
-	case []byte:
-		return nil, false
-	}
-	rv := reflect.ValueOf(v)
-	if rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return nil, false
-		}
-		return asCancelSlice(rv.Elem().Interface())
-	}
-	if (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) && rv.Type().Elem().Kind() != reflect.Uint8 {
-		out := make([]any, rv.Len())
-		for i := range rv.Len() {
-			out[i] = rv.Index(i).Interface()
-		}
-		return out, true
-	}
-	return nil, false
-}
-
-func validateLogicalClauses(v any, depth int) error {
-	items, ok := asCancelSlice(v)
-	if !ok || len(items) == 0 {
+	items, err := arr.Values()
+	if err != nil || len(items) == 0 {
 		return ErrUnsafeFilter
 	}
 	for _, item := range items {
-		sub, ok := asCancelDoc(item)
+		sub, ok := item.DocumentOK()
 		if !ok {
 			return ErrUnsafeFilter
 		}
-		if err := validateCancelDoc(sub, depth); err != nil {
+		if err := validateCancelRawDoc(sub, depth); err != nil {
 			return ErrUnsafeFilter
 		}
 	}
 	return nil
 }
 
-func validateCancelElem(elem bson.E, depth int) error {
-	key := strings.TrimSpace(elem.Key)
+func validateCancelRawElem(elem bson.RawElement, depth int) error {
+	key := strings.TrimSpace(elem.Key())
 	if key == "" {
 		return ErrUnsafeFilter
 	}
@@ -339,27 +268,45 @@ func validateCancelElem(elem bson.E, depth int) error {
 	if _, blocked := forbiddenCancelOperators[lk]; blocked {
 		return ErrUnsafeFilter
 	}
+	val := elem.Value()
 	if lk == "$and" || lk == "$or" || lk == "$nor" {
-		return validateLogicalClauses(elem.Value, depth+1)
+		return validateCancelRawLogical(val, depth+1)
 	}
-	return validateCancelValue(elem.Value, depth+1)
+	return validateCancelRawValue(val, depth+1)
 }
 
-func validateCancelValue(v any, depth int) error {
-	if depth > maxCancelFilterDepth || isOpaqueBSON(v) {
+func validateCancelRawValue(val bson.RawValue, depth int) error {
+	if depth > maxCancelFilterDepth {
 		return ErrUnsafeFilter
 	}
-	if sub, ok := asCancelDoc(v); ok {
-		for _, elem := range sub {
-			if err := validateCancelElem(elem, depth); err != nil {
+	switch val.Type {
+	case bson.TypeRegex, bson.TypeJavaScript, bson.TypeCodeWithScope:
+		return ErrUnsafeFilter
+	case bson.TypeEmbeddedDocument:
+		sub, ok := val.DocumentOK()
+		if !ok {
+			return ErrUnsafeFilter
+		}
+		elems, err := sub.Elements()
+		if err != nil {
+			return ErrUnsafeFilter
+		}
+		for _, elem := range elems {
+			if err := validateCancelRawElem(elem, depth); err != nil {
 				return err
 			}
 		}
-		return nil
-	}
-	if items, ok := asCancelSlice(v); ok {
+	case bson.TypeArray:
+		arr, ok := val.ArrayOK()
+		if !ok {
+			return ErrUnsafeFilter
+		}
+		items, err := arr.Values()
+		if err != nil {
+			return ErrUnsafeFilter
+		}
 		for _, item := range items {
-			if err := validateCancelValue(item, depth+1); err != nil {
+			if err := validateCancelRawValue(item, depth+1); err != nil {
 				return err
 			}
 		}
@@ -367,20 +314,27 @@ func validateCancelValue(v any, depth int) error {
 	return nil
 }
 
-func validateCancelDoc(doc bson.D, depth int) error {
+func validateCancelRawDoc(doc bson.Raw, depth int) error {
 	if depth > maxCancelFilterDepth {
 		return ErrUnsafeFilter
 	}
-	if len(doc) == 0 {
+	elems, err := doc.Elements()
+	if err != nil {
+		return ErrUnsafeFilter
+	}
+	if len(elems) == 0 {
 		return ErrEmptyFilter
 	}
 	effective := 0
-	for _, elem := range doc {
-		if strings.EqualFold(strings.TrimSpace(elem.Key), "$comment") {
+	for _, elem := range elems {
+		if strings.EqualFold(strings.TrimSpace(elem.Key()), "$comment") {
+			if err := validateCancelRawValue(elem.Value(), depth+1); err != nil {
+				return err
+			}
 			continue
 		}
 		effective++
-		if err := validateCancelElem(elem, depth); err != nil {
+		if err := validateCancelRawElem(elem, depth); err != nil {
 			return err
 		}
 	}
@@ -390,23 +344,41 @@ func validateCancelDoc(doc bson.D, depth int) error {
 	return nil
 }
 
+func marshalAndValidateCancelFilter(filter bson.D) (bson.Raw, error) {
+	if len(filter) == 0 {
+		return nil, ErrEmptyFilter
+	}
+	raw, err := bson.Marshal(filter)
+	if err != nil {
+		return nil, ErrUnsafeFilter
+	}
+	if err := validateCancelRawDoc(raw, 0); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
 // CancelPendingByFilter removes PENDING events matching filter. The query is unconditionally
 // intersected with status == PENDING via $and so caller predicates can never affect leased
-// or terminal records. Empty or $comment-only filters are rejected with ErrEmptyFilter;
-// filters containing $where, $function, $accumulator, $expr, $jsonSchema, opaque raw BSON,
-// empty/whitespace keys, excessive nesting, or empty logical clauses ($and/$or/$nor) are
-// rejected with ErrUnsafeFilter.
+// or terminal records. The filter is marshaled once to BSON and every serialized document
+// element and array item (including Go structs, custom bson.Marshaler/bson.ValueMarshaler
+// outputs, raw BSON, and $comment values) is validated recursively before passing the exact
+// validated BSON bytes to MongoDB. Empty or benign $comment-only filters are rejected with
+// ErrEmptyFilter; filters containing $where, $function, $accumulator, $expr, $jsonSchema,
+// $regex, BSON regex/JavaScript values, empty/whitespace keys, excessive nesting, or
+// degenerate empty logical clauses ($and/$or/$nor) are rejected with ErrUnsafeFilter.
 func (s *OutboxStore) CancelPendingByFilter(ctx context.Context, filter bson.D) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if err := validateCancelDoc(filter, 0); err != nil {
+	rawFilter, err := marshalAndValidateCancelFilter(filter)
+	if err != nil {
 		return 0, err
 	}
-	return s.cancelPending(ctx, filter)
+	return s.cancelPending(ctx, rawFilter)
 }
 
-func (s *OutboxStore) cancelPending(ctx context.Context, predicate bson.D) (int64, error) {
+func (s *OutboxStore) cancelPending(ctx context.Context, predicate any) (int64, error) {
 	scoped := bson.D{{Key: "$and", Value: bson.A{
 		bson.D{{Key: "status", Value: string(outbox.StatusPending)}},
 		predicate,
