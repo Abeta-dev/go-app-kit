@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	mdb "go.mongodb.org/mongo-driver/v2/mongo"
@@ -231,5 +233,18 @@ func TestIndexSpecModel(t *testing.T) {
 	plain := indexSpec{Keys: bson.D{{Key: "a", Value: 1}}}.model()
 	if plain.Options == nil {
 		t.Fatal("options builder must always be present")
+	}
+}
+
+func TestAddTTLNoOverflow(t *testing.T) {
+	base := time.Date(2026, 6, 1, 12, 0, 0, 500_000, time.UTC)
+	got := addTTL(base, time.Duration(math.MaxInt64))
+	if !got.After(base) {
+		t.Fatalf("addTTL(MaxInt64) must remain strictly in the future, got %v <= %v", got, base)
+	}
+	subMs := addTTL(base, 100*time.Microsecond)
+	wantSubMs := base.Truncate(time.Millisecond).Add(time.Millisecond)
+	if !subMs.Equal(wantSubMs) {
+		t.Fatalf("addTTL sub-ms = %v, want %v", subMs, wantSubMs)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -170,9 +171,44 @@ func ceilMillis(d time.Duration) int64 {
 	return ms
 }
 
-// addTTL adds a positive TTL rounded up to whole milliseconds to a UTC BSON Date boundary.
+// addTTL adds a positive TTL rounded up to whole milliseconds to a UTC BSON Date boundary
+// without overflowing time.Duration for durations near math.MaxInt64.
 func addTTL(t time.Time, d time.Duration) time.Time {
-	return t.UTC().Truncate(time.Millisecond).Add(time.Duration(ceilMillis(d)) * time.Millisecond)
+	base := t.UTC().Truncate(time.Millisecond)
+	ms := ceilMillis(d)
+	const maxDurMillis = math.MaxInt64 / int64(time.Millisecond)
+	if ms > maxDurMillis {
+		return base.Add(time.Duration(maxDurMillis) * time.Millisecond).Add(time.Duration(ms-maxDurMillis) * time.Millisecond)
+	}
+	return base.Add(time.Duration(ms) * time.Millisecond)
+}
+
+const defaultUpsertRetryAttempts = 3
+
+// checkStoreReady verifies that a store has a backing collection and that ctx is still live.
+func checkStoreReady(ctx context.Context, hasColl bool) error {
+	if !hasColl {
+		return ErrNilCollection
+	}
+	return ctx.Err()
+}
+
+// retryDuplicateKey retries fn up to maxAttempts times on MongoDB SERVER-14322 E11000 races,
+// aborting immediately if ctx is canceled between attempts.
+func retryDuplicateKey(ctx context.Context, maxAttempts int, fn func() error) error {
+	var err error
+	for attempt := range maxAttempts {
+		if attempt > 0 {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+		}
+		err = fn()
+		if err == nil || !IsDuplicateKey(err) {
+			return err
+		}
+	}
+	return err
 }
 
 // serverDateAddExpr returns a MongoDB 5.0+ aggregation expression for $$NOW + ceilMillis(d).

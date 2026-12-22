@@ -58,6 +58,10 @@ func TestOAuthStateStoreConstructorAndGuards(t *testing.T) {
 	if err != nil || store == nil || !store.now().Equal(now) {
 		t.Fatalf("constructor: store=%v err=%v", store, err)
 	}
+	defaultStore, err := NewOAuthStateStore(&mdb.Collection{})
+	if err != nil || defaultStore.now != nil {
+		t.Fatalf("default store must use server clock (nil now): err=%v", err)
+	}
 
 	ctx := context.Background()
 	canceled := canceledCtx()
@@ -98,6 +102,72 @@ func TestOAuthStateStoreConstructorAndGuards(t *testing.T) {
 		if err := s.Save(ctx, "tok", []byte("p"), badTTL); !errors.Is(err, ErrInvalidOAuthStateTTL) {
 			t.Fatalf("Save bad TTL %v: %v", badTTL, err)
 		}
+	}
+}
+
+func TestOAuthStateStoreServerTimeSaveAndConsume(t *testing.T) {
+	ctx := context.Background()
+	rawState := "server-clock-oauth-state-token"
+	sum := sha256.Sum256([]byte(rawState))
+	wantHash := hex.EncodeToString(sum[:])
+
+	var (
+		gotSaveFilter  bson.D
+		gotSavePipe    bson.A
+		gotSaveUpsert  bool
+		gotConsumeFilt bson.D
+	)
+	f := &fakeColl{
+		update: func(filter, update any, upsert bool) (int64, error) {
+			gotSaveFilter = filter.(bson.D)
+			gotSavePipe = update.(bson.A)
+			gotSaveUpsert = upsert
+			return 1, nil
+		},
+		fad: func(filter any, out any) (bool, error) {
+			gotConsumeFilt = filter.(bson.D)
+			*(out.(*oauthStateDoc)) = oauthStateDoc{ID: wantHash, Payload: []byte(`{"pkce":"srv"}`)}
+			return true, nil
+		},
+	}
+	s := newOAuthStateStore(f) // default server clock (s.now == nil)
+
+	payload := []byte(`{"pkce":"srv"}`)
+	if err := s.Save(ctx, rawState, payload, 500*time.Microsecond); err != nil {
+		t.Fatalf("Save server-time: %v", err)
+	}
+	if !gotSaveUpsert || len(gotSaveFilter) != 2 || gotSaveFilter[0].Value != wantHash || gotSaveFilter[1].Value != insertOnlyStatus {
+		t.Fatalf("unexpected server-time Save filter/upsert: %+v upsert=%v", gotSaveFilter, gotSaveUpsert)
+	}
+	setFields := gotSavePipe[0].(bson.D)[0].Value.(bson.D)
+	if len(setFields) != 3 || setFields[0].Value != "$$NOW" || setFields[1].Key != "expires_at" || setFields[2].Key != "payload" {
+		t.Fatalf("unexpected server-time Save pipeline: %+v", setFields)
+	}
+
+	// Empty payload omits the payload field in the server-time pipeline.
+	if err := s.Save(ctx, rawState, nil, time.Minute); err != nil {
+		t.Fatalf("Save empty payload: %v", err)
+	}
+	emptyFields := gotSavePipe[0].(bson.D)[0].Value.(bson.D)
+	if len(emptyFields) != 2 {
+		t.Fatalf("empty payload should omit payload field, got %+v", emptyFields)
+	}
+
+	// Consume uses BSON $type: "date" paired with $expr {$gt: ["$expires_at", "$$NOW"]}.
+	gotPayload, err := s.Consume(ctx, rawState)
+	if err != nil || string(gotPayload) != `{"pkce":"srv"}` {
+		t.Fatalf("Consume server-time: payload=%q err=%v", gotPayload, err)
+	}
+	if len(gotConsumeFilt) != 3 || gotConsumeFilt[0].Value != wantHash ||
+		gotConsumeFilt[1].Key != "expires_at" || gotConsumeFilt[1].Value.(bson.D)[0].Key != "$type" ||
+		gotConsumeFilt[2].Key != "$expr" {
+		t.Fatalf("unexpected server-time Consume filter: %+v", gotConsumeFilt)
+	}
+
+	// Duplicate key maps to ErrOAuthStateExists on server-time path too.
+	f.update = func(_, _ any, _ bool) (int64, error) { return 0, dupKeyErr() }
+	if err := s.Save(ctx, rawState, nil, time.Minute); !errors.Is(err, ErrOAuthStateExists) {
+		t.Fatalf("duplicate server-time Save: %v", err)
 	}
 }
 
@@ -144,7 +214,7 @@ func TestOAuthStateStoreSaveAndConsume(t *testing.T) {
 		t.Fatalf("timestamps: created=%v expires=%v", savedDoc.CreatedAt, savedDoc.ExpiresAt)
 	}
 
-	// Consume issues atomic FindOneAndDelete with {_id: hash, expires_at: {$gt: now}}.
+	// Consume issues atomic FindOneAndDelete with {_id: hash, expires_at: {$type: "date", $gt: now}}.
 	gotPayload, err := s.Consume(ctx, " "+rawState+" ")
 	if err != nil || !bytes.Equal(gotPayload, []byte(`{"verifier":"pkce-xyz","user":"u1"}`)) {
 		t.Fatalf("Consume: payload=%q err=%v", gotPayload, err)
@@ -153,7 +223,8 @@ func TestOAuthStateStoreSaveAndConsume(t *testing.T) {
 		t.Fatalf("unexpected Consume filter: %+v", gotFilter)
 	}
 	expCond := gotFilter[1].Value.(bson.D)
-	if len(expCond) != 1 || expCond[0].Key != "$gt" || !expCond[0].Value.(time.Time).Equal(now) {
+	if len(expCond) != 2 || expCond[0].Key != "$type" || expCond[0].Value != "date" ||
+		expCond[1].Key != "$gt" || !expCond[1].Value.(time.Time).Equal(now) {
 		t.Fatalf("unexpected expires_at predicate: %+v", expCond)
 	}
 	// Mutating returned payload does not mutate stored copy.
@@ -220,7 +291,8 @@ func (m *oauthStateMemFake) insertOne(_ context.Context, doc any) error {
 func (m *oauthStateMemFake) findOneAndDelete(_ context.Context, filter any, out any) (bool, error) {
 	f := filter.(bson.D)
 	id := f[0].Value.(string)
-	now := f[1].Value.(bson.D)[0].Value.(time.Time)
+	expCond := f[1].Value.(bson.D)
+	now := expCond[1].Value.(time.Time)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -20,6 +20,10 @@ func TestCacheEpochStoreConstructorAndGuards(t *testing.T) {
 	if err != nil || store == nil || !store.now().Equal(now) {
 		t.Fatalf("constructor: store=%v err=%v", store, err)
 	}
+	defaultStore, err := NewCacheEpochStore(&mdb.Collection{})
+	if err != nil || defaultStore.now != nil {
+		t.Fatalf("default store must use server clock (nil now): err=%v", err)
+	}
 
 	ctx := context.Background()
 	canceled := canceledCtx()
@@ -52,6 +56,15 @@ func TestCacheEpochStoreConstructorAndGuards(t *testing.T) {
 			t.Fatalf("BumpUser blank %q: %v", blank, err)
 		}
 	}
+
+	for _, invalid := range []string{"u\x001", "u\n1", "u\u202e1"} {
+		if _, err := s.BumpUser(ctx, invalid); !errors.Is(err, ErrInvalidUserID) {
+			t.Fatalf("BumpUser invalid %q: %v", invalid, err)
+		}
+		if _, _, err := s.ReadEpochs(ctx, invalid); !errors.Is(err, ErrInvalidUserID) {
+			t.Fatalf("ReadEpochs invalid %q: %v", invalid, err)
+		}
+	}
 }
 
 func TestCacheEpochStoreBumpAndRead(t *testing.T) {
@@ -81,6 +94,14 @@ func TestCacheEpochStoreBumpAndRead(t *testing.T) {
 			return nil
 		},
 	}
+
+	// Default server-clock store uses $currentDate: {updated_at: true}.
+	srvStore := newCacheEpochStore(f)
+	if ep, err := srvStore.BumpGlobal(ctx); err != nil || ep != 7 || gotUpdate[1].Key != "$currentDate" {
+		t.Fatalf("BumpGlobal server clock: ep=%d upd=%+v err=%v", ep, gotUpdate, err)
+	}
+
+	// Clock-injected store uses $set: {updated_at: now}.
 	s := newCacheEpochStore(f, WithCacheEpochClock(func() time.Time { return now }))
 
 	// BumpGlobal targets _id: "global" with $inc {epoch: 1} and $set {updated_at: now}.
@@ -126,7 +147,7 @@ func TestCacheEpochStoreBumpAndRead(t *testing.T) {
 		t.Fatalf("ReadEpochs(blank): g=%d u=%d limit=%d err=%v", g, u, findLimit, err)
 	}
 
-	// Missing documents yield (0, 0, nil); negative epochs clamp safely to 0.
+	// Missing documents yield (0, 0, nil); negative epochs clamp safely to 0 on read.
 	f.onFind = func(_ any, _ bson.D, _ int64, out any) error {
 		*(out.(*[]cacheEpochDoc)) = []cacheEpochDoc{{ID: "global", Epoch: -5}}
 		return nil
@@ -161,19 +182,27 @@ func TestCacheEpochStoreBumpAndRead(t *testing.T) {
 		t.Fatalf("cancel between retries: err=%v attempts=%d", err, cancelAttempts)
 	}
 
-	// Exhausted E11000 retries, unexpected missing post-image, and driver errors propagate.
+	// Exhausted E11000 retries, unexpected missing/non-positive post-image, and driver errors propagate.
 	exhaustAttempts := 0
 	f.fauUpsert = func(_, _ any, _ any) (bool, error) {
 		exhaustAttempts++
 		return false, dupKeyErr()
 	}
-	if _, err := s.BumpGlobal(ctx); !IsDuplicateKey(err) || exhaustAttempts != maxCacheEpochUpsertTry {
+	if _, err := s.BumpGlobal(ctx); !IsDuplicateKey(err) || exhaustAttempts != defaultUpsertRetryAttempts {
 		t.Fatalf("exhausted dupKey: err=%v attempts=%d", err, exhaustAttempts)
 	}
 
 	f.fauUpsert = func(_, _ any, _ any) (bool, error) { return false, nil }
-	if _, err := s.BumpGlobal(ctx); err == nil {
-		t.Fatal("missing post-image from upsert must return error")
+	if _, err := s.BumpGlobal(ctx); !errors.Is(err, ErrCorruptCacheEpoch) {
+		t.Fatalf("missing post-image from upsert must return ErrCorruptCacheEpoch, got %v", err)
+	}
+
+	f.fauUpsert = func(_, _ any, out any) (bool, error) {
+		*(out.(*cacheEpochDoc)) = cacheEpochDoc{ID: "global", Epoch: -4}
+		return true, nil
+	}
+	if _, err := s.BumpGlobal(ctx); !errors.Is(err, ErrCorruptCacheEpoch) {
+		t.Fatalf("non-positive post-increment epoch must return ErrCorruptCacheEpoch, got %v", err)
 	}
 
 	f.fauUpsert = func(_, _ any, _ any) (bool, error) { return false, errBoom }
@@ -211,7 +240,10 @@ func (m *cacheEpochMemFake) findOneAndUpsert(_ context.Context, filter, update a
 	id := filter.(bson.D)[0].Value.(string)
 	upd := update.(bson.D)
 	inc := upd[0].Value.(bson.D)[0].Value.(int64)
-	updatedAt := upd[1].Value.(bson.D)[0].Value.(time.Time)
+	updatedAt := time.Now().UTC()
+	if upd[1].Key == "$set" {
+		updatedAt = upd[1].Value.(bson.D)[0].Value.(time.Time)
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()

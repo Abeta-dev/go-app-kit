@@ -878,8 +878,26 @@ func TestIntegrationRuntimeSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec, ok, err := store.GetEntry(ctx, "rate.limit")
-	if err != nil || !ok || rec.Value != "500" || rec.UpdatedBy != "ops-1" || rec.UpdatedAt.IsZero() {
+	if err != nil || !ok || rec.Value != "500" || rec.Version != 1 || rec.UpdatedBy != "ops-1" || rec.UpdatedAt.IsZero() {
 		t.Fatalf("GetEntry: rec=%+v ok=%v err=%v", rec, ok, err)
+	}
+	// Optimistic concurrency CAS create-only (expectedVersion=0) and update (expectedVersion>0).
+	casV1, err := store.SetIfVersion(ctx, "cas.dollar", "$5", "ops-cas", 0)
+	if err != nil || casV1.Version != 1 || casV1.Value != "$5" || casV1.UpdatedAt.IsZero() {
+		t.Fatalf("SetIfVersion create: rec=%+v err=%v", casV1, err)
+	}
+	if _, err := store.SetIfVersion(ctx, "cas.dollar", "dup", "ops-cas", 0); !errors.Is(err, ErrSettingVersionConflict) {
+		t.Fatalf("SetIfVersion duplicate create: %v", err)
+	}
+	casV2, err := store.SetIfVersion(ctx, "cas.dollar", "updated", "ops-cas-2", casV1.Version)
+	if err != nil || casV2.Version != 2 || casV2.Value != "updated" {
+		t.Fatalf("SetIfVersion update: rec=%+v err=%v", casV2, err)
+	}
+	if _, err := store.SetIfVersion(ctx, "cas.dollar", "stale", "ops-cas", casV1.Version); !errors.Is(err, ErrSettingVersionConflict) {
+		t.Fatalf("SetIfVersion stale conflict: %v", err)
+	}
+	if err := store.Delete(ctx, "cas.dollar"); err != nil {
+		t.Fatal(err)
 	}
 	entries, err := store.ListEntries(ctx)
 	if err != nil || len(entries) != 2 || entries[0].Key != "feature.banner" || entries[1].Key != "rate.limit" {
@@ -955,6 +973,21 @@ func TestIntegrationOAuthState(t *testing.T) {
 	}
 	if _, err := store.Consume(ctx, "expired-state"); !errors.Is(err, ErrOAuthStateNotFound) {
 		t.Fatalf("expired state must return ErrOAuthStateNotFound, got %v", err)
+	}
+	// Non-date expires_at (e.g. BSON Timestamp which orders above Date in $expr) must never be consumed.
+	corruptDigest, err := hashOAuthState("corrupt-ts-state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coll.InsertOne(ctx, bson.D{
+		{Key: "_id", Value: corruptDigest},
+		{Key: "payload", Value: []byte("forged")},
+		{Key: "expires_at", Value: bson.Timestamp{T: 4294967295, I: 1}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Consume(ctx, "corrupt-ts-state"); !errors.Is(err, ErrOAuthStateNotFound) {
+		t.Fatalf("non-date expires_at must be rejected by BSON $type date check, got %v", err)
 	}
 }
 

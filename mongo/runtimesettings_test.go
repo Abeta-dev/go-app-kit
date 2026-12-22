@@ -3,7 +3,9 @@ package mongo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,7 +15,7 @@ import (
 	mdb "go.mongodb.org/mongo-driver/v2/mongo"
 )
 
-func TestRuntimeSettingsStoreConstructor(t *testing.T) {
+func TestRuntimeSettingsStoreConstructorAndRedaction(t *testing.T) {
 	if _, err := NewRuntimeSettingsStore(nil); !errors.Is(err, ErrNilCollection) {
 		t.Fatalf("nil coll: %v", err)
 	}
@@ -21,6 +23,26 @@ func TestRuntimeSettingsStoreConstructor(t *testing.T) {
 	store, err := NewRuntimeSettingsStore(&mdb.Collection{}, nil, WithRuntimeSettingsClock(nil), WithRuntimeSettingsClock(func() time.Time { return now }))
 	if err != nil || store == nil || !store.now().Equal(now) {
 		t.Fatalf("constructor: store=%v err=%v", store, err)
+	}
+	defaultStore, err := NewRuntimeSettingsStore(&mdb.Collection{})
+	if err != nil || defaultStore.now != nil {
+		t.Fatalf("default store must use server clock (nil now): err=%v", err)
+	}
+
+	rec := RuntimeSettingRecord{
+		Key:       "webhook.secret",
+		Value:     "super-secret-signing-key-999",
+		Version:   3,
+		UpdatedBy: "ops-1",
+		UpdatedAt: now,
+	}
+	for _, formatted := range []string{rec.String(), fmt.Sprintf("%+v", rec), fmt.Sprintf("%#v", rec)} {
+		if strings.Contains(formatted, "super-secret-signing-key-999") {
+			t.Fatalf("formatted RuntimeSettingRecord leaked secret value: %s", formatted)
+		}
+		if !strings.Contains(formatted, "[REDACTED]") {
+			t.Fatalf("formatted RuntimeSettingRecord missing [REDACTED]: %s", formatted)
+		}
 	}
 }
 
@@ -35,6 +57,9 @@ func TestRuntimeSettingsStoreGuardsAndValidation(t *testing.T) {
 		}
 		if err := s.Set(ctx, "k", "v", "op"); !errors.Is(err, ErrNilCollection) {
 			t.Fatalf("Set guard: %v", err)
+		}
+		if _, err := s.SetIfVersion(ctx, "k", "v", "op", 0); !errors.Is(err, ErrNilCollection) {
+			t.Fatalf("SetIfVersion guard: %v", err)
 		}
 		if err := s.Delete(ctx, "k"); !errors.Is(err, ErrNilCollection) {
 			t.Fatalf("Delete guard: %v", err)
@@ -54,6 +79,9 @@ func TestRuntimeSettingsStoreGuardsAndValidation(t *testing.T) {
 	if err := s.Set(canceled, "k", "v", "op"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Set canceled: %v", err)
 	}
+	if _, err := s.SetIfVersion(canceled, "k", "v", "op", 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("SetIfVersion canceled: %v", err)
+	}
 	if err := s.Delete(canceled, "k"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Delete canceled: %v", err)
 	}
@@ -68,12 +96,34 @@ func TestRuntimeSettingsStoreGuardsAndValidation(t *testing.T) {
 		if err := s.Set(ctx, blank, "v", "op"); !errors.Is(err, ErrEmptySettingKey) {
 			t.Fatalf("Set blank %q: %v", blank, err)
 		}
+		if _, err := s.SetIfVersion(ctx, blank, "v", "op", 0); !errors.Is(err, ErrEmptySettingKey) {
+			t.Fatalf("SetIfVersion blank %q: %v", blank, err)
+		}
 		if err := s.Delete(ctx, blank); !errors.Is(err, ErrEmptySettingKey) {
 			t.Fatalf("Delete blank %q: %v", blank, err)
 		}
 		if _, _, err := s.GetEntry(ctx, blank); !errors.Is(err, ErrEmptySettingKey) {
 			t.Fatalf("GetEntry blank %q: %v", blank, err)
 		}
+	}
+
+	for _, invalid := range []string{"bad key", "bad\x00key", "bad\nkey", "bad\u202ekey"} {
+		if err := s.Set(ctx, invalid, "v", "op"); !errors.Is(err, ErrInvalidSettingKey) {
+			t.Fatalf("Set invalid %q: %v", invalid, err)
+		}
+		if _, err := s.SetIfVersion(ctx, invalid, "v", "op", 0); !errors.Is(err, ErrInvalidSettingKey) {
+			t.Fatalf("SetIfVersion invalid %q: %v", invalid, err)
+		}
+		if err := s.Delete(ctx, invalid); !errors.Is(err, ErrInvalidSettingKey) {
+			t.Fatalf("Delete invalid %q: %v", invalid, err)
+		}
+		if _, _, err := s.GetEntry(ctx, invalid); !errors.Is(err, ErrInvalidSettingKey) {
+			t.Fatalf("GetEntry invalid %q: %v", invalid, err)
+		}
+	}
+
+	if _, err := s.SetIfVersion(ctx, "k", "v", "op", -1); !errors.Is(err, ErrSettingVersionConflict) {
+		t.Fatalf("negative expectedVersion must return ErrSettingVersionConflict: %v", err)
 	}
 }
 
@@ -106,6 +156,7 @@ func TestRuntimeSettingsStoreCRUDAndErrors(t *testing.T) {
 			*(out.(*RuntimeSettingRecord)) = RuntimeSettingRecord{
 				Key:       "max.retries",
 				Value:     "$5",
+				Version:   2,
 				UpdatedBy: "ops-1",
 				UpdatedAt: now.In(nonUTC),
 			}
@@ -117,15 +168,24 @@ func TestRuntimeSettingsStoreCRUDAndErrors(t *testing.T) {
 			}
 			*(out.(*[]RuntimeSettingRecord)) = []RuntimeSettingRecord{
 				{Key: "   ", Value: "ignored"},
-				{Key: "alpha", Value: "1", UpdatedBy: "ops-1", UpdatedAt: now.In(nonUTC)},
-				{Key: " beta ", Value: "true", UpdatedAt: now},
+				{Key: "alpha", Value: "1", Version: 1, UpdatedBy: "ops-1", UpdatedAt: now.In(nonUTC)},
+				{Key: " beta ", Value: "true", Version: 3, UpdatedAt: now},
 			}
 			return nil
 		},
 	}
-	s := newRuntimeSettingsStore(f, WithRuntimeSettingsClock(func() time.Time { return now.In(nonUTC) }))
 
-	// Set trims key and updatedBy while preserving literal value (including "$" prefix).
+	// Default server-clock store uses $currentDate: {updated_at: true} and $inc: {version: 1}.
+	srvStore := newRuntimeSettingsStore(f)
+	if err := srvStore.Set(ctx, "server.key", "$5", "ops-srv"); err != nil {
+		t.Fatalf("Set server clock: %v", err)
+	}
+	if len(gotUpdate) != 3 || gotUpdate[1].Key != "$inc" || gotUpdate[2].Key != "$currentDate" {
+		t.Fatalf("expected $set + $inc + $currentDate, got %+v", gotUpdate)
+	}
+
+	// Clock-injected store sets explicit UTC updated_at and increments version.
+	s := newRuntimeSettingsStore(f, WithRuntimeSettingsClock(func() time.Time { return now.In(nonUTC) }))
 	if err := s.Set(ctx, " max.retries ", "$5", " ops-1 "); err != nil {
 		t.Fatalf("Set: %v", err)
 	}
@@ -136,10 +196,14 @@ func TestRuntimeSettingsStoreCRUDAndErrors(t *testing.T) {
 	if setFields[0].Value != "$5" || setFields[1].Value != "ops-1" || !setFields[2].Value.(time.Time).Equal(now) {
 		t.Fatalf("unexpected $set payload: %+v", setFields)
 	}
+	incFields := gotUpdate[1].Value.(bson.D)
+	if incFields[0].Key != "version" || incFields[0].Value != int64(1) {
+		t.Fatalf("unexpected $inc payload: %+v", incFields)
+	}
 
 	// GetEntry found and missing.
 	rec, ok, err := s.GetEntry(ctx, " max.retries ")
-	if err != nil || !ok || rec.Key != "max.retries" || rec.Value != "$5" || rec.UpdatedBy != "ops-1" || rec.UpdatedAt.Location() != time.UTC {
+	if err != nil || !ok || rec.Key != "max.retries" || rec.Value != "$5" || rec.Version != 2 || rec.UpdatedBy != "ops-1" || rec.UpdatedAt.Location() != time.UTC {
 		t.Fatalf("GetEntry found: rec=%+v ok=%v err=%v", rec, ok, err)
 	}
 	if rec, ok, err := s.GetEntry(ctx, "missing"); err != nil || ok || rec.Key != "" {
@@ -164,20 +228,20 @@ func TestRuntimeSettingsStoreCRUDAndErrors(t *testing.T) {
 		t.Fatalf("Delete filter: %+v", delFilter)
 	}
 
-	// SERVER-14322 E11000 retry succeeds on second attempt.
+	// SERVER-14322 E11000 retry succeeds on 3rd attempt.
 	calls := 0
 	f.update = func(_, _ any, _ bool) (int64, error) {
 		calls++
-		if calls == 1 {
+		if calls < 3 {
 			return 0, dupKeyErr()
 		}
 		return 1, nil
 	}
-	if err := s.Set(ctx, "race.key", "ok", "ops"); err != nil || calls != 2 {
+	if err := s.Set(ctx, "race.key", "ok", "ops"); err != nil || calls != 3 {
 		t.Fatalf("Set SERVER-14322 retry: err=%v calls=%d", err, calls)
 	}
 
-	// Context canceled between SERVER-14322 retry aborts immediately.
+	// Context canceled between SERVER-14322 retries aborts immediately.
 	retryCtx, cancelRetry := context.WithCancel(ctx)
 	cancelCalls := 0
 	f.update = func(_, _ any, _ bool) (int64, error) {
@@ -211,28 +275,116 @@ func TestRuntimeSettingsStoreCRUDAndErrors(t *testing.T) {
 	}
 }
 
+func TestRuntimeSettingsStoreSetIfVersion(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	nonUTC := time.FixedZone("IST", 5*3600+30*60)
+	ctx := context.Background()
+
+	var (
+		gotCreateFilter bson.D
+		gotCreatePipe   bson.A
+		gotUpdateFilter bson.D
+	)
+	f := &fakeColl{
+		fauUpsert: func(filter, update any, out any) (bool, error) {
+			gotCreateFilter = filter.(bson.D)
+			gotCreatePipe = update.(bson.A)
+			*(out.(*RuntimeSettingRecord)) = RuntimeSettingRecord{
+				Key:       "api.limit",
+				Value:     "$100",
+				Version:   1,
+				UpdatedBy: "ops-1",
+				UpdatedAt: now.In(nonUTC),
+			}
+			return true, nil
+		},
+		fau: func(filter, _ any, _ bson.D, out any) (bool, error) {
+			gotUpdateFilter = filter.(bson.D)
+			*(out.(*RuntimeSettingRecord)) = RuntimeSettingRecord{
+				Key:       "api.limit",
+				Value:     "200",
+				Version:   2,
+				UpdatedBy: "ops-2",
+				UpdatedAt: now.In(nonUTC),
+			}
+			return true, nil
+		},
+	}
+
+	// Server-clock create-only CAS (expectedVersion == 0) uses $$NOW and $literal.
+	srvStore := newRuntimeSettingsStore(f)
+	rec, err := srvStore.SetIfVersion(ctx, "api.limit", "$100", "ops-1", 0)
+	if err != nil || rec.Version != 1 || rec.Value != "$100" || rec.UpdatedAt.Location() != time.UTC {
+		t.Fatalf("SetIfVersion create (server clock): rec=%+v err=%v", rec, err)
+	}
+	if len(gotCreateFilter) != 2 || gotCreateFilter[1].Key != "version" || gotCreateFilter[1].Value != insertOnlyStatus {
+		t.Fatalf("unexpected create-only filter: %+v", gotCreateFilter)
+	}
+	stage := gotCreatePipe[0].(bson.D)[0].Value.(bson.D)
+	if stage[0].Value.(bson.D)[0].Key != "$literal" || stage[3].Value != "$$NOW" {
+		t.Fatalf("create-only pipeline must wrap value in $literal and use $$NOW: %+v", stage)
+	}
+
+	// Clock-injected create-only CAS stamps explicit UTC timestamp.
+	clkStore := newRuntimeSettingsStore(f, WithRuntimeSettingsClock(func() time.Time { return now.In(nonUTC) }))
+	if _, err := clkStore.SetIfVersion(ctx, "api.limit", "$100", "ops-1", 0); err != nil {
+		t.Fatalf("SetIfVersion create (injected clock): %v", err)
+	}
+	clkStage := gotCreatePipe[0].(bson.D)[0].Value.(bson.D)
+	if !clkStage[3].Value.(time.Time).Equal(now) {
+		t.Fatalf("clock-injected create pipeline must use UTC clock: %+v", clkStage)
+	}
+
+	// Duplicate create maps E11000 to ErrSettingVersionConflict; empty post-image also conflicts.
+	f.fauUpsert = func(_, _ any, _ any) (bool, error) { return false, dupKeyErr() }
+	if _, err := srvStore.SetIfVersion(ctx, "api.limit", "x", "ops", 0); !errors.Is(err, ErrSettingVersionConflict) {
+		t.Fatalf("duplicate create: %v", err)
+	}
+	f.fauUpsert = func(_, _ any, _ any) (bool, error) { return false, nil }
+	if _, err := srvStore.SetIfVersion(ctx, "api.limit", "x", "ops", 0); !errors.Is(err, ErrSettingVersionConflict) {
+		t.Fatalf("missing create post-image: %v", err)
+	}
+	f.fauUpsert = func(_, _ any, _ any) (bool, error) { return false, errBoom }
+	if _, err := srvStore.SetIfVersion(ctx, "api.limit", "x", "ops", 0); !errors.Is(err, errBoom) {
+		t.Fatalf("create db err: %v", err)
+	}
+
+	// Update CAS (expectedVersion > 0) filters by (_id, version).
+	rec, err = clkStore.SetIfVersion(ctx, "api.limit", "200", "ops-2", 1)
+	if err != nil || rec.Version != 2 || len(gotUpdateFilter) != 2 || gotUpdateFilter[1].Key != "version" || gotUpdateFilter[1].Value != int64(1) {
+		t.Fatalf("SetIfVersion update: rec=%+v filter=%+v err=%v", rec, gotUpdateFilter, err)
+	}
+	f.fau = func(_, _ any, _ bson.D, _ any) (bool, error) { return false, nil }
+	if _, err := clkStore.SetIfVersion(ctx, "api.limit", "300", "ops-3", 1); !errors.Is(err, ErrSettingVersionConflict) {
+		t.Fatalf("stale version conflict: %v", err)
+	}
+	f.fau = func(_, _ any, _ bson.D, _ any) (bool, error) { return false, errBoom }
+	if _, err := clkStore.SetIfVersion(ctx, "api.limit", "300", "ops-3", 1); !errors.Is(err, errBoom) {
+		t.Fatalf("update db err: %v", err)
+	}
+}
+
 type runtimeSettingsMemFake struct {
 	mu   sync.Mutex
 	docs map[string]RuntimeSettingRecord
 }
 
 func (m *runtimeSettingsMemFake) insertOne(context.Context, any) error { return nil }
-func (m *runtimeSettingsMemFake) findOneAndUpdate(context.Context, any, any, bson.D, any) (bool, error) {
-	return false, nil
-}
-func (m *runtimeSettingsMemFake) findOneAndUpsert(context.Context, any, any, any) (bool, error) {
-	return false, nil
-}
 func (m *runtimeSettingsMemFake) findOneAndDelete(context.Context, any, any) (bool, error) {
 	return false, nil
 }
-func (m *runtimeSettingsMemFake) deleteMany(context.Context, any) (int64, error)   { return 0, nil }
-func (m *runtimeSettingsMemFake) createIndexes(context.Context, []indexSpec) error { return nil }
+func (m *runtimeSettingsMemFake) deleteMany(context.Context, any) (int64, error) { return 0, nil }
+func (m *runtimeSettingsMemFake) createIndexes(context.Context, []indexSpec) error {
+	return nil
+}
 
 func (m *runtimeSettingsMemFake) updateOne(_ context.Context, filter, update any, _ bool) (int64, error) {
 	key := filter.(bson.D)[0].Value.(string)
 	fields := update.(bson.D)[0].Value.(bson.D)
-	rec := RuntimeSettingRecord{Key: key}
+	m.mu.Lock()
+	rec := m.docs[key]
+	rec.Key = key
+	rec.Version++
 	for _, elem := range fields {
 		switch elem.Key {
 		case "value":
@@ -243,10 +395,56 @@ func (m *runtimeSettingsMemFake) updateOne(_ context.Context, filter, update any
 			rec.UpdatedAt = elem.Value.(time.Time)
 		}
 	}
-	m.mu.Lock()
 	m.docs[key] = rec
 	m.mu.Unlock()
 	return 1, nil
+}
+
+func (m *runtimeSettingsMemFake) findOneAndUpsert(_ context.Context, filter, update any, out any) (bool, error) {
+	key := filter.(bson.D)[0].Value.(string)
+	stage := update.(bson.A)[0].(bson.D)[0].Value.(bson.D)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, exists := m.docs[key]; exists {
+		return false, dupKeyErr()
+	}
+	rec := RuntimeSettingRecord{
+		Key:       key,
+		Value:     stage[0].Value.(bson.D)[0].Value.(string),
+		UpdatedBy: stage[1].Value.(bson.D)[0].Value.(string),
+		Version:   stage[2].Value.(int64),
+		UpdatedAt: stage[3].Value.(time.Time),
+	}
+	m.docs[key] = rec
+	*(out.(*RuntimeSettingRecord)) = rec
+	return true, nil
+}
+
+func (m *runtimeSettingsMemFake) findOneAndUpdate(_ context.Context, filter, update any, _ bson.D, out any) (bool, error) {
+	f := filter.(bson.D)
+	key := f[0].Value.(string)
+	wantVer := f[1].Value.(int64)
+	fields := update.(bson.D)[0].Value.(bson.D)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.docs[key]
+	if !ok || rec.Version != wantVer {
+		return false, nil
+	}
+	rec.Version++
+	for _, elem := range fields {
+		switch elem.Key {
+		case "value":
+			rec.Value = elem.Value.(string)
+		case "updated_by":
+			rec.UpdatedBy = elem.Value.(string)
+		case "updated_at":
+			rec.UpdatedAt = elem.Value.(time.Time)
+		}
+	}
+	m.docs[key] = rec
+	*(out.(*RuntimeSettingRecord)) = rec
+	return true, nil
 }
 
 func (m *runtimeSettingsMemFake) deleteOne(_ context.Context, filter any) (int64, error) {
@@ -300,17 +498,30 @@ func TestRuntimeSettingsStoreWithGoLibsEndToEndOffline(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	if err := src.Set(ctx, "rate.limit", "250", "admin-1"); err != nil {
-		t.Fatal(err)
+	// Create-only CAS initializes version 1; concurrent duplicate create fails with ErrSettingVersionConflict.
+	v1, err := src.SetIfVersion(ctx, "rate.limit", "250", "admin-1", 0)
+	if err != nil || v1.Version != 1 {
+		t.Fatalf("SetIfVersion create: rec=%+v err=%v", v1, err)
 	}
+	if _, err := src.SetIfVersion(ctx, "rate.limit", "999", "admin-2", 0); !errors.Is(err, ErrSettingVersionConflict) {
+		t.Fatalf("duplicate create must fail with ErrSettingVersionConflict: %v", err)
+	}
+	v2, err := src.SetIfVersion(ctx, "rate.limit", "300", "admin-2", v1.Version)
+	if err != nil || v2.Version != 2 {
+		t.Fatalf("SetIfVersion update: rec=%+v err=%v", v2, err)
+	}
+	if _, err := src.SetIfVersion(ctx, "rate.limit", "400", "admin-1", v1.Version); !errors.Is(err, ErrSettingVersionConflict) {
+		t.Fatalf("stale CAS update must fail with ErrSettingVersionConflict: %v", err)
+	}
+
 	if err := src.Set(ctx, "maintenance.mode", "true", "admin-1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Refresh(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := store.Int("rate.limit", 10, 1, 1000); got != 250 {
-		t.Fatalf("Int(rate.limit) = %d, want 250", got)
+	if got := store.Int("rate.limit", 10, 1, 1000); got != 300 {
+		t.Fatalf("Int(rate.limit) = %d, want 300", got)
 	}
 	if !store.Bool("maintenance.mode", false) {
 		t.Fatal("Bool(maintenance.mode) must be true")
