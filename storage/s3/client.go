@@ -37,13 +37,31 @@ type ClientConfig struct {
 
 const r2EndpointSuffix = ".r2.cloudflarestorage.com"
 
+func isValidPort(portStr string) bool {
+	if portStr == "" {
+		return true
+	}
+	port, err := strconv.Atoi(portStr)
+	return err == nil && port >= 1 && port <= 65535
+}
+
+func isValidR2Prefix(prefix string) bool {
+	return prefix != "" &&
+		!strings.HasPrefix(prefix, ".") &&
+		!strings.HasSuffix(prefix, ".") &&
+		!strings.Contains(prefix, "..")
+}
+
 // IsR2Endpoint reports whether endpoint targets Cloudflare R2's S3-compatible API
 // (*.r2.cloudflarestorage.com, including jurisdictional endpoints such as
 // <account>.eu.r2.cloudflarestorage.com). Accepts either a bare host[:port] or a
 // full http/https URL.
 func IsR2Endpoint(endpoint string) bool {
+	if hasUnsafeHeaderRune(endpoint) {
+		return false
+	}
 	trimmed := strings.TrimSpace(endpoint)
-	if trimmed == "" {
+	if trimmed == "" || strings.IndexFunc(trimmed, unicode.IsSpace) >= 0 {
 		return false
 	}
 	rawURL := trimmed
@@ -51,11 +69,15 @@ func IsR2Endpoint(endpoint string) bool {
 		rawURL = "https://" + rawURL
 	}
 	u, err := url.Parse(rawURL)
-	if err != nil {
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Host == "" || !isValidPort(u.Port()) {
 		return false
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	return host == "r2.cloudflarestorage.com" || strings.HasSuffix(host, r2EndpointSuffix)
+	if host == "r2.cloudflarestorage.com" {
+		return true
+	}
+	prefix, ok := strings.CutSuffix(host, r2EndpointSuffix)
+	return ok && isValidR2Prefix(prefix)
 }
 
 func validateEndpoint(raw string) (string, error) {
@@ -70,14 +92,8 @@ func validateEndpoint(raw string) (string, error) {
 		return "", ErrInvalidEndpoint
 	}
 	u, err := url.Parse("https://" + endpoint)
-	if err != nil || u.Host != endpoint || u.Hostname() == "" || u.User != nil {
+	if err != nil || u.Host != endpoint || u.Hostname() == "" || u.User != nil || !isValidPort(u.Port()) {
 		return "", ErrInvalidEndpoint
-	}
-	if portStr := u.Port(); portStr != "" {
-		port, convErr := strconv.Atoi(portStr)
-		if convErr != nil || port < 1 || port > 65535 {
-			return "", ErrInvalidEndpoint
-		}
 	}
 	return endpoint, nil
 }

@@ -57,15 +57,13 @@ func presignGetWithOptions(
 
 	expiresAt := nowFn().UTC().Add(ttl)
 	expiresUnix := strconv.FormatInt(expiresAt.Unix(), 10)
-	sig := computeHMACSignatureWithResponseOpts(
-		secret,
-		http.MethodGet,
-		key,
-		"",
-		expiresUnix,
-		disposition,
-		responseCT,
-	)
+	sig := computeHMACSignatureWithResponseOpts(secret, hmacSignInput{
+		method:              http.MethodGet,
+		key:                 key,
+		expiresUnix:         expiresUnix,
+		responseDisposition: disposition,
+		responseContentType: responseCT,
+	})
 
 	q := url.Values{}
 	q.Set("expires", expiresUnix)
@@ -193,15 +191,14 @@ func verifyPresignedURL(baseURL string, secret []byte, rawURL, method string, no
 		return ErrInvalidSignature
 	}
 
-	expectedSig := computeHMACSignatureWithResponseOpts(
-		secret,
-		method,
-		keyPart,
-		contentType,
-		expiresStr,
-		responseDisposition,
-		responseContentType,
-	)
+	expectedSig := computeHMACSignatureWithResponseOpts(secret, hmacSignInput{
+		method:              method,
+		key:                 keyPart,
+		contentType:         contentType,
+		expiresUnix:         expiresStr,
+		responseDisposition: responseDisposition,
+		responseContentType: responseContentType,
+	})
 	if !hmac.Equal([]byte(sig), []byte(expectedSig)) {
 		return ErrInvalidSignature
 	}
@@ -225,25 +222,36 @@ func hasDuplicateSignedParams(query url.Values) bool {
 
 func hasUnsafeQueryValue(vals ...string) bool {
 	for _, v := range vals {
-		if hasControlChar(v) {
+		if strings.IndexFunc(v, isUnsafeHeaderRune) >= 0 {
 			return true
 		}
 	}
 	return false
 }
 
-func computeHMACSignature(secret []byte, method, key, contentType, expiresUnix string) string {
-	return computeHMACSignatureWithResponseOpts(secret, method, key, contentType, expiresUnix, "", "")
+type hmacSignInput struct {
+	method              string
+	key                 string
+	contentType         string
+	expiresUnix         string
+	responseDisposition string
+	responseContentType string
 }
 
-func computeHMACSignatureWithResponseOpts(
-	secret []byte,
-	method, key, contentType, expiresUnix, responseDisposition, responseContentType string,
-) string {
+func computeHMACSignature(secret []byte, method, key, contentType, expiresUnix string) string {
+	return computeHMACSignatureWithResponseOpts(secret, hmacSignInput{
+		method:      method,
+		key:         key,
+		contentType: contentType,
+		expiresUnix: expiresUnix,
+	})
+}
+
+func computeHMACSignatureWithResponseOpts(secret []byte, in hmacSignInput) string {
 	mac := hmac.New(sha256.New, secret)
-	_, _ = io.WriteString(mac, method+"\n"+key+"\n"+contentType+"\n"+expiresUnix)
-	if responseDisposition != "" || responseContentType != "" {
-		_, _ = io.WriteString(mac, "\n"+responseDisposition+"\n"+responseContentType)
+	_, _ = io.WriteString(mac, in.method+"\n"+in.key+"\n"+in.contentType+"\n"+in.expiresUnix)
+	if in.responseDisposition != "" || in.responseContentType != "" {
+		_, _ = io.WriteString(mac, "\n"+in.responseDisposition+"\n"+in.responseContentType)
 	}
 	return hex.EncodeToString(mac.Sum(nil))
 }

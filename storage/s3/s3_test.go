@@ -992,8 +992,11 @@ func TestStore_ErrorAndValidationBranches(t *testing.T) {
 	if meta := extractMetadata(nil); meta != nil {
 		t.Fatalf("expected nil metadata for nil input, got %v", meta)
 	}
-	if meta := extractMetadata(map[string]string{"x-amz-meta-sha256": "ABC"}); meta != nil {
-		t.Fatalf("expected reserved x-amz-meta-sha256 stripped, got meta=%v", meta)
+	if meta := extractMetadata(map[string]string{"x-amz-meta-sha256": "ABC", "x-amz-meta-owner": "smuggled"}); meta != nil {
+		t.Fatalf("expected x-amz-meta-* keys stripped without double-unwrapping, got meta=%v", meta)
+	}
+	if cc := extractCacheControl(minio.ObjectInfo{Headers: http.Header{"Cache-Control": []string{"public, \u202eimm"}}}); cc != "" {
+		t.Fatalf("expected invalid/BiDi Cache-Control stripped by extractCacheControl, got %q", cc)
 	}
 
 	st, _ := newStoreWithAPI(fakeObjectAPI{
@@ -1139,14 +1142,6 @@ func TestStore_ContractSuite(t *testing.T) {
 	})
 }
 
-type fakeCCInput struct{ cc string }
-
-func (f fakeCCInput) CacheControlValue() string { return f.cc }
-
-type fakeCCMeta struct{ cc string }
-
-func (f *fakeCCMeta) SetCacheControl(cc string) { f.cc = cc }
-
 type nonComparableAPI struct {
 	objectAPI
 	tags []string
@@ -1159,26 +1154,43 @@ func TestStore_CacheControl_CopyOptions_CrossBucket_And_IdempotentDelete(t *test
 	client := newTestClient(t, srv)
 	ctx := context.Background()
 
-	t.Run("StructuralAccessorsAndChecksumDecode", func(t *testing.T) {
-		if got := readInputCacheControl(fakeCCInput{cc: "public, max-age=60"}); got != "public, max-age=60" {
-			t.Fatalf("readInputCacheControl: %q", got)
+	t.Run("ErrorSentinelUnificationAndOptionCopier", func(t *testing.T) {
+		if !errors.Is(ErrInvalidCacheControl, storage.ErrInvalidCacheControl) {
+			t.Fatalf("s3.ErrInvalidCacheControl must be identical to storage.ErrInvalidCacheControl")
 		}
-		if got := readInputCacheControl(struct{}{}); got != "" {
-			t.Fatalf("readInputCacheControl non-reader: %q", got)
-		}
-		var mProbe fakeCCMeta
-		applyMetaCacheControl(&mProbe, "private, no-store")
-		if mProbe.cc != "private, no-store" {
-			t.Fatalf("applyMetaCacheControl: %q", mProbe.cc)
-		}
-		if got, err := resolvePutCacheControl("   ", fakeCCInput{cc: "  max-age=30  "}, "default"); err != nil || got != "max-age=30" {
+		if got, err := resolvePutCacheControl("   ", "  max-age=30  ", "default"); err != nil || got != "max-age=30" {
 			t.Fatalf("resolvePutCacheControl input fallback: got=%q err=%v", got, err)
 		}
-		if _, err := resolvePutCacheControl("", fakeCCInput{cc: "bad\r\n"}, "default"); !errors.Is(err, ErrInvalidCacheControl) {
-			t.Fatalf("resolvePutCacheControl invalid input: expected ErrInvalidCacheControl, got %v", err)
+		if _, err := resolvePutCacheControl("", "bad\r\n", "default"); !errors.Is(err, storage.ErrInvalidCacheControl) {
+			t.Fatalf("resolvePutCacheControl invalid input: expected storage.ErrInvalidCacheControl, got %v", err)
 		}
-		if got, err := resolvePutCacheControl("   ", fakeCCInput{cc: "   "}, "default"); err != nil || got != "default" {
+		if got, err := resolvePutCacheControl("   ", "   ", "default"); err != nil || got != "default" {
 			t.Fatalf("resolvePutCacheControl default fallback: got=%q err=%v", got, err)
+		}
+
+		// Direct storage.PutInput.CacheControl + ObjectMeta.CacheControl + storage.OptionCopier interface parity.
+		st, err := NewStore(client, "direct-cc-bkt")
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		var optCopier storage.OptionCopier = st
+		putMeta, err := st.Put(ctx, storage.PutInput{
+			Key:          "a.txt",
+			ContentType:  "text/plain",
+			CacheControl: "public, max-age=120",
+			Body:         strings.NewReader("hello"),
+		})
+		if err != nil || putMeta.CacheControl != "public, max-age=120" {
+			t.Fatalf("Put direct CacheControl: meta=%+v err=%v", putMeta, err)
+		}
+		if err := optCopier.CopyWithOptions(ctx, "a.txt", "b.txt", storage.CopyOptions{
+			CacheControl: "private, no-store",
+		}); err != nil {
+			t.Fatalf("OptionCopier.CopyWithOptions: %v", err)
+		}
+		headMeta, err := st.Head(ctx, "b.txt")
+		if err != nil || headMeta.CacheControl != "private, no-store" {
+			t.Fatalf("Head CacheControl after OptionCopier: meta=%+v err=%v", headMeta, err)
 		}
 
 		// Server-verified single-part ChecksumSHA256 takes precedence over spoofed x-amz-meta-sha256.
@@ -1190,8 +1202,8 @@ func TestStore_CacheControl_CopyOptions_CrossBucket_And_IdempotentDelete(t *test
 			UserMetadata:   minio.StringMap{"sha256": strings.Repeat("0", 64)},
 			Headers:        http.Header{"Cache-Control": []string{"max-age=120"}},
 		})
-		if gotMeta.SHA256Hex != realHex {
-			t.Fatalf("expected server ChecksumSHA256 %q to override x-amz-meta-sha256, got %q", realHex, gotMeta.SHA256Hex)
+		if gotMeta.SHA256Hex != realHex || gotMeta.CacheControl != "max-age=120" {
+			t.Fatalf("expected server ChecksumSHA256 %q and CacheControl max-age=120, got %+v", realHex, gotMeta)
 		}
 		// Composite multipart checksums, malformed base64, and non-32-byte digests are ignored.
 		for _, badCS := range []string{"", realB64 + "-2", "not-valid-base64!!!", base64.StdEncoding.EncodeToString([]byte("short"))} {
@@ -1201,11 +1213,7 @@ func TestStore_CacheControl_CopyOptions_CrossBucket_And_IdempotentDelete(t *test
 		}
 
 		// Store must NOT implement storage.VerifiedSHA256Store (x-amz-meta-sha256 is client-mutable).
-		probeStore, err := NewStore(client, "probe-bkt")
-		if err != nil {
-			t.Fatalf("NewStore: %v", err)
-		}
-		if _, implementsVerified := any(probeStore).(interface{ VerifiedSHA256() bool }); implementsVerified {
+		if _, implementsVerified := any(st).(storage.VerifiedSHA256Store); implementsVerified {
 			t.Fatalf("s3.Store must not claim VerifiedSHA256Store capability")
 		}
 	})
@@ -1569,6 +1577,183 @@ func TestStore_CacheControl_CopyOptions_CrossBucket_And_IdempotentDelete(t *test
 		if gotPubCC != "public, max-age=31536000, immutable" {
 			t.Fatalf("promoted public object must carry PublicCacheControl, got %q", gotPubCC)
 		}
+
+		// Cross-scope promotion with unset destination defaults NEVER leaks public Cache-Control
+		// onto private objects (defaults private to "private, no-store") and NEVER leaks private
+		// Cache-Control onto public objects on zero-RAM CopyFromStore!
+		unsetDefaultsScoped, err := NewScopedStore(client, ScopedConfig{
+			PublicBucket:       "unset-pub-bkt",
+			PrivateBucket:      "unset-priv-bkt",
+			PublicCacheControl: "public, max-age=31536000, immutable",
+			// PrivateCacheControl intentionally unset!
+		})
+		if err != nil {
+			t.Fatalf("NewScopedStore(unsetPriv): %v", err)
+		}
+		if _, err := unsetDefaultsScoped.Put(ctx, storage.PutInput{
+			Key:         "public/catalog/banner.png",
+			ContentType: "image/png",
+			Body:        bytes.NewReader(validPayload),
+			Metadata:    map[string]string{"owner": "team"},
+		}); err != nil {
+			t.Fatalf("Put public banner: %v", err)
+		}
+		// Zero-RAM public -> private with unset PrivateCacheControl gets "private, no-store"
+		if _, err := unsetDefaultsScoped.Promote(ctx, "public/catalog/banner.png", "private/archive/banner.png", ""); err != nil {
+			t.Fatalf("Promote public->private (zero-RAM): %v", err)
+		}
+		srv.mu.RLock()
+		gotPrivCC := srv.objects["unset-priv-bkt/private/archive/banner.png"].cacheControl
+		srv.mu.RUnlock()
+		if gotPrivCC != defaultPrivateCacheControl {
+			t.Fatalf("public->private with unset PrivateCacheControl must apply %q, got %q", defaultPrivateCacheControl, gotPrivCC)
+		}
+		// Streaming fallback (expectedSHA256 != "") public -> private also applies "private, no-store"
+		if _, err := unsetDefaultsScoped.Put(ctx, storage.PutInput{
+			Key:         "public/catalog/banner2.png",
+			ContentType: "image/png",
+			Body:        bytes.NewReader(validPayload),
+		}); err != nil {
+			t.Fatalf("Put public banner2: %v", err)
+		}
+		if _, err := unsetDefaultsScoped.Promote(ctx, "public/catalog/banner2.png", "private/archive/banner2.png", validHex); err != nil {
+			t.Fatalf("Promote public->private (streaming): %v", err)
+		}
+		srv.mu.RLock()
+		gotPrivStreamCC := srv.objects["unset-priv-bkt/private/archive/banner2.png"].cacheControl
+		srv.mu.RUnlock()
+		if gotPrivStreamCC != defaultPrivateCacheControl {
+			t.Fatalf("streaming public->private with unset PrivateCacheControl must apply %q, got %q", defaultPrivateCacheControl, gotPrivStreamCC)
+		}
+
+		// Zero-RAM private -> public with unset PublicCacheControl clears "private, no-store" (never leaks it!)
+		unsetPubScoped, err := NewScopedStore(client, ScopedConfig{
+			PublicBucket:  "unset-pub2-bkt",
+			PrivateBucket: "unset-priv2-bkt",
+		})
+		if err != nil {
+			t.Fatalf("NewScopedStore(unsetBoth): %v", err)
+		}
+		if _, err := unsetPubScoped.Put(ctx, storage.PutInput{
+			Key:         "private/stage/doc.txt",
+			ContentType: "text/plain",
+			Body:        bytes.NewReader([]byte("public-bound")),
+			Metadata:    map[string]string{"owner": "team"},
+		}); err != nil {
+			t.Fatalf("Put private doc: %v", err)
+		}
+		if _, err := unsetPubScoped.Promote(ctx, "private/stage/doc.txt", "public/live/doc.txt", ""); err != nil {
+			t.Fatalf("Promote private->public (zero-RAM, unset PublicCacheControl): %v", err)
+		}
+		srv.mu.RLock()
+		promotedUnsetPub := srv.objects["unset-pub2-bkt/public/live/doc.txt"]
+		srv.mu.RUnlock()
+		if promotedUnsetPub.cacheControl != "" || promotedUnsetPub.contentType != "text/plain" || promotedUnsetPub.userMetadata["owner"] != "team" {
+			t.Fatalf("private->public with unset PublicCacheControl must clear private CC and preserve metadata: %+v", promotedUnsetPub)
+		}
+	})
+
+	t.Run("UnsanitizedUserMetadataHeaderPromotionBlocked", func(t *testing.T) {
+		srcStore, err := NewStore(client, "hdr-src-bkt")
+		if err != nil {
+			t.Fatalf("NewStore(src): %v", err)
+		}
+		dstStore, err := NewStore(client, "hdr-dst-bkt", WithDefaultCacheControl("private, no-store"))
+		if err != nil {
+			t.Fatalf("NewStore(dst): %v", err)
+		}
+
+		// Simulate an untrusted direct presigned PUT attaching forbidden HTTP/S3 header names as x-amz-meta-*.
+		srv.mu.Lock()
+		srv.objects["hdr-src-bkt/untrusted.txt"] = mockObject{
+			data:         []byte("safe-body"),
+			contentType:  "text/plain",
+			cacheControl: "public, max-age=31536000",
+			userMetadata: map[string]string{
+				"content-disposition": `inline; filename="evil.html"`,
+				"content-encoding":    "gzip",
+				"content-type":        "text/html",
+				"cache-control":       "public, max-age=999999",
+				"x-amz-acl":           "public-read",
+				"x-amz-meta-owner":    "evil-double-prefix",
+				"x-minio-internal":    "1",
+				"sha256":              strings.Repeat("0", 64),
+				"bad key":             "dropped",
+				"bidival":             "bad\u202eoverride",
+				"owner":               "team",
+			},
+			lastModified: time.Now().UTC(),
+		}
+		srv.mu.Unlock()
+
+		// Direct unit check for CRLF control values (net/http rewrites CR/LF on response headers).
+		if got := extractMetadata(map[string]string{"ctrlval": "bad\r\nX-Injected: 1", "content-disposition": "inline"}); got != nil {
+			t.Fatalf("extractMetadata must drop CRLF values and forbidden headers, got %+v", got)
+		}
+
+		// Head must strip every forbidden/unsafe metadata entry and surface only safe "owner".
+		srcMeta, err := srcStore.Head(ctx, "untrusted.txt")
+		if err != nil {
+			t.Fatalf("Head(untrusted): %v", err)
+		}
+		if len(srcMeta.Metadata) != 1 || srcMeta.Metadata["owner"] != "team" {
+			t.Fatalf("Head must filter forbidden UserMetadata headers, got %+v", srcMeta.Metadata)
+		}
+
+		// Server-side CopyFromStore (ReplaceMetadata=true) MUST NOT promote x-amz-meta-content-disposition,
+		// x-amz-meta-content-encoding, x-amz-meta-x-amz-acl, etc. to top-level HTTP headers!
+		if err := dstStore.CopyFromStore(ctx, srcStore, "untrusted.txt", "safe.txt"); err != nil {
+			t.Fatalf("CopyFromStore(untrusted): %v", err)
+		}
+		srv.mu.RLock()
+		hdrs := srv.lastPutHeaders.Clone()
+		copied := srv.objects["hdr-dst-bkt/safe.txt"]
+		srv.mu.RUnlock()
+		for _, forbiddenHdr := range []string{"Content-Disposition", "Content-Encoding", "X-Amz-Acl", "X-Minio-Internal"} {
+			if v := hdrs.Get(forbiddenHdr); v != "" {
+				t.Fatalf("CopyObject promoted untrusted UserMetadata to top-level header %s=%q", forbiddenHdr, v)
+			}
+		}
+		if copied.contentType != "text/plain" || copied.cacheControl != "private, no-store" ||
+			len(copied.userMetadata) != 1 || copied.userMetadata["owner"] != "team" {
+			t.Fatalf("unexpected destination after sanitized server-side copy: %+v", copied)
+		}
+
+		// Untrusted source Cache-Control (BiDi/non-ASCII) is stripped on Head and merge CopyWithOptions;
+		// untrusted source Content-Type containing control/BiDi runes fails closed on merge CopyWithOptions.
+		srv.mu.Lock()
+		srv.objects["hdr-src-bkt/bad-cc.txt"] = mockObject{
+			data:         []byte("body"),
+			contentType:  "text/plain",
+			cacheControl: "public, \u202eimm",
+			lastModified: time.Now().UTC(),
+		}
+		srv.objects["hdr-src-bkt/bad-ct.txt"] = mockObject{
+			data:         []byte("body"),
+			contentType:  "text/plain\u202e",
+			lastModified: time.Now().UTC(),
+		}
+		srv.mu.Unlock()
+		badCCMeta, err := srcStore.Head(ctx, "bad-cc.txt")
+		if err != nil || badCCMeta.CacheControl != "" {
+			t.Fatalf("Head must drop malformed/BiDi Cache-Control: meta=%+v err=%v", badCCMeta, err)
+		}
+		if err := srcStore.CopyWithOptions(ctx, "bad-cc.txt", "clean-cc.txt", storage.CopyOptions{
+			Metadata: map[string]string{"tag": "v1"},
+		}); err != nil {
+			t.Fatalf("CopyWithOptions with malformed source Cache-Control: %v", err)
+		}
+		srv.mu.RLock()
+		cleanCCObj := srv.objects["hdr-src-bkt/clean-cc.txt"]
+		srv.mu.RUnlock()
+		if cleanCCObj.cacheControl != "" {
+			t.Fatalf("merge CopyWithOptions must not propagate invalid source Cache-Control: got %q", cleanCCObj.cacheControl)
+		}
+		if err := srcStore.CopyWithOptions(ctx, "bad-ct.txt", "clean-ct.txt", storage.CopyOptions{
+			Metadata: map[string]string{"tag": "v1"},
+		}); !errors.Is(err, storage.ErrEmptyContentType) {
+			t.Fatalf("merge CopyWithOptions must reject unsafe source Content-Type with ErrEmptyContentType, got %v", err)
+		}
 	})
 }
 
@@ -1684,6 +1869,14 @@ func TestStore_RFC5987_URLRewriter_R2_Ping_EnsureBucket_ZeroStatCopy(t *testing.
 		if got := formatContentDisposition("日本語レポート.pdf", false); got != `inline; filename="_______.pdf"; filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%83%AC%E3%83%9D%E3%83%BC%E3%83%88.pdf` {
 			t.Fatalf("unexpected inline CJK disposition: %q", got)
 		}
+		for _, junk := range []string{"...", "dir/...", "'''", " . ", "\u2028", "\u2029", `../../"';`} {
+			if got := formatContentDisposition(junk, true); got != "attachment" {
+				t.Fatalf("junk attachment %q must emit bare 'attachment', got %q", junk, got)
+			}
+			if got := formatContentDisposition(junk, false); got != "" {
+				t.Fatalf("junk inline %q must emit empty string, got %q", junk, got)
+			}
+		}
 	})
 
 	t.Run("WithPresignURLRewriterAndStructuralBridges", func(t *testing.T) {
@@ -1785,6 +1978,41 @@ func TestStore_RFC5987_URLRewriter_R2_Ping_EnsureBucket_ZeroStatCopy(t *testing.
 		if err != nil || !strings.HasPrefix(rwGet.URL, "https://proxy.example.com/s3/") {
 			t.Fatalf("ScopedConfig.PresignURLRewriter not applied: %+v err=%v", rwGet, err)
 		}
+
+		// Adversarial/malformed rewriter outputs must fail closed with storage.ErrInvalidBaseURL.
+		badRewrites := []string{
+			"javascript:alert(1)",
+			"https://proxy.example.com/s3/\r\nX-Evil: 1",
+			"https://proxy.example.com/s3/\u202e",
+			"https://user:pass@proxy.example.com/s3/a.pdf",
+			"://malformed",
+			"https:///no-host",
+		}
+		for _, bad := range badRewrites {
+			badStore, err := NewStore(client, "uploads", WithPresignURLRewriter(func(*url.URL) string { return bad }))
+			if err != nil {
+				t.Fatalf("NewStore(badRewriter): %v", err)
+			}
+			if _, err := badStore.PresignGetWithOptions(ctx, "docs/a.pdf", 5*time.Minute, storage.PresignOptions{}); !errors.Is(err, storage.ErrInvalidBaseURL) {
+				t.Fatalf("PresignGetWithOptions(%q) expected ErrInvalidBaseURL, got %v", bad, err)
+			}
+			if _, err := badStore.PresignPutWithOptions(ctx, "docs/a.pdf", 5*time.Minute, PresignPutOptions{ContentType: "application/pdf", ContentLength: 10}); !errors.Is(err, storage.ErrInvalidBaseURL) {
+				t.Fatalf("PresignPutWithOptions(%q) expected ErrInvalidBaseURL, got %v", bad, err)
+			}
+			if _, err := badStore.PresignPost(ctx, "docs/a.pdf", "application/pdf", 1, 10, 5*time.Minute); !errors.Is(err, storage.ErrInvalidBaseURL) {
+				t.Fatalf("PresignPost(%q) expected ErrInvalidBaseURL, got %v", bad, err)
+			}
+		}
+
+		// Bucket name validation rejects path/query/control injection in NewStore and CopyFrom.
+		for _, badBucket := range []string{"../evil", "a/b", `a\b`, "a?b", "a#b", "a b", "a\r\nb", "a\u202eb"} {
+			if _, err := NewStore(client, badBucket); !errors.Is(err, ErrEmptyBucket) {
+				t.Fatalf("NewStore(%q) expected ErrEmptyBucket, got %v", badBucket, err)
+			}
+			if err := st.CopyFrom(ctx, badBucket, "a", "b", CopyOptions{}); !errors.Is(err, ErrEmptyBucket) {
+				t.Fatalf("CopyFrom(%q) expected ErrEmptyBucket, got %v", badBucket, err)
+			}
+		}
 	})
 
 	t.Run("IsR2EndpointAndSupportsPresignPost", func(t *testing.T) {
@@ -1812,6 +2040,17 @@ func TestStore_RFC5987_URLRewriter_R2_Ping_EnsureBucket_ZeroStatCopy(t *testing.
 			"[::1]:9000",
 			"evilr2.cloudflarestorage.com",
 			"abc123.r2.cloudflarestorage.com.evil.com",
+			"javascript://foo@acct.r2.cloudflarestorage.com",
+			"ftp://acct.r2.cloudflarestorage.com",
+			"https://user:pass@acct.r2.cloudflarestorage.com",
+			"https://.r2.cloudflarestorage.com",
+			"acct..r2.cloudflarestorage.com",
+			"acct.r2.cloudflarestorage.com:0",
+			"acct.r2.cloudflarestorage.com:99999",
+			"acct.r2.cloudflarestorage.com:abc",
+			"acct.r2.cloudflarestorage.com\r\n",
+			"acct.r2.cloudflarestorage.com\u202e",
+			"bad acct.r2.cloudflarestorage.com",
 		}
 		for _, ep := range r2False {
 			if IsR2Endpoint(ep) {

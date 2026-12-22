@@ -37,7 +37,7 @@ var forbiddenMetadataHeaders = map[string]struct{}{
 }
 
 func isUnsafeHeaderRune(r rune) bool {
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029'
 }
 
 func hasUnsafeHeaderRune(s string) bool {
@@ -89,6 +89,16 @@ func isHTTPToken(s string) bool {
 	return true
 }
 
+func isSafeUserMetadataKey(lk string) bool {
+	if !isHTTPToken(lk) || lk == sha256MetaKey ||
+		strings.HasPrefix(lk, "x-amz-") ||
+		strings.HasPrefix(lk, "x-minio-") {
+		return false
+	}
+	_, blocked := forbiddenMetadataHeaders[lk]
+	return !blocked
+}
+
 // sanitizeUserMetadata validates and normalizes caller metadata before S3 PutObject.
 // It rejects control/BiDi runes, invalid RFC 7230 token keys, standard HTTP headers,
 // x-amz-* / x-minio-* headers (preventing minio-go ACL/header promotion), reserved
@@ -99,16 +109,11 @@ func sanitizeUserMetadata(in map[string]string) (map[string]string, error) {
 	}
 	out := make(map[string]string, len(in))
 	for k, v := range in {
-		if !isHTTPToken(k) || hasUnsafeHeaderRune(v) {
+		if hasUnsafeHeaderRune(v) {
 			return nil, ErrInvalidMetadata
 		}
 		lk := strings.ToLower(k)
-		if lk == sha256MetaKey ||
-			strings.HasPrefix(lk, "x-amz-") ||
-			strings.HasPrefix(lk, "x-minio-") {
-			return nil, ErrInvalidMetadata
-		}
-		if _, blocked := forbiddenMetadataHeaders[lk]; blocked {
+		if !isSafeUserMetadataKey(lk) {
 			return nil, ErrInvalidMetadata
 		}
 		if _, dup := out[lk]; dup {
@@ -128,10 +133,24 @@ func cleanHeaderValue(raw string) string {
 	}, raw))
 }
 
+func validateBucketName(raw string) (string, error) {
+	if hasUnsafeHeaderRune(raw) {
+		return "", ErrEmptyBucket
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" ||
+		strings.ContainsAny(trimmed, "/\\?#") ||
+		strings.Contains(trimmed, "..") ||
+		strings.IndexFunc(trimmed, unicode.IsSpace) >= 0 {
+		return "", ErrEmptyBucket
+	}
+	return trimmed, nil
+}
+
 func cleanDispositionFilename(raw string) string {
 	cleaned := strings.TrimSpace(strings.Map(func(r rune) rune {
 		switch {
-		case isUnsafeHeaderRune(r) || r == '"' || r == ';':
+		case isUnsafeHeaderRune(r) || r == '"' || r == '\'' || r == ';':
 			return -1
 		case r == '\\':
 			return '/'
@@ -142,12 +161,15 @@ func cleanDispositionFilename(raw string) string {
 	if cleaned == "" {
 		return ""
 	}
-	switch base := strings.TrimSpace(path.Base(cleaned)); base {
-	case "", ".", "..", "/":
-		return ""
-	default:
-		return base
+	base := strings.TrimSpace(path.Base(cleaned))
+	for strings.Contains(base, "..") {
+		base = strings.ReplaceAll(base, "..", "")
 	}
+	base = strings.Trim(base, " .")
+	if base == "" || base == "/" {
+		return ""
+	}
+	return base
 }
 
 func formatContentDisposition(filename string, attachment bool) string {

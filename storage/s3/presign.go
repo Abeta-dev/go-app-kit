@@ -63,14 +63,21 @@ func extractSigV4Signature(u *url.URL) string {
 	return u.Query().Get("X-Amz-Signature")
 }
 
-func (s *Store) formatPresignedURL(u *url.URL) string {
+func (s *Store) formatPresignedURL(u *url.URL) (string, error) {
 	if s.presignURLRewriter != nil {
 		cloned := *u
 		if rewritten := strings.TrimSpace(s.presignURLRewriter(&cloned)); rewritten != "" {
-			return rewritten
+			if hasUnsafeHeaderRune(rewritten) {
+				return "", storage.ErrInvalidBaseURL
+			}
+			parsed, err := url.Parse(rewritten)
+			if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.User != nil {
+				return "", storage.ErrInvalidBaseURL
+			}
+			return rewritten, nil
 		}
 	}
-	return u.String()
+	return u.String(), nil
 }
 
 // PresignGet generates a SigV4 presigned GET URL bounded by ttl (1s..7d).
@@ -105,8 +112,13 @@ func (s *Store) PresignGetWithOptions(ctx context.Context, key string, ttl time.
 		return storage.PresignedURL{}, mapS3Error(err)
 	}
 
+	formattedURL, err := s.formatPresignedURL(u)
+	if err != nil {
+		return storage.PresignedURL{}, err
+	}
+
 	return storage.PresignedURL{
-		URL:       s.formatPresignedURL(u),
+		URL:       formattedURL,
 		Method:    http.MethodGet,
 		ExpiresAt: expiresAt,
 		Signature: extractSigV4Signature(u),
@@ -218,8 +230,13 @@ func (s *Store) presignPut(
 		return PresignedRequest{}, mapS3Error(err)
 	}
 
+	formattedURL, err := s.formatPresignedURL(u)
+	if err != nil {
+		return PresignedRequest{}, err
+	}
+
 	return PresignedRequest{
-		URL:       s.formatPresignedURL(u),
+		URL:       formattedURL,
 		Method:    http.MethodPut,
 		ExpiresAt: expiresAt,
 		Signature: extractSigV4Signature(u),
@@ -285,8 +302,13 @@ func (s *Store) PresignPost(ctx context.Context, key, contentType string, minByt
 		return PresignedPost{}, mapS3Error(err)
 	}
 
+	formattedURL, err := s.formatPresignedURL(u)
+	if err != nil {
+		return PresignedPost{}, err
+	}
+
 	return PresignedPost{
-		URL:       s.formatPresignedURL(u),
+		URL:       formattedURL,
 		FormData:  maps.Clone(formData),
 		ExpiresAt: expiresAt,
 	}, nil

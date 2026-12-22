@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -772,6 +773,48 @@ func TestPresignGetWithOptions_RFC5987NonASCII(t *testing.T) {
 			}
 		})
 	}
+
+	// Degenerate/traversal/separator-only filenames must NEVER fabricate filename="download".
+	for _, junk := range []string{"...", "dir/...", "'''", " . ", "\u2028", "\u2029", `../../"';`} {
+		attURL, err := storage.PresignGetWithOptions(baseURL, key, 10*time.Minute, secret, storage.PresignOptions{
+			Filename:   junk,
+			Attachment: true,
+		})
+		if err != nil {
+			t.Fatalf("PresignGetWithOptions(attachment junk %q): %v", junk, err)
+		}
+		attParsed, _ := url.Parse(attURL)
+		if got := attParsed.Query().Get("response-content-disposition"); got != "attachment" {
+			t.Fatalf("junk attachment %q must emit bare 'attachment', got %q", junk, got)
+		}
+		if err := storage.VerifyPresignedURL(baseURL, secret, attURL, http.MethodGet, now); err != nil {
+			t.Fatalf("VerifyPresignedURL(junk attachment %q): %v", junk, err)
+		}
+
+		inlineURL, err := storage.PresignGetWithOptions(baseURL, key, 10*time.Minute, secret, storage.PresignOptions{
+			Filename:   junk,
+			Attachment: false,
+		})
+		if err != nil {
+			t.Fatalf("PresignGetWithOptions(inline junk %q): %v", junk, err)
+		}
+		inlineParsed, _ := url.Parse(inlineURL)
+		if got := inlineParsed.Query().Get("response-content-disposition"); got != "" {
+			t.Fatalf("junk inline %q must omit disposition, got %q", junk, got)
+		}
+		if err := storage.VerifyPresignedURL(baseURL, secret, inlineURL, http.MethodGet, now); err != nil {
+			t.Fatalf("VerifyPresignedURL(junk inline %q): %v", junk, err)
+		}
+	}
+
+	// VerifyPresignedURL rejects BiDi and Unicode line/paragraph separators in response override query params.
+	for _, badOverride := range []string{"text/plain\u202e", "text/plain\u2028", "text/plain\u2029"} {
+		badURL := fmt.Sprintf("%s/%s?expires=%d&sig=%s&response-content-type=%s",
+			baseURL, key, now.Add(time.Minute).Unix(), strings.Repeat("a", 64), url.QueryEscape(badOverride))
+		if err := storage.VerifyPresignedURL(baseURL, secret, badURL, http.MethodGet, now); !errors.Is(err, storage.ErrInvalidSignature) {
+			t.Fatalf("VerifyPresignedURL must reject unsafe override %q with ErrInvalidSignature, got %v", badOverride, err)
+		}
+	}
 }
 
 type minimalStoreOnly struct {
@@ -937,6 +980,22 @@ func TestScopedStore_PresignForwardingAndUnsupported(t *testing.T) {
 	}
 	if _, err := unsupported.PresignPost(ctx, "unscoped/a.pdf", "text/plain", 1, 10, time.Minute); !errors.Is(err, storage.ErrScopeViolation) {
 		t.Fatalf("PresignPost scope: %v", err)
+	}
+	// Boundary TTL <= 0 and invalid CacheControl fail closed before delegation.
+	if _, err := unsupported.PresignGetWithOptions(ctx, "public/a.pdf", 0, storage.PresignOptions{}); !errors.Is(err, storage.ErrInvalidExpiry) {
+		t.Fatalf("PresignGetWithOptions ttl<=0: %v", err)
+	}
+	if _, err := unsupported.PresignPutWithLength(ctx, "public/a.pdf", "text/plain", 10, 0); !errors.Is(err, storage.ErrInvalidExpiry) {
+		t.Fatalf("PresignPutWithLength ttl<=0: %v", err)
+	}
+	if _, err := unsupported.PresignPutWithOptions(ctx, "public/a.pdf", 0, storage.PresignPutOptions{ContentType: "text/plain"}); !errors.Is(err, storage.ErrInvalidExpiry) {
+		t.Fatalf("PresignPutWithOptions ttl<=0: %v", err)
+	}
+	if _, err := unsupported.PresignPutWithOptions(ctx, "public/a.pdf", time.Minute, storage.PresignPutOptions{ContentType: "text/plain", CacheControl: "bad\r\nheader"}); !errors.Is(err, storage.ErrInvalidCacheControl) {
+		t.Fatalf("PresignPutWithOptions invalid CacheControl: %v", err)
+	}
+	if _, err := unsupported.PresignPost(ctx, "public/a.pdf", "text/plain", 1, 10, -time.Second); !errors.Is(err, storage.ErrInvalidExpiry) {
+		t.Fatalf("PresignPost ttl<=0: %v", err)
 	}
 
 	// 2. Typed capability interfaces delegate to matching scope store (public vs private).

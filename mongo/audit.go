@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/abeta-dev/go-app-kit/audit"
@@ -29,9 +30,11 @@ const (
 	// to prevent unbounded spin loops under sustained contention.
 	MaxAuditAppendAttempts = 32
 
-	auditRetryBaseBackoff        = 2 * time.Millisecond
-	auditRetryMaxBackoff         = 50 * time.Millisecond
-	maxUUIDv7Millis       uint64 = (1 << 48) - 1
+	auditRetryBaseBackoff                = 2 * time.Millisecond
+	auditRetryMaxBackoff                 = 50 * time.Millisecond
+	maxUUIDv7Millis               uint64 = (1 << 48) - 1
+	auditChainIndexName                  = "tenant_id_1_prev_hash_1"
+	defaultMaxTrackedOrderTenants        = 4096
 )
 
 var (
@@ -59,12 +62,18 @@ var (
 // events rejects concurrent multi-replica chain forks fast instead of silently
 // corrupting the ledger.
 type AuditStore struct {
-	c          appendReader
-	newOrderID func() uuid.UUID
-	randInt64N func(int64) int64
+	c                 appendReader
+	newOrderID        func() uuid.UUID
+	randInt64N        func(int64) int64
+	orderMu           sync.Mutex
+	tailOrderIDs      map[string]string
+	maxTrackedTenants int
 }
 
-var _ audit.Store = (*AuditStore)(nil)
+var (
+	_ audit.Store      = (*AuditStore)(nil)
+	_ audit.TailLoader = (*AuditStore)(nil)
+)
 
 // NewAuditStore builds an AuditStore over coll.
 func NewAuditStore(coll *mdb.Collection) (*AuditStore, error) {
@@ -77,10 +86,60 @@ func NewAuditStore(coll *mdb.Collection) (*AuditStore, error) {
 
 func newAuditStore(c appendReader) *AuditStore {
 	return &AuditStore{
-		c:          c,
-		newOrderID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) },
-		randInt64N: rand.Int64N,
+		c:                 c,
+		newOrderID:        func() uuid.UUID { return uuid.Must(uuid.NewV7()) },
+		randInt64N:        rand.Int64N,
+		maxTrackedTenants: defaultMaxTrackedOrderTenants,
 	}
+}
+
+func (s *AuditStore) observeOrderID(tenant, orderID string) {
+	if orderID == "" {
+		return
+	}
+	s.orderMu.Lock()
+	defer s.orderMu.Unlock()
+	if s.tailOrderIDs == nil {
+		s.tailOrderIDs = make(map[string]string)
+	}
+	if cur, ok := s.tailOrderIDs[tenant]; ok {
+		if orderID > cur {
+			s.tailOrderIDs[tenant] = orderID
+		}
+		return
+	}
+	limit := s.maxTrackedTenants
+	if limit <= 0 {
+		limit = defaultMaxTrackedOrderTenants
+	}
+	if len(s.tailOrderIDs) >= limit {
+		clear(s.tailOrderIDs)
+	}
+	s.tailOrderIDs[tenant] = orderID
+}
+
+func (s *AuditStore) observedOrderID(tenant string) string {
+	s.orderMu.Lock()
+	defer s.orderMu.Unlock()
+	return s.tailOrderIDs[tenant]
+}
+
+func clampOrderIDTime(cand uuid.UUID, at time.Time) uuid.UUID {
+	if at.IsZero() {
+		return cand
+	}
+	ms := at.UTC().UnixMilli()
+	if ms <= 0 {
+		return cand
+	}
+	target := min(uint64(ms), maxUUIDv7Millis)
+	var buf [8]byte
+	copy(buf[2:8], cand[0:6])
+	if binary.BigEndian.Uint64(buf[:]) < target {
+		binary.BigEndian.PutUint64(buf[:], target)
+		copy(cand[0:6], buf[2:8])
+	}
+	return cand
 }
 
 func auditIndexSpecs() []indexSpec {
@@ -203,9 +262,10 @@ func (s *AuditStore) appendEvent(ctx context.Context, event audit.Event, prevOrd
 	if err != nil {
 		return audit.Event{}, fmt.Errorf("mongo: failed to encode audit event: %w", err)
 	}
+	floorOrderID := max(prevOrderID, s.observedOrderID(tenant))
 	doc := auditDoc{
 		ID:          event.ID.String(),
-		OrderID:     nextOrderID(s.newOrderID(), prevOrderID),
+		OrderID:     nextOrderID(clampOrderIDTime(s.newOrderID(), event.CreatedAt), floorOrderID),
 		TenantID:    tenant,
 		EntityType:  event.EntityType,
 		EntityID:    event.EntityID,
@@ -219,7 +279,49 @@ func (s *AuditStore) appendEvent(ctx context.Context, event audit.Event, prevOrd
 	if err := s.c.insertOne(ctx, doc); err != nil {
 		return audit.Event{}, fmt.Errorf("mongo: failed to append audit event: %w", err)
 	}
+	s.observeOrderID(tenant, doc.OrderID)
 	return event, nil
+}
+
+func isIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.'
+}
+
+func containsDupKeyField(s, field string) bool {
+	needle := field + ":"
+	for offset := 0; ; {
+		idx := strings.Index(s[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		if pos == 0 || !isIdentByte(s[pos-1]) {
+			return true
+		}
+		offset = pos + len(needle)
+	}
+}
+
+func isAuditChainConflict(err error) bool {
+	if !IsDuplicateKey(err) {
+		return false
+	}
+	msg := err.Error()
+	if _, afterIdx, ok := strings.Cut(msg, "index: "); ok {
+		idxName, _, _ := strings.Cut(afterIdx, " ")
+		if idxName == auditChainIndexName {
+			return true
+		}
+		if idxName == "_id_" {
+			return false
+		}
+	}
+	if _, after, ok := strings.Cut(msg, "dup key:"); ok {
+		return !containsDupKeyField(after, "_id") &&
+			containsDupKeyField(after, "tenant_id") &&
+			containsDupKeyField(after, "prev_hash")
+	}
+	return false
 }
 
 // AppendWithRetry reloads the tenant's chain tail (prevHash and prevOrderID), calls
@@ -228,7 +330,9 @@ func (s *AuditStore) appendEvent(ctx context.Context, event audit.Event, prevOrd
 // to cross-replica wall-clock skew), and appends it. When concurrent replicas contend on
 // the partial unique (tenant_id, prev_hash) fork-protection index (E11000), AppendWithRetry
 // waits a context-aware jittered backoff and retries up to maxAttempts times (defaulting to
-// DefaultAuditAppendAttempts when <= 0 and capped at MaxAuditAppendAttempts).
+// DefaultAuditAppendAttempts when <= 0 and capped at MaxAuditAppendAttempts). Duplicate-key
+// errors on other indexes (such as caller _id primary-key collisions) fail immediately
+// without burning retries.
 func (s *AuditStore) AppendWithRetry(
 	ctx context.Context,
 	tenantID string,
@@ -246,22 +350,22 @@ func (s *AuditStore) AppendWithRetry(
 
 	var lastErr error
 	for attempt := range attempts {
-		prevHash, prevOrderID, err := s.lastTail(ctx, targetTenant)
+		doc, _, err := s.lastTailDoc(ctx, targetTenant)
 		if err != nil {
 			return audit.Event{}, err
 		}
-		ev, err := buildFn(prevHash)
+		ev, err := buildFn(doc.Hash)
 		if err != nil {
 			return audit.Event{}, err
 		}
 		if strings.TrimSpace(ev.TenantID) != targetTenant {
 			return audit.Event{}, ErrTenantMismatch
 		}
-		stored, err := s.appendEvent(ctx, ev, prevOrderID)
+		stored, err := s.appendEvent(ctx, ev, doc.OrderID)
 		if err == nil {
 			return stored, nil
 		}
-		if !IsDuplicateKey(err) {
+		if !isAuditChainConflict(err) {
 			return audit.Event{}, err
 		}
 		lastErr = err
@@ -274,9 +378,9 @@ func (s *AuditStore) AppendWithRetry(
 	return audit.Event{}, fmt.Errorf("%w: %w", ErrAuditConflictExhausted, lastErr)
 }
 
-func (s *AuditStore) lastTail(ctx context.Context, tenantID string) (hash, orderID string, err error) {
+func (s *AuditStore) lastTailDoc(ctx context.Context, tenantID string) (auditDoc, bool, error) {
 	if err := ctx.Err(); err != nil {
-		return "", "", err
+		return auditDoc{}, false, err
 	}
 	tenant := strings.TrimSpace(tenantID)
 	var doc auditDoc
@@ -288,18 +392,45 @@ func (s *AuditStore) lastTail(ctx context.Context, tenantID string) (hash, order
 		bson.D{{Key: "order_id", Value: -1}},
 		&doc)
 	if err != nil {
-		return "", "", fmt.Errorf("mongo: failed to query tail hash: %w", err)
+		return auditDoc{}, false, fmt.Errorf("mongo: failed to query tail hash: %w", err)
 	}
 	if !found {
-		return "", "", nil
+		return auditDoc{}, false, nil
 	}
-	return doc.Hash, doc.OrderID, nil
+	s.observeOrderID(tenant, doc.OrderID)
+	return doc, true, nil
+}
+
+// LastTail implements audit.TailLoader, returning the most recently appended non-empty
+// audit hash together with its monotonic ordering coordinates (CreatedAt, ID) for
+// tenantID, or a zero TailState when no prior hashed events exist.
+func (s *AuditStore) LastTail(ctx context.Context, tenantID string) (audit.TailState, error) {
+	doc, found, err := s.lastTailDoc(ctx, tenantID)
+	if err != nil || !found {
+		return audit.TailState{}, err
+	}
+	var id uuid.UUID
+	if doc.ID != "" {
+		id, _ = uuid.Parse(doc.ID)
+	}
+	var createdAt time.Time
+	if doc.CreatedAtUs != 0 {
+		createdAt = time.UnixMicro(doc.CreatedAtUs).UTC()
+	}
+	return audit.TailState{
+		Hash:      doc.Hash,
+		CreatedAt: createdAt,
+		ID:        id,
+	}, nil
 }
 
 // LastHash returns the most recently appended non-empty hash for tenantID, or "" when none exists.
 func (s *AuditStore) LastHash(ctx context.Context, tenantID string) (string, error) {
-	hash, _, err := s.lastTail(ctx, tenantID)
-	return hash, err
+	tail, err := s.LastTail(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	return tail.Hash, nil
 }
 
 func clampAuditLimit(limit int64) int64 {

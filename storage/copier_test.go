@@ -698,9 +698,7 @@ func (s *spyCrossBucketStore) CopyFromStore(ctx context.Context, src Store, srcK
 	}
 	dstMeta := cloneObjectMeta(obj.meta)
 	dstMeta.Key = dstKey
-	if s.defaultCC != "" {
-		dstMeta.CacheControl = s.defaultCC
-	}
+	dstMeta.CacheControl = s.defaultCC
 	s.mu.Lock()
 	s.objects[dstKey] = storedObject{
 		meta: dstMeta,
@@ -933,25 +931,129 @@ func TestCacheControl_Put_CopyWithOptions_And_CrossBucketPromote(t *testing.T) {
 				fbScopedInfo, privSpy.getCalls, err)
 		}
 
-		// Streaming fallback when dstStore has NO default CacheControl preserves source CacheControl.
+		// Streaming fallback when dstStore (ScopePublic) has NO default CacheControl MUST NOT leak
+		// private-scope CacheControl onto public objects (resets to "").
 		pubSpy.defaultCC = ""
 		_, _ = scoped.Put(ctx, PutInput{
 			Key:          "private/stage/fallback.txt",
 			ContentType:  "text/plain",
-			CacheControl: "max-age=60",
+			CacheControl: "private, no-store",
 			Body:         strings.NewReader("small"),
 		})
 		fbInfo, err := scoped.Promote(ctx, "private/stage/fallback.txt", "public/live/fallback.txt", "")
-		if err != nil || fbInfo.CacheControl != "max-age=60" || privSpy.getCalls != 2 {
-			t.Fatalf("expected streaming fallback preserving CacheControl when dst default unset: info=%+v get=%d err=%v", fbInfo, privSpy.getCalls, err)
+		if err != nil || fbInfo.CacheControl != "" || privSpy.getCalls != 2 {
+			t.Fatalf("expected private->public with unset default to clear CacheControl: info=%+v get=%d err=%v", fbInfo, privSpy.getCalls, err)
 		}
 
-		// Shared backing store NOT implementing Copier falls back cleanly to streaming Promote.
+		// Zero-RAM CrossBucketCopier fast path for private -> public with unset destination default
+		// MUST clear source private Cache-Control without streaming payload bytes.
+		pubSpy.canCopy = true
+		pubCopyCallsBefore := pubSpy.copyCalls
+		privGetCallsBefore := privSpy.getCalls
+		_, _ = scoped.Put(ctx, PutInput{
+			Key:          "private/stage/fast-unset.txt",
+			ContentType:  "text/plain",
+			CacheControl: "private, no-store",
+			Body:         strings.NewReader("fast-unset"),
+		})
+		fastUnsetInfo, err := scoped.Promote(ctx, "private/stage/fast-unset.txt", "public/live/fast-unset.txt", "")
+		if err != nil || fastUnsetInfo.CacheControl != "" || pubSpy.copyCalls != pubCopyCallsBefore+1 || privSpy.getCalls != privGetCallsBefore {
+			t.Fatalf("private->public zero-RAM fast path with unset default must clear CacheControl without streaming: info=%+v copy=%d->%d get=%d->%d err=%v",
+				fastUnsetInfo, pubCopyCallsBefore, pubSpy.copyCalls, privGetCallsBefore, privSpy.getCalls, err)
+		}
+
+		// Cross-scope public -> private when dstStore has NO default CacheControl MUST NOT inherit
+		// "public, ..." onto a private object (defaults private destination to "private, no-store",
+		// even when dstStore is a CrossBucketCopier!).
+		privSpy.defaultCC = ""
+		pubSpy.canCopy = true
+		privSpy.canCopy = true
+		_, _ = scoped.Put(ctx, PutInput{
+			Key:          "public/live/asset.txt",
+			ContentType:  "text/plain",
+			CacheControl: "public, max-age=31536000, immutable",
+			Body:         strings.NewReader("secret"),
+		})
+		privCopyCallsBefore := privSpy.copyCalls
+		demoted, err := scoped.Promote(ctx, "public/live/asset.txt", "private/archive/asset.txt", "")
+		if err != nil || demoted.CacheControl != defaultPrivateCacheControl || privSpy.copyCalls != privCopyCallsBefore {
+			t.Fatalf("public->private with unset default must enforce private, no-store without leaking public CC: info=%+v copyCalls=%d->%d err=%v",
+				demoted, privCopyCallsBefore, privSpy.copyCalls, err)
+		}
+
+		// Shared store implementing OptionCopier (MemoryStore) enforces cross-scope Cache-Control
+		// boundaries in both directions without leaking headers across scopes.
+		sharedMem, _ := NewMemoryStore()
+		sharedScoped, err := NewScopedStore(sharedMem, sharedMem)
+		if err != nil {
+			t.Fatalf("NewScopedStore(sharedMem): %v", err)
+		}
+		_, _ = sharedScoped.Put(ctx, PutInput{
+			Key:          "public/shared/pub.txt",
+			ContentType:  "text/plain",
+			CacheControl: "public, max-age=31536000, immutable",
+			Body:         strings.NewReader("body"),
+			Metadata:     map[string]string{"owner": "team"},
+		})
+		sharedPriv, err := sharedScoped.Promote(ctx, "public/shared/pub.txt", "private/shared/pub.txt", "")
+		if err != nil || sharedPriv.CacheControl != defaultPrivateCacheControl || sharedPriv.Metadata["owner"] != "team" {
+			t.Fatalf("shared OptionCopier public->private must set private, no-store: info=%+v err=%v", sharedPriv, err)
+		}
+		sharedPub, err := sharedScoped.Promote(ctx, "private/shared/pub.txt", "public/shared/repub.txt", "")
+		if err != nil || sharedPub.CacheControl != "" || sharedPub.ContentType != "text/plain" || sharedPub.Metadata["owner"] != "team" {
+			t.Fatalf("shared OptionCopier private->public with unset default must clear CacheControl while preserving metadata: info=%+v err=%v", sharedPub, err)
+		}
+
+		// Shared store implementing OptionCopier + DefaultCacheControlProvider applies its default on cross-scope copy.
+		defaultSharedMem, _ := NewMemoryStore()
+		defaultShared := &spyCrossBucketStore{MemoryStore: defaultSharedMem, defaultCC: "private, max-age=60"}
+		defaultSharedScoped, _ := NewScopedStore(defaultShared, defaultShared)
+		_, _ = defaultSharedScoped.Put(ctx, PutInput{
+			Key:          "public/d/a.txt",
+			ContentType:  "text/plain",
+			CacheControl: "public, max-age=3600",
+			Body:         strings.NewReader("x"),
+		})
+		gotDefShared, err := defaultSharedScoped.Promote(ctx, "public/d/a.txt", "private/d/a.txt", "")
+		if err != nil || gotDefShared.CacheControl != "private, max-age=60" {
+			t.Fatalf("shared store with DefaultCacheControl must apply default on cross-scope copy: info=%+v err=%v", gotDefShared, err)
+		}
+
+		// Shared store implementing ONLY Copier (not OptionCopier) falls back to streaming when
+		// cross-scope Promote must rewrite Cache-Control (never leaking public CC into private!).
+		copierOnlyBase, _ := NewMemoryStore()
+		copierOnly := &spyCopierStore{Store: copierOnlyBase, verifiedSHA256: true}
+		copierOnlyScoped, _ := NewScopedStore(copierOnly, copierOnly)
+		_, _ = copierOnlyScoped.Put(ctx, PutInput{
+			Key:          "public/only/a.txt",
+			ContentType:  "text/plain",
+			CacheControl: "public, max-age=86400",
+			Body:         strings.NewReader("x"),
+		})
+		coInfo, err := copierOnlyScoped.Promote(ctx, "public/only/a.txt", "private/only/a.txt", "")
+		if err != nil || coInfo.CacheControl != defaultPrivateCacheControl || copierOnly.copyCalls != 0 || copierOnly.getCalls != 1 {
+			t.Fatalf("Copier-only store must fall back to streaming on cross-scope CC rewrite: info=%+v copy=%d get=%d err=%v",
+				coInfo, copierOnly.copyCalls, copierOnly.getCalls, err)
+		}
+
+		// Shared backing store NOT implementing Copier falls back cleanly to streaming Promote,
+		// preserving Cache-Control on intra-scope moves while enforcing boundary rules cross-scope.
 		type plainStore struct{ Store }
-		plain := &plainStore{Store: pubBase}
+		plainBase, _ := NewMemoryStore()
+		plain := &plainStore{Store: plainBase}
 		plainScoped, err := NewScopedStore(plain, plain)
 		if err != nil {
 			t.Fatalf("NewScopedStore(plain): %v", err)
+		}
+		_, _ = plainScoped.Put(ctx, PutInput{
+			Key:          "private/stage/intra.txt",
+			ContentType:  "text/plain",
+			CacheControl: "private, max-age=120",
+			Body:         strings.NewReader("ok"),
+		})
+		intraInfo, err := plainScoped.Promote(ctx, "private/stage/intra.txt", "private/live/intra.txt", "")
+		if err != nil || intraInfo.CacheControl != "private, max-age=120" {
+			t.Fatalf("intra-scope streaming fallback must preserve CacheControl: info=%+v err=%v", intraInfo, err)
 		}
 		_, _ = plainScoped.Put(ctx, PutInput{Key: "private/stage/p.txt", ContentType: "text/plain", Body: strings.NewReader("ok")})
 		if _, err := plainScoped.Promote(ctx, "private/stage/p.txt", "public/live/p.txt", ""); err != nil {
@@ -1083,7 +1185,7 @@ func TestScopedStore_Promote_TempFileSpooler(t *testing.T) {
 		t.Fatalf("spooled payload mismatch: len=%d want=%d", len(gotBytes), len(payload))
 	}
 
-	// Oversized payload caught during second io.Copy into temp file -> ErrObjectTooLarge + temp file removed.
+	// 1a. Honest oversized SrcMeta.SizeBytes > maxBytes fails fast BEFORE creating a temp file.
 	oversized := bytes.Repeat([]byte("Z"), 200) // > 128 max
 	if _, err := priv.Put(ctx, PutInput{
 		Key:         "private/stage/oversized.bin",
@@ -1092,8 +1194,59 @@ func TestScopedStore_Promote_TempFileSpooler(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("priv.Put(oversized): %v", err)
 	}
+	mu.Lock()
+	spillsBeforeFastFail := len(createdTempPaths)
+	mu.Unlock()
 	if _, err := scoped.Promote(ctx, "private/stage/oversized.bin", "public/live/oversized.bin", ""); !errors.Is(err, ErrObjectTooLarge) {
-		t.Fatalf("expected ErrObjectTooLarge on spooled overflow, got %v", err)
+		t.Fatalf("expected ErrObjectTooLarge on fast-fail oversized source, got %v", err)
+	}
+	mu.Lock()
+	spillsAfterFastFail := len(createdTempPaths)
+	mu.Unlock()
+	if spillsAfterFastFail != spillsBeforeFastFail {
+		t.Fatalf("fast-fail on honest SizeBytes > maxBytes must not spill to disk: before=%d after=%d", spillsBeforeFastFail, spillsAfterFastFail)
+	}
+
+	// 1b. Unknown/spoofed SizeBytes=0 oversized stream caught during second io.Copy into temp file -> ErrObjectTooLarge + temp file removed.
+	unknownSizePriv := &customGetReaderStore{
+		Store: priv,
+		getFn: func(_ context.Context, key string) (io.ReadCloser, ObjectMeta, error) {
+			return io.NopCloser(bytes.NewReader(oversized)), ObjectMeta{
+				Key:         key,
+				ContentType: "application/octet-stream",
+				SizeBytes:   0, // unknown streaming length
+			}, nil
+		},
+	}
+	unknownScoped, err := NewScopedStore(pub, unknownSizePriv)
+	if err != nil {
+		t.Fatalf("NewScopedStore(unknownSize): %v", err)
+	}
+	unknownScoped.spoolThreshold = 16
+	unknownScoped.createTemp = scoped.createTemp
+	if _, err := unknownScoped.Promote(ctx, "private/stage/oversized-stream.bin", "public/live/oversized-stream.bin", ""); !errors.Is(err, ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge on spooled stream overflow, got %v", err)
+	}
+
+	// 1c. Unknown/spoofed SizeBytes=0 with maxBytes <= spoolThreshold caught in-memory (n > maxBytes) without spilling.
+	smallPub, _ := NewMemoryStore(WithMaxObjectBytes(16))
+	smallScoped, err := NewScopedStore(smallPub, unknownSizePriv)
+	if err != nil {
+		t.Fatalf("NewScopedStore(smallPub): %v", err)
+	}
+	smallScoped.spoolThreshold = 32
+	smallScoped.createTemp = scoped.createTemp
+	mu.Lock()
+	spillsBeforeInMem := len(createdTempPaths)
+	mu.Unlock()
+	if _, err := smallScoped.Promote(ctx, "private/stage/inmem-overflow.bin", "public/live/inmem-overflow.bin", ""); !errors.Is(err, ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge on in-memory overflow, got %v", err)
+	}
+	mu.Lock()
+	spillsAfterInMem := len(createdTempPaths)
+	mu.Unlock()
+	if spillsAfterInMem != spillsBeforeInMem {
+		t.Fatalf("in-memory overflow must not spill to disk: before=%d after=%d", spillsBeforeInMem, spillsAfterInMem)
 	}
 
 	// Verify every temp file created during spilling was cleanly deleted from disk.
