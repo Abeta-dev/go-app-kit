@@ -3,29 +3,22 @@
 package storage
 
 import (
-	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
+	"math"
 	"net/url"
-	"path"
-	"reflect"
-	"strconv"
 	"strings"
 	"time"
-	"unicode"
 )
 
 const (
-	defaultPublicPrefix        = "public/"
-	defaultPrivatePrefix       = "private/"
-	defaultPrivateCacheControl = "private, no-store"
-	defaultCleanupTimeout      = 5 * time.Second
+	defaultPublicPrefix          = "public/"
+	defaultPrivatePrefix         = "private/"
+	defaultPrivateCacheControl   = "private, no-store"
+	defaultCleanupTimeout        = 5 * time.Second
+	defaultPromoteSpoolThreshold = 4 * 1024 * 1024 // 4 MiB in-memory threshold before 0600 temp-file spill
 )
 
 // Scope identifies whether an object key belongs to the public or private storage boundary.
@@ -55,6 +48,9 @@ var (
 	// ErrChecksumMismatch is returned by Promote when an object's computed SHA-256 digest
 	// does not match expectedSHA256.
 	ErrChecksumMismatch = errors.New("storage: object SHA-256 checksum mismatch")
+	// ErrUnsupportedOperation is returned by ScopedStore optional presigning capability
+	// forwarding methods when the backing Store does not implement the requested operation.
+	ErrUnsupportedOperation = errors.New("storage: backing store does not support this operation")
 )
 
 // ScopedOption configures a ScopedStore instance.
@@ -100,14 +96,22 @@ func WithPublicBaseURL(baseURL string) ScopedOption {
 // backing Store implementations based on strict key prefixes so private objects can
 // never be written to or served from a public store.
 type ScopedStore struct {
-	publicStore   Store
-	privateStore  Store
-	publicPrefix  string
-	privatePrefix string
-	publicBaseURL string
+	publicStore    Store
+	privateStore   Store
+	publicPrefix   string
+	privatePrefix  string
+	publicBaseURL  string
+	spoolThreshold int64
+	createTemp     func(dir, pattern string) (promoteSpoolFile, error)
 }
 
-var _ Store = (*ScopedStore)(nil)
+var (
+	_ Store               = (*ScopedStore)(nil)
+	_ OptionPresignGetter = (*ScopedStore)(nil)
+	_ LengthPresignPutter = (*ScopedStore)(nil)
+	_ OptionPresignPutter = (*ScopedStore)(nil)
+	_ PostPresigner       = (*ScopedStore)(nil)
+)
 
 // NewScopedStore constructs a dual-scope isolation router backed by publicStore and privateStore.
 // By default, keys starting with "public/" route to publicStore and keys starting with "private/"
@@ -118,10 +122,12 @@ func NewScopedStore(publicStore, privateStore Store, opts ...ScopedOption) (*Sco
 	}
 
 	s := &ScopedStore{
-		publicStore:   publicStore,
-		privateStore:  privateStore,
-		publicPrefix:  defaultPublicPrefix,
-		privatePrefix: defaultPrivatePrefix,
+		publicStore:    publicStore,
+		privateStore:   privateStore,
+		publicPrefix:   defaultPublicPrefix,
+		privatePrefix:  defaultPrivatePrefix,
+		spoolThreshold: defaultPromoteSpoolThreshold,
+		createTemp:     defaultCreatePromoteTemp,
 	}
 
 	for _, opt := range opts {
@@ -176,7 +182,7 @@ type maxObjectBytesProvider interface {
 
 func inferStoreMaxObjectBytes(store Store) int64 {
 	if provider, ok := store.(maxObjectBytesProvider); ok {
-		if limit := provider.MaxObjectBytes(); limit > 0 {
+		if limit := provider.MaxObjectBytes(); limit > 0 && limit < math.MaxInt64 {
 			return limit
 		}
 	}
@@ -268,6 +274,123 @@ func (s *ScopedStore) PresignPut(ctx context.Context, key, contentType string, t
 	return target.PresignPut(ctx, key, contentType, ttl)
 }
 
+func presignedRequestFromBridge(u PresignedURL, headers map[string]string, err error) (PresignedRequest, error) {
+	if err != nil {
+		return PresignedRequest{}, err
+	}
+	return PresignedRequest{
+		URL:       u.URL,
+		Method:    u.Method,
+		ExpiresAt: u.ExpiresAt,
+		Signature: u.Signature,
+		Headers:   cloneMetadata(headers),
+	}, nil
+}
+
+// PresignGetWithOptions validates the key scope and TTL and delegates presigned GET URL creation
+// with response header overrides to the matching Store when it implements OptionPresignGetter,
+// or returns ErrUnsupportedOperation otherwise.
+func (s *ScopedStore) PresignGetWithOptions(ctx context.Context, key string, ttl time.Duration, opts PresignOptions) (PresignedURL, error) {
+	if err := ctx.Err(); err != nil {
+		return PresignedURL{}, err
+	}
+	target, err := s.resolveStore(key)
+	if err != nil {
+		return PresignedURL{}, err
+	}
+	if ttl <= 0 {
+		return PresignedURL{}, ErrInvalidExpiry
+	}
+	getter, ok := target.(OptionPresignGetter)
+	if !ok {
+		return PresignedURL{}, ErrUnsupportedOperation
+	}
+	return getter.PresignGetWithOptions(ctx, key, ttl, opts)
+}
+
+// PresignPutWithLength validates the key scope and TTL and delegates Content-Length-bound presigned
+// PUT request creation to the matching Store when it implements LengthPresignPutter (or the
+// compatible structural bridge for optional submodules), or returns ErrUnsupportedOperation.
+func (s *ScopedStore) PresignPutWithLength(ctx context.Context, key, contentType string, contentLength int64, ttl time.Duration) (PresignedRequest, error) {
+	if err := ctx.Err(); err != nil {
+		return PresignedRequest{}, err
+	}
+	target, err := s.resolveStore(key)
+	if err != nil {
+		return PresignedRequest{}, err
+	}
+	if ttl <= 0 {
+		return PresignedRequest{}, ErrInvalidExpiry
+	}
+	if putter, ok := target.(LengthPresignPutter); ok {
+		return putter.PresignPutWithLength(ctx, key, contentType, contentLength, ttl)
+	}
+	if bridge, ok := target.(rawLengthPresignPutter); ok {
+		return presignedRequestFromBridge(bridge.PresignPutLengthRequest(ctx, key, contentType, contentLength, ttl))
+	}
+	return PresignedRequest{}, ErrUnsupportedOperation
+}
+
+// PresignPutWithOptions validates the key scope, TTL, and CacheControl header and delegates
+// option-configured presigned PUT request creation to the matching Store when it implements
+// OptionPresignPutter (or the compatible structural bridge for optional submodules), or returns
+// ErrUnsupportedOperation.
+func (s *ScopedStore) PresignPutWithOptions(ctx context.Context, key string, ttl time.Duration, opts PresignPutOptions) (PresignedRequest, error) {
+	if err := ctx.Err(); err != nil {
+		return PresignedRequest{}, err
+	}
+	target, err := s.resolveStore(key)
+	if err != nil {
+		return PresignedRequest{}, err
+	}
+	if ttl <= 0 {
+		return PresignedRequest{}, ErrInvalidExpiry
+	}
+	if _, err := validateCacheControl(opts.CacheControl); err != nil {
+		return PresignedRequest{}, err
+	}
+	if putter, ok := target.(OptionPresignPutter); ok {
+		return putter.PresignPutWithOptions(ctx, key, ttl, opts)
+	}
+	if bridge, ok := target.(rawOptionPresignPutter); ok {
+		return presignedRequestFromBridge(bridge.PresignPutOptionRequest(
+			ctx, key, opts.ContentType, opts.ContentLength, opts.CacheControl, opts.OmitContentLengthHeader, ttl,
+		))
+	}
+	return PresignedRequest{}, ErrUnsupportedOperation
+}
+
+// PresignPost validates the key scope and TTL and delegates policy-constrained presigned POST form
+// creation to the matching Store when it implements PostPresigner (or the compatible structural
+// bridge for optional submodules), or returns ErrUnsupportedOperation.
+func (s *ScopedStore) PresignPost(ctx context.Context, key, contentType string, minBytes, maxBytes int64, ttl time.Duration) (PresignedPost, error) {
+	if err := ctx.Err(); err != nil {
+		return PresignedPost{}, err
+	}
+	target, err := s.resolveStore(key)
+	if err != nil {
+		return PresignedPost{}, err
+	}
+	if ttl <= 0 {
+		return PresignedPost{}, ErrInvalidExpiry
+	}
+	if poster, ok := target.(PostPresigner); ok {
+		return poster.PresignPost(ctx, key, contentType, minBytes, maxBytes, ttl)
+	}
+	if bridge, ok := target.(rawPostPresigner); ok {
+		rawURL, formData, expiresAt, err := bridge.PresignPostForm(ctx, key, contentType, minBytes, maxBytes, ttl)
+		if err != nil {
+			return PresignedPost{}, err
+		}
+		return PresignedPost{
+			URL:       rawURL,
+			FormData:  cloneMetadata(formData),
+			ExpiresAt: expiresAt,
+		}, nil
+	}
+	return PresignedPost{}, ErrUnsupportedOperation
+}
+
 // PublicURL constructs the unauthenticated public HTTP/HTTPS URL for a ScopePublic object key.
 // Private or unscoped keys are always rejected with ErrScopeViolation.
 func (s *ScopedStore) PublicURL(key string) (string, error) {
@@ -290,393 +413,4 @@ func escapeKeyPath(key string) string {
 		segments[i] = url.PathEscape(seg)
 	}
 	return strings.Join(segments, "/")
-}
-
-func sameStore(a, b Store) bool {
-	if a == nil || b == nil {
-		return false
-	}
-	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
-	if ta != tb || !ta.Comparable() {
-		return false
-	}
-	return a == b
-}
-
-func supportsVerifiedSHA256(store Store) bool {
-	v, ok := store.(VerifiedSHA256Store)
-	return ok && v.VerifiedSHA256()
-}
-
-func cleanupDestination(ctx context.Context, store Store, dstKey string) error {
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultCleanupTimeout)
-	defer cancel()
-	return store.Delete(cleanupCtx, dstKey)
-}
-
-func verifyCopiedDestination(ctx context.Context, dstStore Store, dstKey, dstSHA256Hex, expected string) (handled bool, err error) {
-	if dstSHA256Hex == "" {
-		if delErr := cleanupDestination(ctx, dstStore, dstKey); delErr != nil {
-			return true, fmt.Errorf("storage: cleanup unverified destination after copy: %w", delErr)
-		}
-		return false, nil
-	}
-	if !hmac.Equal([]byte(strings.ToLower(dstSHA256Hex)), []byte(expected)) {
-		if delErr := cleanupDestination(ctx, dstStore, dstKey); delErr != nil {
-			return true, errors.Join(ErrChecksumMismatch, fmt.Errorf("storage: cleanup mismatched destination after copy: %w", delErr))
-		}
-		return true, ErrChecksumMismatch
-	}
-	return true, nil
-}
-
-func verifyCopiedHead(ctx context.Context, dstStore Store, dstKey, expectedSHA256, expected string) (info ObjectInfo, handled bool, err error) {
-	dstMeta, err := dstStore.Head(ctx, dstKey)
-	if err != nil {
-		if expectedSHA256 != "" {
-			if delErr := cleanupDestination(ctx, dstStore, dstKey); delErr != nil && !errors.Is(delErr, ErrObjectNotFound) {
-				return ObjectInfo{}, true, errors.Join(err, fmt.Errorf("storage: cleanup unverified destination after head error: %w", delErr))
-			}
-		}
-		return ObjectInfo{}, true, err
-	}
-	if expectedSHA256 != "" {
-		if okHandled, verifyErr := verifyCopiedDestination(ctx, dstStore, dstKey, dstMeta.SHA256Hex, expected); !okHandled || verifyErr != nil {
-			return ObjectInfo{}, okHandled, verifyErr
-		}
-	}
-	return dstMeta, true, nil
-}
-
-func verifyPreCopyDigest(
-	ctx context.Context,
-	srcStore, dstStore Store,
-	srcMeta ObjectMeta,
-	dstKey, expectedSHA256 string,
-) (expected string, canCopy bool, err error) {
-	if !supportsVerifiedSHA256(srcStore) || !supportsVerifiedSHA256(dstStore) {
-		return "", false, nil
-	}
-	if srcMeta.SHA256Hex == "" {
-		return "", false, nil
-	}
-	expected = strings.ToLower(strings.TrimSpace(expectedSHA256))
-	if !hmac.Equal([]byte(strings.ToLower(srcMeta.SHA256Hex)), []byte(expected)) {
-		return "", false, ErrChecksumMismatch
-	}
-	// Never risk overwriting or deleting a pre-existing destination before verifying
-	// the payload digest; fall back to hash-before-write streaming verification.
-	_, dstErr := dstStore.Head(ctx, dstKey)
-	if dstErr == nil {
-		return "", false, nil
-	}
-	if !errors.Is(dstErr, ErrObjectNotFound) {
-		return "", false, dstErr
-	}
-	return expected, true, nil
-}
-
-func dstDefaultCacheControl(dstStore Store) string {
-	if provider, ok := dstStore.(DefaultCacheControlProvider); ok {
-		return provider.DefaultCacheControl()
-	}
-	return ""
-}
-
-func desiredCrossScopeCacheControl(dstScope Scope, dstStore Store) string {
-	if cc := dstDefaultCacheControl(dstStore); cc != "" {
-		return cc
-	}
-	if dstScope == ScopePrivate {
-		return defaultPrivateCacheControl
-	}
-	return ""
-}
-
-func canAttemptServerSideCopy(dstScope Scope, srcStore, dstStore Store) bool {
-	if sameStore(srcStore, dstStore) {
-		_, ok := srcStore.(Copier)
-		return ok
-	}
-	if dstScope == ScopePrivate && dstDefaultCacheControl(dstStore) == "" {
-		return false
-	}
-	cbc, ok := dstStore.(CrossBucketCopier)
-	return ok && cbc.CanCopyFrom(srcStore)
-}
-
-func buildServerSideCopyFn(
-	srcScope, dstScope Scope,
-	srcStore, dstStore Store,
-	srcMeta ObjectMeta,
-	srcKey, dstKey string,
-) func(context.Context) error {
-	if sameStore(srcStore, dstStore) {
-		if srcScope != dstScope {
-			desiredCC := desiredCrossScopeCacheControl(dstScope, dstStore)
-			if srcMeta.CacheControl != desiredCC {
-				optCopier, ok := srcStore.(OptionCopier)
-				if !ok {
-					return nil
-				}
-				opts := CopyOptions{CacheControl: desiredCC}
-				if desiredCC == "" {
-					opts = CopyOptions{
-						ContentType:     srcMeta.ContentType,
-						Metadata:        srcMeta.Metadata,
-						ReplaceMetadata: true,
-					}
-				}
-				return func(c context.Context) error { return optCopier.CopyWithOptions(c, srcKey, dstKey, opts) }
-			}
-		}
-		copier := srcStore.(Copier)
-		return func(c context.Context) error { return copier.Copy(c, srcKey, dstKey) }
-	}
-	cbc := dstStore.(CrossBucketCopier)
-	return func(c context.Context) error { return cbc.CopyFromStore(c, srcStore, srcKey, dstKey) }
-}
-
-func (s *ScopedStore) tryPromoteServerSide(
-	ctx context.Context,
-	srcScope, dstScope Scope,
-	srcStore, dstStore Store,
-	srcKey, dstKey, expectedSHA256 string,
-) (info ObjectInfo, handled bool, err error) {
-	srcMeta, err := srcStore.Head(ctx, srcKey)
-	if err != nil {
-		return ObjectInfo{}, true, err
-	}
-	if srcMeta.SizeBytes < 0 {
-		return ObjectInfo{}, false, nil
-	}
-	if maxBytes := inferStoreMaxObjectBytes(dstStore); srcMeta.SizeBytes > maxBytes {
-		return ObjectInfo{}, true, ErrObjectTooLarge
-	}
-	var expected string
-	if expectedSHA256 != "" {
-		var canCopy bool
-		expected, canCopy, err = verifyPreCopyDigest(ctx, srcStore, dstStore, srcMeta, dstKey, expectedSHA256)
-		if err != nil {
-			return ObjectInfo{}, true, err
-		}
-		if !canCopy {
-			return ObjectInfo{}, false, nil
-		}
-	}
-
-	copyFn := buildServerSideCopyFn(srcScope, dstScope, srcStore, dstStore, srcMeta, srcKey, dstKey)
-	if copyFn == nil {
-		return ObjectInfo{}, false, nil
-	}
-	if err := copyFn(ctx); err != nil {
-		return ObjectInfo{}, true, err
-	}
-	dstMeta, okHandled, verifyErr := verifyCopiedHead(ctx, dstStore, dstKey, expectedSHA256, expected)
-	if !okHandled || verifyErr != nil {
-		return ObjectInfo{}, okHandled, verifyErr
-	}
-	if err := srcStore.Delete(ctx, srcKey); err != nil {
-		return dstMeta, true, err
-	}
-	return dstMeta, true, nil
-}
-
-func resolvePromoteCacheControl(srcScope, dstScope Scope, dstStore Store, srcCacheControl string) string {
-	if srcScope == dstScope {
-		return srcCacheControl
-	}
-	if dstDefaultCacheControl(dstStore) != "" {
-		return ""
-	}
-	if dstScope == ScopePrivate {
-		return defaultPrivateCacheControl
-	}
-	return ""
-}
-
-// Promote safely promotes a staged object at srcKey to dstKey (within or across scopes).
-// Both keys are validated via ValidateKey and scope prefix rules; if expectedSHA256 is non-empty,
-// the payload's actual SHA-256 hex digest is verified in constant time before writing to dstKey
-// (returning ErrChecksumMismatch on mismatch). When srcKey and dstKey share the same backing
-// Store implementing Copier, or when the destination Store implements CrossBucketCopier and
-// reports CanCopyFrom(srcStore), Promote enforces MaxObjectBytes via Head and performs a
-// zero-RAM server-side copy (gating expectedSHA256 trust behind VerifiedSHA256Store so mutable
-// client-supplied metadata like S3 x-amz-meta-sha256 can never bypass digest verification, and
-// preventing cross-scope Cache-Control leaks by defaulting unset private destinations to
-// "private, no-store" and clearing private headers on public promotions); otherwise it falls back
-// to bounded streaming copy with the same cross-scope Cache-Control boundary rules. Once dstKey
-// is durably written, srcKey is deleted.
-func (s *ScopedStore) Promote(ctx context.Context, srcKey, dstKey, expectedSHA256 string) (ObjectInfo, error) {
-	if err := ctx.Err(); err != nil {
-		return ObjectInfo{}, err
-	}
-
-	srcScope, srcStore, err := s.resolveScopeAndStore(srcKey)
-	if err != nil {
-		return ObjectInfo{}, err
-	}
-	dstScope, dstStore, err := s.resolveScopeAndStore(dstKey)
-	if err != nil {
-		return ObjectInfo{}, err
-	}
-	if srcKey == dstKey {
-		return ObjectInfo{}, ErrInvalidKey
-	}
-
-	if canAttemptServerSideCopy(dstScope, srcStore, dstStore) {
-		info, handled, copyErr := s.tryPromoteServerSide(ctx, srcScope, dstScope, srcStore, dstStore, srcKey, dstKey, expectedSHA256)
-		if handled {
-			return info, copyErr
-		}
-	}
-
-	rc, srcMeta, err := srcStore.Get(ctx, srcKey)
-	if err != nil {
-		return ObjectInfo{}, err
-	}
-	maxBytes := inferStoreMaxObjectBytes(dstStore)
-	data, readErr := io.ReadAll(io.LimitReader(rc, maxBytes+1))
-	_ = rc.Close()
-	if readErr != nil {
-		return ObjectInfo{}, readErr
-	}
-	if int64(len(data)) > maxBytes {
-		return ObjectInfo{}, ErrObjectTooLarge
-	}
-
-	if expectedSHA256 != "" {
-		expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
-		sum := sha256.Sum256(data)
-		actualHex := hex.EncodeToString(sum[:])
-		if !hmac.Equal([]byte(actualHex), []byte(expected)) {
-			return ObjectInfo{}, ErrChecksumMismatch
-		}
-	}
-
-	dstMeta, err := dstStore.Put(ctx, PutInput{
-		Key:          dstKey,
-		ContentType:  srcMeta.ContentType,
-		CacheControl: resolvePromoteCacheControl(srcScope, dstScope, dstStore, srcMeta.CacheControl),
-		Body:         bytes.NewReader(data),
-		Metadata:     srcMeta.Metadata,
-	})
-	if err != nil {
-		return ObjectInfo{}, err
-	}
-
-	if err := srcStore.Delete(ctx, srcKey); err != nil {
-		return dstMeta, err
-	}
-	return dstMeta, nil
-}
-
-// PresignOptions configures optional signed HTTP response header overrides on presigned GET URLs.
-type PresignOptions struct {
-	Filename    string
-	Attachment  bool
-	ContentType string
-}
-
-// PresignGetWithOptions generates an HMAC-SHA256 signed presigned GET URL with optional
-// sanitized Content-Disposition ("attachment; filename=\"...\"") and response-content-type
-// query parameters cryptographically bound inside the canonical signature.
-//
-// URLs returned by PresignGetWithOptions are verifiable via VerifyPresignedURL as well as
-// (*MemoryStore).VerifyPresignedURL and (*LocalStore).VerifyPresignedURL.
-func PresignGetWithOptions(baseURL, key string, expiry time.Duration, secret []byte, opts PresignOptions) (string, error) {
-	validatedBaseURL, err := validateBaseURL(baseURL)
-	if err != nil {
-		return "", err
-	}
-	if err := ValidateKey(key); err != nil {
-		return "", err
-	}
-	if expiry <= 0 {
-		return "", ErrInvalidExpiry
-	}
-	if len(secret) == 0 {
-		return "", ErrEmptySigningSecret
-	}
-
-	disposition := buildContentDisposition(opts.Filename, opts.Attachment)
-	responseCT := sanitizeHeaderValue(opts.ContentType)
-
-	expiresAt := time.Now().UTC().Add(expiry)
-	expiresUnix := strconv.FormatInt(expiresAt.Unix(), 10)
-	sig := computeHMACSignatureWithResponseOpts(
-		secret,
-		http.MethodGet,
-		key,
-		"",
-		expiresUnix,
-		disposition,
-		responseCT,
-	)
-
-	q := url.Values{}
-	q.Set("expires", expiresUnix)
-	if disposition != "" {
-		q.Set("response-content-disposition", disposition)
-	}
-	if responseCT != "" {
-		q.Set("response-content-type", responseCT)
-	}
-	q.Set("sig", sig)
-
-	return fmt.Sprintf("%s/%s?%s", validatedBaseURL, escapeKeyPath(key), q.Encode()), nil
-}
-
-func buildContentDisposition(filename string, attachment bool) string {
-	cleanName := sanitizeDispositionFilename(filename)
-	if attachment {
-		if cleanName != "" {
-			return fmt.Sprintf("attachment; filename=%q", cleanName)
-		}
-		return "attachment"
-	}
-	if cleanName != "" {
-		return fmt.Sprintf("inline; filename=%q", cleanName)
-	}
-	return ""
-}
-
-func isUnsafeHeaderRune(r rune) bool {
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
-}
-
-func sanitizeDispositionFilename(raw string) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range raw {
-		if isUnsafeHeaderRune(r) || r == '"' || r == ';' {
-			continue
-		}
-		if r == '\\' {
-			b.WriteByte('/')
-			continue
-		}
-		b.WriteRune(r)
-	}
-	cleaned := strings.TrimSpace(b.String())
-	if cleaned == "" {
-		return ""
-	}
-	base := strings.TrimSpace(path.Base(cleaned))
-	if base == "" || base == "." || base == ".." || base == "/" {
-		return ""
-	}
-	return base
-}
-
-func sanitizeHeaderValue(raw string) string {
-	var b strings.Builder
-	b.Grow(len(raw))
-	for _, r := range raw {
-		if isUnsafeHeaderRune(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.TrimSpace(b.String())
 }

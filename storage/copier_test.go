@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1059,4 +1060,271 @@ func TestCacheControl_Put_CopyWithOptions_And_CrossBucketPromote(t *testing.T) {
 			t.Fatalf("shared non-Copier fallback failed: %v", err)
 		}
 	})
+}
+
+type fakeSpoolFile struct {
+	name     string
+	writeErr error
+	seekErr  error
+	buf      bytes.Buffer
+	closed   bool
+}
+
+func (f *fakeSpoolFile) Read(p []byte) (int, error) { return f.buf.Read(p) }
+func (f *fakeSpoolFile) Write(p []byte) (int, error) {
+	if f.writeErr != nil {
+		return 0, f.writeErr
+	}
+	return f.buf.Write(p)
+}
+func (f *fakeSpoolFile) Seek(_ int64, _ int) (int64, error) {
+	if f.seekErr != nil {
+		return 0, f.seekErr
+	}
+	return 0, nil
+}
+func (f *fakeSpoolFile) Close() error {
+	f.closed = true
+	return nil
+}
+func (f *fakeSpoolFile) Name() string { return f.name }
+
+type chunkErrReader struct {
+	chunks [][]byte
+	idx    int
+	err    error
+}
+
+func (c *chunkErrReader) Read(p []byte) (int, error) {
+	if c.idx < len(c.chunks) {
+		n := copy(p, c.chunks[c.idx])
+		c.idx++
+		return n, nil
+	}
+	return 0, c.err
+}
+
+func (c *chunkErrReader) Close() error { return nil }
+
+type customGetReaderStore struct {
+	Store
+	getFn func(ctx context.Context, key string) (io.ReadCloser, ObjectMeta, error)
+}
+
+func (c *customGetReaderStore) Get(ctx context.Context, key string) (io.ReadCloser, ObjectMeta, error) {
+	return c.getFn(ctx, key)
+}
+
+func TestScopedStore_Promote_TempFileSpooler(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. Real temp-file spill on Promote exceeding spoolThreshold: verifies SHA-256 on the fly,
+	// seeks back to 0 for destination Put, and removes temp file on both success and mismatch.
+	pub, err := NewMemoryStore(WithMaxObjectBytes(128))
+	if err != nil {
+		t.Fatalf("NewMemoryStore(pub): %v", err)
+	}
+	priv, err := NewMemoryStore(WithMaxObjectBytes(256))
+	if err != nil {
+		t.Fatalf("NewMemoryStore(priv): %v", err)
+	}
+	scoped, err := NewScopedStore(pub, priv)
+	if err != nil {
+		t.Fatalf("NewScopedStore: %v", err)
+	}
+	scoped.spoolThreshold = 16
+
+	var mu sync.Mutex
+	var createdTempPaths []string
+	scoped.createTemp = func(dir, pattern string) (promoteSpoolFile, error) {
+		f, err := defaultCreatePromoteTemp(dir, pattern)
+		if err == nil {
+			mu.Lock()
+			createdTempPaths = append(createdTempPaths, f.Name())
+			mu.Unlock()
+		}
+		return f, err
+	}
+
+	payload := bytes.Repeat([]byte("abeta-stream-spool-"), 4) // 76 bytes (> 16 threshold, <= 128 max)
+	sum := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(sum[:])
+
+	if _, err := priv.Put(ctx, PutInput{
+		Key:         "private/stage/large.bin",
+		ContentType: "application/octet-stream",
+		Body:        bytes.NewReader(payload),
+	}); err != nil {
+		t.Fatalf("priv.Put: %v", err)
+	}
+
+	// Mismatch fails closed BEFORE destination Put and cleans up temp file.
+	if _, err := scoped.Promote(ctx, "private/stage/large.bin", "public/live/large.bin", strings.Repeat("f", 64)); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("expected ErrChecksumMismatch on spooled Promote, got %v", err)
+	}
+	if _, err := pub.Head(ctx, "public/live/large.bin"); !errors.Is(err, ErrObjectNotFound) {
+		t.Fatalf("destination must not exist after spooled checksum mismatch, got %v", err)
+	}
+
+	// Matching expectedSHA256 promotes cleanly from spooled temp file and deletes source.
+	info, err := scoped.Promote(ctx, "private/stage/large.bin", "public/live/large.bin", wantHex)
+	if err != nil {
+		t.Fatalf("spooled Promote failed: %v", err)
+	}
+	if info.SHA256Hex != wantHex || info.SizeBytes != int64(len(payload)) {
+		t.Fatalf("unexpected spooled Promote meta: %+v", info)
+	}
+	rc, _, err := pub.Get(ctx, "public/live/large.bin")
+	if err != nil {
+		t.Fatalf("pub.Get: %v", err)
+	}
+	gotBytes, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if !bytes.Equal(gotBytes, payload) {
+		t.Fatalf("spooled payload mismatch: len=%d want=%d", len(gotBytes), len(payload))
+	}
+
+	// 1a. Honest oversized SrcMeta.SizeBytes > maxBytes fails fast BEFORE creating a temp file.
+	oversized := bytes.Repeat([]byte("Z"), 200) // > 128 max
+	if _, err := priv.Put(ctx, PutInput{
+		Key:         "private/stage/oversized.bin",
+		ContentType: "application/octet-stream",
+		Body:        bytes.NewReader(oversized),
+	}); err != nil {
+		t.Fatalf("priv.Put(oversized): %v", err)
+	}
+	mu.Lock()
+	spillsBeforeFastFail := len(createdTempPaths)
+	mu.Unlock()
+	if _, err := scoped.Promote(ctx, "private/stage/oversized.bin", "public/live/oversized.bin", ""); !errors.Is(err, ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge on fast-fail oversized source, got %v", err)
+	}
+	mu.Lock()
+	spillsAfterFastFail := len(createdTempPaths)
+	mu.Unlock()
+	if spillsAfterFastFail != spillsBeforeFastFail {
+		t.Fatalf("fast-fail on honest SizeBytes > maxBytes must not spill to disk: before=%d after=%d", spillsBeforeFastFail, spillsAfterFastFail)
+	}
+
+	// 1b. Unknown/spoofed SizeBytes=0 oversized stream caught during second io.Copy into temp file -> ErrObjectTooLarge + temp file removed.
+	unknownSizePriv := &customGetReaderStore{
+		Store: priv,
+		getFn: func(_ context.Context, key string) (io.ReadCloser, ObjectMeta, error) {
+			return io.NopCloser(bytes.NewReader(oversized)), ObjectMeta{
+				Key:         key,
+				ContentType: "application/octet-stream",
+				SizeBytes:   0, // unknown streaming length
+			}, nil
+		},
+	}
+	unknownScoped, err := NewScopedStore(pub, unknownSizePriv)
+	if err != nil {
+		t.Fatalf("NewScopedStore(unknownSize): %v", err)
+	}
+	unknownScoped.spoolThreshold = 16
+	unknownScoped.createTemp = scoped.createTemp
+	if _, err := unknownScoped.Promote(ctx, "private/stage/oversized-stream.bin", "public/live/oversized-stream.bin", ""); !errors.Is(err, ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge on spooled stream overflow, got %v", err)
+	}
+
+	// 1c. Unknown/spoofed SizeBytes=0 with maxBytes <= spoolThreshold caught in-memory (n > maxBytes) without spilling.
+	smallPub, _ := NewMemoryStore(WithMaxObjectBytes(16))
+	smallScoped, err := NewScopedStore(smallPub, unknownSizePriv)
+	if err != nil {
+		t.Fatalf("NewScopedStore(smallPub): %v", err)
+	}
+	smallScoped.spoolThreshold = 32
+	smallScoped.createTemp = scoped.createTemp
+	mu.Lock()
+	spillsBeforeInMem := len(createdTempPaths)
+	mu.Unlock()
+	if _, err := smallScoped.Promote(ctx, "private/stage/inmem-overflow.bin", "public/live/inmem-overflow.bin", ""); !errors.Is(err, ErrObjectTooLarge) {
+		t.Fatalf("expected ErrObjectTooLarge on in-memory overflow, got %v", err)
+	}
+	mu.Lock()
+	spillsAfterInMem := len(createdTempPaths)
+	mu.Unlock()
+	if spillsAfterInMem != spillsBeforeInMem {
+		t.Fatalf("in-memory overflow must not spill to disk: before=%d after=%d", spillsBeforeInMem, spillsAfterInMem)
+	}
+
+	// Verify every temp file created during spilling was cleanly deleted from disk.
+	mu.Lock()
+	paths := append([]string(nil), createdTempPaths...)
+	mu.Unlock()
+	if len(paths) < 3 {
+		t.Fatalf("expected at least 3 temp-file spills, got %d", len(paths))
+	}
+	for _, p := range paths {
+		if _, statErr := os.Stat(p); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("spooled temp file leaked on disk: %s (statErr=%v)", p, statErr)
+		}
+	}
+
+	// 2. Inject failure branches in spillPromoteToTemp (createTemp, Write, second io.Copy, Seek).
+	simCreateErr := errors.New("createTemp failed")
+	simWriteErr := errors.New("temp write failed")
+	simCopyErr := errors.New("stream read failed after spill")
+	simSeekErr := errors.New("temp seek failed")
+
+	if _, err := priv.Put(ctx, PutInput{
+		Key:         "private/stage/err.bin",
+		ContentType: "application/octet-stream",
+		Body:        bytes.NewReader(payload),
+	}); err != nil {
+		t.Fatalf("priv.Put(err): %v", err)
+	}
+
+	scoped.createTemp = func(string, string) (promoteSpoolFile, error) { return nil, simCreateErr }
+	if _, err := scoped.Promote(ctx, "private/stage/err.bin", "public/live/e1.bin", wantHex); !errors.Is(err, simCreateErr) {
+		t.Fatalf("expected simCreateErr, got %v", err)
+	}
+
+	wf := &fakeSpoolFile{name: "nonexistent-write", writeErr: simWriteErr}
+	scoped.createTemp = func(string, string) (promoteSpoolFile, error) { return wf, nil }
+	if _, err := scoped.Promote(ctx, "private/stage/err.bin", "public/live/e2.bin", wantHex); !errors.Is(err, simWriteErr) || !wf.closed {
+		t.Fatalf("expected simWriteErr with closed temp file, got err=%v closed=%v", err, wf.closed)
+	}
+
+	sf := &fakeSpoolFile{name: "nonexistent-seek", seekErr: simSeekErr}
+	scoped.createTemp = func(string, string) (promoteSpoolFile, error) { return sf, nil }
+	if _, err := scoped.Promote(ctx, "private/stage/err.bin", "public/live/e3.bin", wantHex); !errors.Is(err, simSeekErr) || !sf.closed {
+		t.Fatalf("expected simSeekErr with closed temp file, got err=%v closed=%v", err, sf.closed)
+	}
+
+	// Stream fails mid-body AFTER spilling initial bytes into temp file.
+	copyFailPriv := &customGetReaderStore{
+		Store: priv,
+		getFn: func(_ context.Context, key string) (io.ReadCloser, ObjectMeta, error) {
+			return &chunkErrReader{
+				chunks: [][]byte{bytes.Repeat([]byte("A"), 20)},
+				err:    simCopyErr,
+			}, ObjectMeta{Key: key, ContentType: "application/octet-stream"}, nil
+		},
+	}
+	copyFailScoped, _ := NewScopedStore(pub, copyFailPriv)
+	copyFailScoped.spoolThreshold = 16
+	cf := &fakeSpoolFile{name: "nonexistent-copy"}
+	copyFailScoped.createTemp = func(string, string) (promoteSpoolFile, error) { return cf, nil }
+	if _, err := copyFailScoped.Promote(ctx, "private/stage/chunk.bin", "public/live/e4.bin", wantHex); !errors.Is(err, simCopyErr) || !cf.closed {
+		t.Fatalf("expected simCopyErr with closed temp file, got err=%v closed=%v", err, cf.closed)
+	}
+
+	// 3. Concurrent spooled Promote calls under -race.
+	scoped.createTemp = defaultCreatePromoteTemp
+	var wg sync.WaitGroup
+	for i := range 8 {
+		src := "private/stage/conc-" + string(rune('a'+i)) + ".bin"
+		dst := "public/live/conc-" + string(rune('a'+i)) + ".bin"
+		_, _ = priv.Put(ctx, PutInput{Key: src, ContentType: "application/octet-stream", Body: bytes.NewReader(payload)})
+		wg.Add(1)
+		go func(srcKey, dstKey string) {
+			defer wg.Done()
+			if _, err := scoped.Promote(ctx, srcKey, dstKey, wantHex); err != nil {
+				t.Errorf("concurrent spooled Promote(%s): %v", srcKey, err)
+			}
+		}(src, dst)
+	}
+	wg.Wait()
 }

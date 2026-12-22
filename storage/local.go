@@ -323,6 +323,7 @@ var (
 	_ Copier              = (*LocalStore)(nil)
 	_ OptionCopier        = (*LocalStore)(nil)
 	_ VerifiedSHA256Store = (*LocalStore)(nil)
+	_ OptionPresignGetter = (*LocalStore)(nil)
 )
 
 // VerifiedSHA256 reports true because LocalStore computes SHA-256 directly
@@ -378,6 +379,12 @@ func (s *LocalStore) CopyWithOptions(ctx context.Context, srcKey, dstKey string,
 // PresignGet generates a deterministic HMAC-SHA256 presigned GET URL for downloading an object.
 func (s *LocalStore) PresignGet(ctx context.Context, key string, ttl time.Duration) (PresignedURL, error) {
 	return presignGet(ctx, s.baseURL, s.signingSecret, s.now, key, ttl)
+}
+
+// PresignGetWithOptions generates a deterministic HMAC-SHA256 presigned GET URL with
+// optional signed RFC 5987 response-content-disposition and response-content-type overrides.
+func (s *LocalStore) PresignGetWithOptions(ctx context.Context, key string, ttl time.Duration, opts PresignOptions) (PresignedURL, error) {
+	return presignGetWithOptions(ctx, s.baseURL, s.signingSecret, s.now, key, ttl, opts)
 }
 
 // PresignPut generates a deterministic HMAC-SHA256 presigned PUT URL bound to key, contentType, and expiration.

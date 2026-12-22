@@ -3,6 +3,7 @@
 package s3
 
 import (
+	"net/url"
 	"strings"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 
 // ScopedConfig configures a dual-bucket (or single-bucket shared) storage.ScopedStore
 // backed by S3-compatible buckets with optional tenant key prefixing, default Cache-Control
-// headers per scope, and single-RPC idempotent Delete.
+// headers per scope, presigned URL rewriting, and single-RPC idempotent Delete.
 type ScopedConfig struct {
 	PublicBucket        string
 	PrivateBucket       string
@@ -25,6 +26,7 @@ type ScopedConfig struct {
 	PublicCacheControl  string
 	PrivateCacheControl string
 	IdempotentDelete    bool
+	PresignURLRewriter  func(*url.URL) string
 }
 
 // NewScopedStore constructs a storage.ScopedStore backed by PublicBucket and PrivateBucket.
@@ -61,6 +63,9 @@ func buildScopedBaseOptions(cfg ScopedConfig) []Option {
 	}
 	if cfg.IdempotentDelete {
 		baseOpts = append(baseOpts, WithIdempotentDelete(true))
+	}
+	if cfg.PresignURLRewriter != nil {
+		baseOpts = append(baseOpts, WithPresignURLRewriter(cfg.PresignURLRewriter))
 	}
 	return baseOpts
 }

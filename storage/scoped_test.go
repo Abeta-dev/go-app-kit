@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -655,13 +657,423 @@ func TestScopedStore_Promote_CustomMaxObjectBytesProvider(t *testing.T) {
 		t.Fatalf("expected ErrObjectTooLarge on Copier Promote via MaxObjectBytes(), got %v", err)
 	}
 
-	// 3. Custom store returning <= 0 falls back safely to defaultMaxObjectBytes.
-	zeroLimitDst := &customLimitedStore{Store: dstMem, limit: 0}
-	scopedFallback, err := storage.NewScopedStore(zeroLimitDst, srcMem)
-	if err != nil {
-		t.Fatalf("NewScopedStore(fallback): %v", err)
+	// 3. Custom store returning <= 0 or math.MaxInt64 falls back safely to defaultMaxObjectBytes.
+	for _, limit := range []int64{0, math.MaxInt64} {
+		limitDst := &customLimitedStore{Store: dstMem, limit: limit}
+		scopedFallback, err := storage.NewScopedStore(limitDst, srcMem)
+		if err != nil {
+			t.Fatalf("NewScopedStore(fallback limit=%d): %v", limit, err)
+		}
+		if _, err := srcMem.Put(ctx, storage.PutInput{
+			Key:         "private/big.txt",
+			ContentType: "text/plain",
+			Body:        strings.NewReader("0123456789"),
+		}); err != nil {
+			t.Fatalf("Put(fallback): %v", err)
+		}
+		if _, err := scopedFallback.Promote(ctx, "private/big.txt", "public/fallback.txt", ""); err != nil {
+			t.Fatalf("expected fallback limit=%d to allow small object, got %v", limit, err)
+		}
 	}
-	if _, err := scopedFallback.Promote(ctx, "private/big.txt", "public/fallback.txt", ""); err != nil {
-		t.Fatalf("expected fallback limit to allow small object, got %v", err)
+}
+
+func TestPresignGetWithOptions_RFC5987NonASCII(t *testing.T) {
+	t.Parallel()
+
+	baseURL := "https://files.example.com"
+	secret := []byte("rfc5987-test-signing-secret")
+	key := "private/invoices/2026.pdf"
+	now := time.Now().UTC()
+
+	cases := []struct {
+		name           string
+		opts           storage.PresignOptions
+		wantASCIIPart  string
+		wantRFC5987Sub string
+	}{
+		{
+			name:           "accented latin attachment",
+			opts:           storage.PresignOptions{Filename: "résumé 2026.pdf", Attachment: true},
+			wantASCIIPart:  `attachment; filename="r_sum_ 2026.pdf"`,
+			wantRFC5987Sub: `filename*=UTF-8''r%C3%A9sum%C3%A9%202026.pdf`,
+		},
+		{
+			name:           "cjk attachment with path traversal and bidi stripped",
+			opts:           storage.PresignOptions{Filename: "../../dir/日本語レポート\u202e\r\n.pdf", Attachment: true},
+			wantASCIIPart:  `attachment; filename="_______.pdf"`,
+			wantRFC5987Sub: `filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E%E3%83%AC%E3%83%9D%E3%83%BC%E3%83%88.pdf`,
+		},
+		{
+			name:           "pure non-ascii without extension falls back to download",
+			opts:           storage.PresignOptions{Filename: "請求書", Attachment: true},
+			wantASCIIPart:  `attachment; filename="download"`,
+			wantRFC5987Sub: `filename*=UTF-8''%E8%AB%8B%E6%B1%82%E6%9B%B8`,
+		},
+		{
+			name:           "cyrillic inline filename",
+			opts:           storage.PresignOptions{Filename: "folder/фактура.pdf", Attachment: false},
+			wantASCIIPart:  `inline; filename="_______.pdf"`,
+			wantRFC5987Sub: `filename*=UTF-8''%D1%84%D0%B0%D0%BA%D1%82%D1%83%D1%80%D0%B0.pdf`,
+		},
+	}
+
+	memStore, err := storage.NewMemoryStore(
+		storage.WithBaseURL(baseURL),
+		storage.WithSigningSecret(secret),
+		storage.WithClock(func() time.Time { return now }),
+	)
+	if err != nil {
+		t.Fatalf("NewMemoryStore: %v", err)
+	}
+	localStore, err := storage.NewLocalStore(
+		t.TempDir(),
+		storage.WithLocalBaseURL(baseURL),
+		storage.WithLocalSigningSecret(secret),
+		storage.WithLocalClock(func() time.Time { return now }),
+	)
+	if err != nil {
+		t.Fatalf("NewLocalStore: %v", err)
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			signedURL, err := storage.PresignGetWithOptions(baseURL, key, 10*time.Minute, secret, tc.opts)
+			if err != nil {
+				t.Fatalf("PresignGetWithOptions: %v", err)
+			}
+			parsed, err := url.Parse(signedURL)
+			if err != nil {
+				t.Fatalf("url.Parse: %v", err)
+			}
+			disp := parsed.Query().Get("response-content-disposition")
+			if strings.Contains(disp, `\u`) || strings.ContainsAny(disp, "\r\n") {
+				t.Fatalf("disposition must emit RFC 5987 (never Go \\u escaping or CRLF): %q", disp)
+			}
+			if !strings.Contains(disp, tc.wantASCIIPart) || !strings.Contains(disp, tc.wantRFC5987Sub) {
+				t.Fatalf("unexpected RFC 5987 disposition: got %q want parts (%q, %q)", disp, tc.wantASCIIPart, tc.wantRFC5987Sub)
+			}
+			if err := storage.VerifyPresignedURL(baseURL, secret, signedURL, http.MethodGet, now); err != nil {
+				t.Fatalf("VerifyPresignedURL failed on RFC 5987 URL: %v", err)
+			}
+
+			memRes, err := memStore.PresignGetWithOptions(context.Background(), key, 10*time.Minute, tc.opts)
+			if err != nil || memRes.Method != http.MethodGet || memRes.Signature == "" {
+				t.Fatalf("MemoryStore.PresignGetWithOptions failed: %+v err=%v", memRes, err)
+			}
+			if err := memStore.VerifyPresignedURL(memRes.URL, http.MethodGet, now); err != nil {
+				t.Fatalf("MemoryStore.VerifyPresignedURL failed: %v", err)
+			}
+
+			locRes, err := localStore.PresignGetWithOptions(context.Background(), key, 10*time.Minute, tc.opts)
+			if err != nil || locRes.Method != http.MethodGet || locRes.Signature == "" {
+				t.Fatalf("LocalStore.PresignGetWithOptions failed: %+v err=%v", locRes, err)
+			}
+			if err := localStore.VerifyPresignedURL(locRes.URL, http.MethodGet, now); err != nil {
+				t.Fatalf("LocalStore.VerifyPresignedURL failed: %v", err)
+			}
+		})
+	}
+
+	// Degenerate/traversal/separator-only filenames must NEVER fabricate filename="download".
+	for _, junk := range []string{"...", "dir/...", "'''", " . ", "\u2028", "\u2029", `../../"';`} {
+		attURL, err := storage.PresignGetWithOptions(baseURL, key, 10*time.Minute, secret, storage.PresignOptions{
+			Filename:   junk,
+			Attachment: true,
+		})
+		if err != nil {
+			t.Fatalf("PresignGetWithOptions(attachment junk %q): %v", junk, err)
+		}
+		attParsed, _ := url.Parse(attURL)
+		if got := attParsed.Query().Get("response-content-disposition"); got != "attachment" {
+			t.Fatalf("junk attachment %q must emit bare 'attachment', got %q", junk, got)
+		}
+		if err := storage.VerifyPresignedURL(baseURL, secret, attURL, http.MethodGet, now); err != nil {
+			t.Fatalf("VerifyPresignedURL(junk attachment %q): %v", junk, err)
+		}
+
+		inlineURL, err := storage.PresignGetWithOptions(baseURL, key, 10*time.Minute, secret, storage.PresignOptions{
+			Filename:   junk,
+			Attachment: false,
+		})
+		if err != nil {
+			t.Fatalf("PresignGetWithOptions(inline junk %q): %v", junk, err)
+		}
+		inlineParsed, _ := url.Parse(inlineURL)
+		if got := inlineParsed.Query().Get("response-content-disposition"); got != "" {
+			t.Fatalf("junk inline %q must omit disposition, got %q", junk, got)
+		}
+		if err := storage.VerifyPresignedURL(baseURL, secret, inlineURL, http.MethodGet, now); err != nil {
+			t.Fatalf("VerifyPresignedURL(junk inline %q): %v", junk, err)
+		}
+	}
+
+	// VerifyPresignedURL rejects BiDi and Unicode line/paragraph separators in response override query params.
+	for _, badOverride := range []string{"text/plain\u202e", "text/plain\u2028", "text/plain\u2029"} {
+		badURL := fmt.Sprintf("%s/%s?expires=%d&sig=%s&response-content-type=%s",
+			baseURL, key, now.Add(time.Minute).Unix(), strings.Repeat("a", 64), url.QueryEscape(badOverride))
+		if err := storage.VerifyPresignedURL(baseURL, secret, badURL, http.MethodGet, now); !errors.Is(err, storage.ErrInvalidSignature) {
+			t.Fatalf("VerifyPresignedURL must reject unsafe override %q with ErrInvalidSignature, got %v", badOverride, err)
+		}
+	}
+}
+
+type minimalStoreOnly struct {
+	base storage.Store
+}
+
+func (m minimalStoreOnly) Put(ctx context.Context, in storage.PutInput) (storage.ObjectMeta, error) {
+	return m.base.Put(ctx, in)
+}
+func (m minimalStoreOnly) Get(ctx context.Context, key string) (io.ReadCloser, storage.ObjectMeta, error) {
+	return m.base.Get(ctx, key)
+}
+func (m minimalStoreOnly) Head(ctx context.Context, key string) (storage.ObjectMeta, error) {
+	return m.base.Head(ctx, key)
+}
+func (m minimalStoreOnly) Delete(ctx context.Context, key string) error {
+	return m.base.Delete(ctx, key)
+}
+func (m minimalStoreOnly) PresignGet(ctx context.Context, key string, ttl time.Duration) (storage.PresignedURL, error) {
+	return m.base.PresignGet(ctx, key, ttl)
+}
+func (m minimalStoreOnly) PresignPut(ctx context.Context, key, contentType string, ttl time.Duration) (storage.PresignedURL, error) {
+	return m.base.PresignPut(ctx, key, contentType, ttl)
+}
+
+type richPresignStore struct {
+	storage.Store
+	tag           string
+	lastGetOpts   storage.PresignOptions
+	lastPutOpts   storage.PresignPutOptions
+	lastPutLen    int64
+	lastPostRange [2]int64
+}
+
+func (r *richPresignStore) PresignGetWithOptions(_ context.Context, key string, ttl time.Duration, opts storage.PresignOptions) (storage.PresignedURL, error) {
+	r.lastGetOpts = opts
+	return storage.PresignedURL{
+		URL:       "https://" + r.tag + ".example.com/" + key + "?get=1",
+		Method:    http.MethodGet,
+		ExpiresAt: time.Now().UTC().Add(ttl),
+		Signature: "sig-get-" + r.tag,
+	}, nil
+}
+
+func (r *richPresignStore) PresignPutWithLength(_ context.Context, key, contentType string, contentLength int64, ttl time.Duration) (storage.PresignedRequest, error) {
+	r.lastPutLen = contentLength
+	return storage.PresignedRequest{
+		URL:       "https://" + r.tag + ".example.com/" + key + "?putlen=1",
+		Method:    http.MethodPut,
+		ExpiresAt: time.Now().UTC().Add(ttl),
+		Signature: "sig-putlen-" + r.tag,
+		Headers:   map[string]string{"Content-Type": contentType},
+	}, nil
+}
+
+func (r *richPresignStore) PresignPutWithOptions(_ context.Context, key string, ttl time.Duration, opts storage.PresignPutOptions) (storage.PresignedRequest, error) {
+	r.lastPutOpts = opts
+	return storage.PresignedRequest{
+		URL:       "https://" + r.tag + ".example.com/" + key + "?putopts=1",
+		Method:    http.MethodPut,
+		ExpiresAt: time.Now().UTC().Add(ttl),
+		Signature: "sig-putopts-" + r.tag,
+		Headers:   map[string]string{"Content-Type": opts.ContentType, "Cache-Control": opts.CacheControl},
+	}, nil
+}
+
+func (r *richPresignStore) PresignPost(_ context.Context, key, contentType string, minBytes, maxBytes int64, ttl time.Duration) (storage.PresignedPost, error) {
+	r.lastPostRange = [2]int64{minBytes, maxBytes}
+	return storage.PresignedPost{
+		URL:       "https://" + r.tag + ".example.com/post",
+		FormData:  map[string]string{"key": key, "Content-Type": contentType},
+		ExpiresAt: time.Now().UTC().Add(ttl),
+	}, nil
+}
+
+type bridgePresignStore struct {
+	storage.Store
+	tag     string
+	headers map[string]string
+	form    map[string]string
+	err     error
+}
+
+func (b *bridgePresignStore) PresignPutLengthRequest(_ context.Context, key, _ string, _ int64, ttl time.Duration) (storage.PresignedURL, map[string]string, error) {
+	if b.err != nil {
+		return storage.PresignedURL{}, nil, b.err
+	}
+	return storage.PresignedURL{
+		URL:       "https://" + b.tag + ".bridge.example.com/" + key,
+		Method:    http.MethodPut,
+		ExpiresAt: time.Now().UTC().Add(ttl),
+		Signature: "bridge-len",
+	}, b.headers, nil
+}
+
+func (b *bridgePresignStore) PresignPutOptionRequest(_ context.Context, key, _ string, _ int64, _ string, _ bool, ttl time.Duration) (storage.PresignedURL, map[string]string, error) {
+	if b.err != nil {
+		return storage.PresignedURL{}, nil, b.err
+	}
+	return storage.PresignedURL{
+		URL:       "https://" + b.tag + ".bridge.example.com/" + key + "?opts=1",
+		Method:    http.MethodPut,
+		ExpiresAt: time.Now().UTC().Add(ttl),
+		Signature: "bridge-opts",
+	}, b.headers, nil
+}
+
+func (b *bridgePresignStore) PresignPostForm(_ context.Context, _ string, _ string, _, _ int64, ttl time.Duration) (string, map[string]string, time.Time, error) {
+	if b.err != nil {
+		return "", nil, time.Time{}, b.err
+	}
+	return "https://" + b.tag + ".bridge.example.com/post", b.form, time.Now().UTC().Add(ttl), nil
+}
+
+func TestScopedStore_PresignForwardingAndUnsupported(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+
+	memPub, _ := storage.NewMemoryStore(storage.WithBaseURL("https://pub.local"), storage.WithSigningSecret([]byte("sec-pub")))
+	memPriv, _ := storage.NewMemoryStore(storage.WithBaseURL("https://priv.local"), storage.WithSigningSecret([]byte("sec-priv")))
+
+	// 1. Minimal Store without optional presign capabilities returns ErrUnsupportedOperation.
+	unsupported, err := storage.NewScopedStore(minimalStoreOnly{base: memPub}, minimalStoreOnly{base: memPriv})
+	if err != nil {
+		t.Fatalf("NewScopedStore(minimal): %v", err)
+	}
+	if _, err := unsupported.PresignGetWithOptions(ctx, "public/a.pdf", time.Minute, storage.PresignOptions{}); !errors.Is(err, storage.ErrUnsupportedOperation) {
+		t.Fatalf("expected ErrUnsupportedOperation for PresignGetWithOptions, got %v", err)
+	}
+	if _, err := unsupported.PresignPutWithLength(ctx, "private/a.pdf", "application/pdf", 128, time.Minute); !errors.Is(err, storage.ErrUnsupportedOperation) {
+		t.Fatalf("expected ErrUnsupportedOperation for PresignPutWithLength, got %v", err)
+	}
+	if _, err := unsupported.PresignPutWithOptions(ctx, "private/a.pdf", time.Minute, storage.PresignPutOptions{ContentType: "application/pdf"}); !errors.Is(err, storage.ErrUnsupportedOperation) {
+		t.Fatalf("expected ErrUnsupportedOperation for PresignPutWithOptions, got %v", err)
+	}
+	if _, err := unsupported.PresignPost(ctx, "private/a.pdf", "application/pdf", 1, 128, time.Minute); !errors.Is(err, storage.ErrUnsupportedOperation) {
+		t.Fatalf("expected ErrUnsupportedOperation for PresignPost, got %v", err)
+	}
+
+	// Canceled context and scope violation checks across all 4 forwarding methods.
+	if _, err := unsupported.PresignGetWithOptions(canceled, "public/a.pdf", time.Minute, storage.PresignOptions{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PresignGetWithOptions canceled: %v", err)
+	}
+	if _, err := unsupported.PresignGetWithOptions(ctx, "unscoped/a.pdf", time.Minute, storage.PresignOptions{}); !errors.Is(err, storage.ErrScopeViolation) {
+		t.Fatalf("PresignGetWithOptions scope: %v", err)
+	}
+	if _, err := unsupported.PresignPutWithLength(canceled, "public/a.pdf", "text/plain", 10, time.Minute); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PresignPutWithLength canceled: %v", err)
+	}
+	if _, err := unsupported.PresignPutWithLength(ctx, "unscoped/a.pdf", "text/plain", 10, time.Minute); !errors.Is(err, storage.ErrScopeViolation) {
+		t.Fatalf("PresignPutWithLength scope: %v", err)
+	}
+	if _, err := unsupported.PresignPutWithOptions(canceled, "public/a.pdf", time.Minute, storage.PresignPutOptions{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PresignPutWithOptions canceled: %v", err)
+	}
+	if _, err := unsupported.PresignPutWithOptions(ctx, "unscoped/a.pdf", time.Minute, storage.PresignPutOptions{}); !errors.Is(err, storage.ErrScopeViolation) {
+		t.Fatalf("PresignPutWithOptions scope: %v", err)
+	}
+	if _, err := unsupported.PresignPost(canceled, "public/a.pdf", "text/plain", 1, 10, time.Minute); !errors.Is(err, context.Canceled) {
+		t.Fatalf("PresignPost canceled: %v", err)
+	}
+	if _, err := unsupported.PresignPost(ctx, "unscoped/a.pdf", "text/plain", 1, 10, time.Minute); !errors.Is(err, storage.ErrScopeViolation) {
+		t.Fatalf("PresignPost scope: %v", err)
+	}
+	// Boundary TTL <= 0 and invalid CacheControl fail closed before delegation.
+	if _, err := unsupported.PresignGetWithOptions(ctx, "public/a.pdf", 0, storage.PresignOptions{}); !errors.Is(err, storage.ErrInvalidExpiry) {
+		t.Fatalf("PresignGetWithOptions ttl<=0: %v", err)
+	}
+	if _, err := unsupported.PresignPutWithLength(ctx, "public/a.pdf", "text/plain", 10, 0); !errors.Is(err, storage.ErrInvalidExpiry) {
+		t.Fatalf("PresignPutWithLength ttl<=0: %v", err)
+	}
+	if _, err := unsupported.PresignPutWithOptions(ctx, "public/a.pdf", 0, storage.PresignPutOptions{ContentType: "text/plain"}); !errors.Is(err, storage.ErrInvalidExpiry) {
+		t.Fatalf("PresignPutWithOptions ttl<=0: %v", err)
+	}
+	if _, err := unsupported.PresignPutWithOptions(ctx, "public/a.pdf", time.Minute, storage.PresignPutOptions{ContentType: "text/plain", CacheControl: "bad\r\nheader"}); !errors.Is(err, storage.ErrInvalidCacheControl) {
+		t.Fatalf("PresignPutWithOptions invalid CacheControl: %v", err)
+	}
+	if _, err := unsupported.PresignPost(ctx, "public/a.pdf", "text/plain", 1, 10, -time.Second); !errors.Is(err, storage.ErrInvalidExpiry) {
+		t.Fatalf("PresignPost ttl<=0: %v", err)
+	}
+
+	// 2. Typed capability interfaces delegate to matching scope store (public vs private).
+	pubRich := &richPresignStore{Store: memPub, tag: "pub"}
+	privRich := &richPresignStore{Store: memPriv, tag: "priv"}
+	scopedRich, err := storage.NewScopedStore(pubRich, privRich)
+	if err != nil {
+		t.Fatalf("NewScopedStore(rich): %v", err)
+	}
+
+	getURL, err := scopedRich.PresignGetWithOptions(ctx, "public/doc.pdf", 5*time.Minute, storage.PresignOptions{Filename: "résumé.pdf", Attachment: true})
+	if err != nil || !strings.HasPrefix(getURL.URL, "https://pub.example.com/") || pubRich.lastGetOpts.Filename != "résumé.pdf" {
+		t.Fatalf("unexpected PresignGetWithOptions delegation: %+v err=%v", getURL, err)
+	}
+	putLenReq, err := scopedRich.PresignPutWithLength(ctx, "private/u.bin", "application/octet-stream", 4096, 5*time.Minute)
+	if err != nil || !strings.HasPrefix(putLenReq.URL, "https://priv.example.com/") || privRich.lastPutLen != 4096 {
+		t.Fatalf("unexpected PresignPutWithLength delegation: %+v err=%v", putLenReq, err)
+	}
+	putOptReq, err := scopedRich.PresignPutWithOptions(ctx, "public/img.webp", 5*time.Minute, storage.PresignPutOptions{
+		ContentType:             "image/webp",
+		ContentLength:           2048,
+		CacheControl:            "public, max-age=3600",
+		OmitContentLengthHeader: true,
+	})
+	if err != nil || !strings.HasPrefix(putOptReq.URL, "https://pub.example.com/") || !pubRich.lastPutOpts.OmitContentLengthHeader {
+		t.Fatalf("unexpected PresignPutWithOptions delegation: %+v err=%v", putOptReq, err)
+	}
+	postForm, err := scopedRich.PresignPost(ctx, "private/upload.pdf", "application/pdf", 1, 8192, 5*time.Minute)
+	if err != nil || postForm.URL != "https://priv.example.com/post" || privRich.lastPostRange != [2]int64{1, 8192} {
+		t.Fatalf("unexpected PresignPost delegation: %+v err=%v", postForm, err)
+	}
+
+	// 3. Structural bridge delegation (for optional submodules compiled against earlier root releases).
+	bridgeHeaders := map[string]string{"Content-Type": "image/webp"}
+	bridgeForm := map[string]string{"key": "private/upload.webp"}
+	pubBridge := &bridgePresignStore{Store: memPub, tag: "pub", headers: bridgeHeaders, form: bridgeForm}
+	privBridge := &bridgePresignStore{Store: memPriv, tag: "priv", headers: bridgeHeaders, form: bridgeForm}
+	scopedBridge, err := storage.NewScopedStore(pubBridge, privBridge)
+	if err != nil {
+		t.Fatalf("NewScopedStore(bridge): %v", err)
+	}
+	bLen, err := scopedBridge.PresignPutWithLength(ctx, "public/a.webp", "image/webp", 512, time.Minute)
+	if err != nil || bLen.Signature != "bridge-len" || bLen.Headers["Content-Type"] != "image/webp" {
+		t.Fatalf("bridge PresignPutWithLength: %+v err=%v", bLen, err)
+	}
+	bLen.Headers["Content-Type"] = "mutated"
+	if bridgeHeaders["Content-Type"] != "image/webp" {
+		t.Fatalf("bridge headers were not defensively cloned")
+	}
+
+	bOpts, err := scopedBridge.PresignPutWithOptions(ctx, "private/a.webp", time.Minute, storage.PresignPutOptions{
+		ContentType:             "image/webp",
+		ContentLength:           512,
+		OmitContentLengthHeader: true,
+	})
+	if err != nil || bOpts.Signature != "bridge-opts" {
+		t.Fatalf("bridge PresignPutWithOptions: %+v err=%v", bOpts, err)
+	}
+
+	bPost, err := scopedBridge.PresignPost(ctx, "private/a.webp", "image/webp", 1, 512, time.Minute)
+	if err != nil || bPost.URL != "https://priv.bridge.example.com/post" || bPost.FormData["key"] != "private/upload.webp" {
+		t.Fatalf("bridge PresignPost: %+v err=%v", bPost, err)
+	}
+	bPost.FormData["key"] = "mutated"
+	if bridgeForm["key"] != "private/upload.webp" {
+		t.Fatalf("bridge formData was not defensively cloned")
+	}
+
+	// Bridge error propagation.
+	bridgeErr := errors.New("bridge backend failed")
+	privBridge.err = bridgeErr
+	if _, err := scopedBridge.PresignPutWithLength(ctx, "private/a.webp", "image/webp", 10, time.Minute); !errors.Is(err, bridgeErr) {
+		t.Fatalf("expected bridgeErr on PresignPutWithLength, got %v", err)
+	}
+	if _, err := scopedBridge.PresignPutWithOptions(ctx, "private/a.webp", time.Minute, storage.PresignPutOptions{ContentType: "image/webp"}); !errors.Is(err, bridgeErr) {
+		t.Fatalf("expected bridgeErr on PresignPutWithOptions, got %v", err)
+	}
+	if _, err := scopedBridge.PresignPost(ctx, "private/a.webp", "image/webp", 1, 10, time.Minute); !errors.Is(err, bridgeErr) {
+		t.Fatalf("expected bridgeErr on PresignPost, got %v", err)
 	}
 }
