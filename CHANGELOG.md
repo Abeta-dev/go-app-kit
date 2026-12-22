@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- avscan: Required `clamd`'s mandatory NUL (`\x00`) framing terminator before `io.EOF` in `readClamResponse` for `zPING` and `zINSTREAM` replies, failing closed with `ErrScannerUnavailable` (wrapping `io.ErrUnexpectedEOF`) on truncated or premature-EOF daemon connections instead of falsely accepting unterminated responses as clean or misclassifying immediate EOF as `ErrInvalidResponse`, and avoided double-wrapping `ErrScannerUnavailable` in `classifyTransportErr`.
+
 ## [0.19.0] - 2026-12-21
 
 ### Added
