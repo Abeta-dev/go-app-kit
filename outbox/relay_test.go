@@ -3,6 +3,7 @@ package outbox_test
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -663,4 +664,188 @@ func (s *batchShutdownStore) MarkFailed(context.Context, uuid.UUID, string, time
 func (s *batchShutdownStore) Reschedule(_ context.Context, id uuid.UUID, _ time.Time, _ string, _ ...uuid.UUID) error {
 	s.rescheduled = append(s.rescheduled, id)
 	return nil
+}
+
+func TestRelay_BackoffFunc_CustomScheduleNegativeClampingAndNilDefault(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Custom fixed retry schedule [5m, 15m, 60m] receives 0-based RetryCount on each failure
+	schedule := []time.Duration{5 * time.Minute, 15 * time.Minute, 60 * time.Minute}
+	var observedAttempts []int
+
+	store := newMockStore()
+	evt, err := outbox.NewEvent("Notification", "NTF-1", "EmailRequested", map[string]string{"id": "1"}, 5)
+	require.NoError(t, err)
+	require.NoError(t, store.Enqueue(ctx, *evt))
+
+	relay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore: store,
+		Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+			return errors.New("provider 503")
+		}),
+		BackoffFunc: func(attempt int) time.Duration {
+			observedAttempts = append(observedAttempts, attempt)
+			return schedule[min(attempt, len(schedule)-1)]
+		},
+	})
+	require.NoError(t, err)
+
+	for i, wantDelay := range schedule {
+		before := time.Now().UTC()
+		count, procErr := relay.ProcessBatch(ctx)
+		after := time.Now().UTC()
+		require.NoError(t, procErr)
+		assert.Equal(t, 1, count)
+
+		store.mu.Lock()
+		failed := store.failedEvents[evt.ID]
+		store.mu.Unlock()
+
+		assert.False(t, failed.finalFail, "attempt %d must remain retryable", i)
+		assert.False(t, failed.nextRetry.Before(before.Add(wantDelay)), "attempt %d nextRetry %v must be >= %v", i, failed.nextRetry, before.Add(wantDelay))
+		assert.False(t, failed.nextRetry.After(after.Add(wantDelay)), "attempt %d nextRetry %v must be <= %v", i, failed.nextRetry, after.Add(wantDelay))
+	}
+	assert.Equal(t, []int{0, 1, 2}, observedAttempts)
+
+	// 2. Negative and zero BackoffFunc return values clamp to 0; negative RetryCount clamps attempt to 0
+	negStore := newMockStore()
+	negEvt, err := outbox.NewEvent("Notification", "NTF-2", "EmailRequested", map[string]string{"id": "2"}, 5)
+	require.NoError(t, err)
+	negEvt.RetryCount = -2
+	require.NoError(t, negStore.Enqueue(ctx, *negEvt))
+
+	var clampedAttempt int
+	negRelay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore: negStore,
+		Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+			return errors.New("transient error")
+		}),
+		BackoffFunc: func(attempt int) time.Duration {
+			clampedAttempt = attempt
+			return -30 * time.Second
+		},
+	})
+	require.NoError(t, err)
+
+	beforeNeg := time.Now().UTC()
+	count, err := negRelay.ProcessBatch(ctx)
+	afterNeg := time.Now().UTC()
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	assert.Equal(t, 0, clampedAttempt, "negative RetryCount must clamp to attempt 0")
+
+	negStore.mu.Lock()
+	negFailed := negStore.failedEvents[negEvt.ID]
+	negStore.mu.Unlock()
+	assert.False(t, negFailed.nextRetry.Before(beforeNeg), "negative backoff must clamp to 0, not schedule in the past")
+	assert.False(t, negFailed.nextRetry.After(afterNeg.Add(time.Second)), "clamped 0 backoff must schedule immediately")
+
+	// 3. Nil BackoffFunc preserves default BackoffWithJitter behavior
+	defStore := newMockStore()
+	defEvt, err := outbox.NewEvent("Notification", "NTF-3", "EmailRequested", map[string]string{"id": "3"}, 5)
+	require.NoError(t, err)
+	require.NoError(t, defStore.Enqueue(ctx, *defEvt))
+
+	defRelay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore:  defStore,
+		BackoffBase: 50 * time.Millisecond,
+		BackoffMax:  200 * time.Millisecond,
+		Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+			return errors.New("transient default error")
+		}),
+	})
+	require.NoError(t, err)
+
+	beforeDef := time.Now().UTC()
+	count, err = defRelay.ProcessBatch(ctx)
+	afterDef := time.Now().UTC()
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+
+	defStore.mu.Lock()
+	defFailed := defStore.failedEvents[defEvt.ID]
+	defStore.mu.Unlock()
+	assert.False(t, defFailed.nextRetry.Before(beforeDef))
+	assert.False(t, defFailed.nextRetry.After(afterDef.Add(200*time.Millisecond)))
+
+	// 4. Panicking BackoffFunc recovers cleanly and falls back to BackoffWithJitter
+	panicStore := newMockStore()
+	panicEvt, err := outbox.NewEvent("Notification", "NTF-4", "EmailRequested", map[string]string{"id": "4"}, 5)
+	require.NoError(t, err)
+	require.NoError(t, panicStore.Enqueue(ctx, *panicEvt))
+
+	panicRelay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore:  panicStore,
+		BackoffBase: 50 * time.Millisecond,
+		BackoffMax:  200 * time.Millisecond,
+		Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+			return errors.New("transient panic test error")
+		}),
+		BackoffFunc: func(int) time.Duration {
+			panic("slice index out of range")
+		},
+	})
+	require.NoError(t, err)
+	beforePanic := time.Now().UTC()
+	count, err = panicRelay.ProcessBatch(ctx)
+	afterPanic := time.Now().UTC()
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	panicStore.mu.Lock()
+	panicFailed := panicStore.failedEvents[panicEvt.ID]
+	panicStore.mu.Unlock()
+	assert.False(t, panicFailed.finalFail)
+	assert.False(t, panicFailed.nextRetry.Before(beforePanic))
+	assert.False(t, panicFailed.nextRetry.After(afterPanic.Add(200*time.Millisecond)))
+
+	// 5. Extreme BackoffFunc overflow (math.MaxInt64) clamps to 30-day safety ceiling
+	maxStore := newMockStore()
+	maxEvt, err := outbox.NewEvent("Notification", "NTF-5", "EmailRequested", map[string]string{"id": "5"}, 5)
+	require.NoError(t, err)
+	require.NoError(t, maxStore.Enqueue(ctx, *maxEvt))
+
+	maxRelay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore: maxStore,
+		Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+			return errors.New("transient overflow test error")
+		}),
+		BackoffFunc: func(int) time.Duration {
+			return time.Duration(math.MaxInt64)
+		},
+	})
+	require.NoError(t, err)
+	beforeMax := time.Now().UTC()
+	count, err = maxRelay.ProcessBatch(ctx)
+	afterMax := time.Now().UTC()
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	maxStore.mu.Lock()
+	maxFailed := maxStore.failedEvents[maxEvt.ID]
+	maxStore.mu.Unlock()
+	const wantCap = 30 * 24 * time.Hour
+	assert.False(t, maxFailed.nextRetry.Before(beforeMax.Add(wantCap)))
+	assert.False(t, maxFailed.nextRetry.After(afterMax.Add(wantCap)))
+
+	// 6. Terminal dead-letter failures (poison pill / max retries exhausted) skip calling BackoffFunc
+	termStore := newMockStore()
+	termEvt, err := outbox.NewEvent("Notification", "NTF-6", "EmailRequested", map[string]string{"id": "6"}, 1)
+	require.NoError(t, err)
+	require.NoError(t, termStore.Enqueue(ctx, *termEvt))
+
+	calledOnTerminal := false
+	termRelay, err := outbox.NewRelay(outbox.RelayConfig{
+		RelayStore: termStore,
+		Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+			return errors.New("terminal failure")
+		}),
+		BackoffFunc: func(int) time.Duration {
+			calledOnTerminal = true
+			return time.Minute
+		},
+	})
+	require.NoError(t, err)
+	count, err = termRelay.ProcessBatch(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	assert.False(t, calledOnTerminal, "BackoffFunc must not be invoked on terminal dead-letter failures")
 }

@@ -27,7 +27,7 @@ Guaranteed at-least-once domain event delivery eliminating the dual-write proble
 1. **Transactional Atomicity (`outbox/pgstore.DBOperator`)**: `pgstore.Store.Insert` accepts an abstract `DBOperator`, allowing developers to pass an active `pgx.Tx` transaction. If the business entity write rolls back, the outbox event rolls back with it—guaranteeing zero phantom events.
 2. **Non-Blocking Horizontal Concurrency (`FOR UPDATE SKIP LOCKED`)**: Polling queries execute `SELECT ... FOR UPDATE SKIP LOCKED ORDER BY status ASC, next_retry_at ASC, created_at ASC LIMIT $1`. Multiple workers across horizontally scaled microservice pods poll concurrently without lock contention, thread starvation, or duplicate event processing.
 3. **High-Efficiency Composite Index (`idx_outbox_poll`)**: Provided DDL defines `CREATE INDEX idx_outbox_poll ON outbox_events (status, next_retry_at, created_at)`. As processed and historical events accumulate to millions of records, the composite index eliminates slow table sequential scans and ensures sub-millisecond polling queries.
-4. **Jittered Exponential Backoff & Dead-Lettering**: Failed deliveries calculate the next attempt timestamp (`next_retry_at`) using full-jitter exponential backoff to prevent thundering herds on downstream services. When `max_retries` is reached or when a non-retryable poison pill error (e.g. malformed JSON or schema validation error) is encountered, the record is immediately moved to `StatusDeadLetter` (`"dead_letter"`) and `last_error` is preserved for operational alerting.
+4. **Jittered Exponential or Custom Schedule Backoff & Dead-Lettering**: Failed deliveries calculate the next attempt timestamp (`next_retry_at`) using full-jitter exponential backoff by default, or a caller-provided `RelayConfig.BackoffFunc` (for example, a fixed retry schedule `[5m, 15m, 60m]` loaded from runtime settings, clamping negative durations to `0`). When `max_retries` is reached or when a non-retryable poison pill error (e.g. malformed JSON or schema validation error) is encountered, the record is immediately moved to `StatusDeadLetter` (`"dead_letter"`) and `last_error` is preserved for operational alerting.
 5. **Decoupled Transport (`Publisher` Interface)**: Senders implement a one-method interface (`Publish(ctx context.Context, event Event) error`), allowing teams to publish to any message broker or inline test function with zero coupling.
 
 ---
@@ -212,6 +212,8 @@ func main() {
         PollInterval: 500 * time.Millisecond,
         BackoffBase:  1 * time.Second,
         BackoffMax:   30 * time.Second,
+        // Optional BackoffFunc overrides BackoffWithJitter when non-nil (negative durations clamp to 0):
+        // BackoffFunc: func(attempt int) time.Duration { ... },
         Concurrency:  4, // 4 parallel worker goroutines with FOR UPDATE SKIP LOCKED
         RelayStore:   outboxStore,
         Publisher: outbox.PublisherFunc(func(ctx context.Context, e outbox.Event) error {
