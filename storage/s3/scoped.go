@@ -28,12 +28,12 @@ type ScopedConfig struct {
 }
 
 // NewScopedStore constructs a storage.ScopedStore backed by PublicBucket and PrivateBucket.
-// Both backing *Store instances share the same underlying S3 client, so storage.ScopedStore.Promote
-// executes a zero-RAM server-side S3 CopyObject across both shared-bucket and dual-bucket
-// configurations when expectedSHA256 is empty (on github.com/abeta-dev/go-app-kit >= v0.19.0 via
-// CrossBucketCopier; same-bucket with identical Cache-Control also shares a single *Store instance
-// for Copier fast-path parity; non-empty expectedSHA256 falls back to bounded streaming SHA-256
-// verification because S3 user metadata is never trusted as a verified digest).
+// Distinct public and private *Store instances are always constructed over the shared S3
+// client so storage.ScopedStore.Promote executes a zero-RAM server-side S3 CopyObject via
+// CrossBucketCopier across both shared-bucket and dual-bucket configurations when
+// expectedSHA256 is empty, while enforcing strict cross-scope Cache-Control isolation
+// (non-empty expectedSHA256 falls back to bounded streaming SHA-256 verification because
+// S3 user metadata is never trusted as a verified digest).
 //
 // When TenantPrefix is non-empty, every key in both buckets is namespaced under TenantPrefix,
 // and PublicBaseURL (when set) has the normalized, path-escaped TenantPrefix appended so
@@ -83,6 +83,8 @@ func buildScopedRouterOptions(cfg ScopedConfig, keyPrefix string) []storage.Scop
 	return scopedOpts
 }
 
+const defaultPrivateCacheControl = "private, no-store"
+
 func newScopedStoreWithAPI(api objectAPI, cfg ScopedConfig) (*storage.ScopedStore, error) {
 	pubCC, err := validateCacheControl(cfg.PublicCacheControl)
 	if err != nil {
@@ -91,6 +93,9 @@ func newScopedStoreWithAPI(api objectAPI, cfg ScopedConfig) (*storage.ScopedStor
 	privCC, err := validateCacheControl(cfg.PrivateCacheControl)
 	if err != nil {
 		return nil, err
+	}
+	if privCC == "" {
+		privCC = defaultPrivateCacheControl
 	}
 
 	baseOpts := buildScopedBaseOptions(cfg)
@@ -106,16 +111,11 @@ func newScopedStoreWithAPI(api objectAPI, cfg ScopedConfig) (*storage.ScopedStor
 		return nil, err
 	}
 
-	privStore := pubStore
-	if privBucket != pubBucket || privCC != pubCC {
-		privOpts := append([]Option(nil), baseOpts...)
-		if privCC != "" {
-			privOpts = append(privOpts, WithDefaultCacheControl(privCC))
-		}
-		privStore, err = newStoreWithAPI(api, privBucket, privOpts...)
-		if err != nil {
-			return nil, err
-		}
+	privOpts := append([]Option(nil), baseOpts...)
+	privOpts = append(privOpts, WithDefaultCacheControl(privCC))
+	privStore, err := newStoreWithAPI(api, privBucket, privOpts...)
+	if err != nil {
+		return nil, err
 	}
 
 	return storage.NewScopedStore(pubStore, privStore, buildScopedRouterOptions(cfg, pubStore.keyPrefix)...)

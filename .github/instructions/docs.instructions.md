@@ -9,7 +9,7 @@ applyTo: "{README.md,AGENTS.md,CHANGELOG.md,SECURITY.md,llms.txt,docs/**}"
 2. **Release Version & Companion Consistency**:
    - Keep the canonical release version from `CHANGELOG.md` synchronized across `README.md`, `AGENTS.md`, `llms.txt`, `docs/llms.txt`, `docs/index.html`, `docs/ARCHITECTURE.md`, `docs/FLOWS.md`, `docs/CODEGRAPH.md`, and `docs/VERSIONING.md`.
    - Keep `SECURITY.md` aligned so only the active minor series (`0.19.x` for `v0.19.0`) is marked `Active / Current`.
-   - Maintain single-version companion references across canonical docs and portal (`go-libs v0.17.0`, `go-fintech-india v0.12.0`, `cloud-native-observability v0.7.0`).
+   - Maintain single-version companion references across canonical docs and portal (`go-libs v0.18.0`, `go-fintech-india v0.13.0`, `cloud-native-observability v0.7.0`).
    - Keep the Go baseline strictly at **Go `1.26.0`** — never cite older Go toolchains in any `.md` file (`./scripts/check_version.sh` rejects outdated Go versions).
 3. **`CHANGELOG.md` Symbol Truth Gate**:
    - `./scripts/verify_changelog_symbols.sh` verifies every backticked Go symbol under `### Added` against non-test `.go` files.

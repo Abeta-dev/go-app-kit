@@ -124,7 +124,10 @@ type OptionCopier interface {
 // public bucket on the same S3 client).
 //
 // CanCopyFrom reports whether the receiver can execute a server-side copy from src
-// without buffering payload bytes in memory. CopyFromStore performs the copy.
+// without buffering payload bytes in memory. CopyFromStore performs the copy and MUST
+// enforce cross-store Cache-Control isolation: apply the destination store's configured
+// default Cache-Control, or clear Cache-Control when no destination default is set,
+// rather than inheriting the source store's Cache-Control header.
 type CrossBucketCopier interface {
 	CanCopyFrom(src Store) bool
 	CopyFromStore(ctx context.Context, src Store, srcKey, dstKey string) error

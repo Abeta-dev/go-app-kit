@@ -44,34 +44,34 @@ func TestRevocationValidationAndContext(t *testing.T) {
 	ctx := context.Background()
 	future := time.Now().Add(time.Hour)
 
-	if _, err := s.IsRevoked(canceledCtx(), revocation.KindToken, "jti-1"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("IsRevoked canceled: %v", err)
+	if revoked, err := s.IsRevoked(canceledCtx(), revocation.KindToken, "jti-1"); !errors.Is(err, context.Canceled) || !revoked {
+		t.Fatalf("IsRevoked canceled must fail closed (true, err): revoked=%v err=%v", revoked, err)
 	}
 	if err := s.Revoke(canceledCtx(), revocation.KindToken, "jti-1", future); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Revoke canceled: %v", err)
 	}
-	if _, _, err := s.SubjectRevokedAt(canceledCtx(), "sub-1"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("SubjectRevokedAt canceled: %v", err)
+	if _, revoked, err := s.SubjectRevokedAt(canceledCtx(), "sub-1"); !errors.Is(err, context.Canceled) || !revoked {
+		t.Fatalf("SubjectRevokedAt canceled must fail closed (zero, true, err): revoked=%v err=%v", revoked, err)
 	}
 	if err := s.RevokeSubjectAt(canceledCtx(), "sub-1", time.Now(), future); !errors.Is(err, context.Canceled) {
 		t.Fatalf("RevokeSubjectAt canceled: %v", err)
 	}
 
-	if _, err := s.IsRevoked(ctx, revocation.Kind("session"), "k"); !errors.Is(err, revocation.ErrInvalidKind) {
-		t.Fatalf("IsRevoked invalid kind: %v", err)
+	if revoked, err := s.IsRevoked(ctx, revocation.Kind("session"), "k"); !errors.Is(err, revocation.ErrInvalidKind) || !revoked {
+		t.Fatalf("IsRevoked invalid kind must fail closed: revoked=%v err=%v", revoked, err)
 	}
 	if err := s.Revoke(ctx, revocation.Kind(""), "k", future); !errors.Is(err, revocation.ErrInvalidKind) {
 		t.Fatalf("Revoke invalid kind: %v", err)
 	}
 
-	if _, err := s.IsRevoked(ctx, revocation.KindToken, "   "); !errors.Is(err, revocation.ErrEmptyKey) {
-		t.Fatalf("IsRevoked blank key: %v", err)
+	if revoked, err := s.IsRevoked(ctx, revocation.KindToken, "   "); !errors.Is(err, revocation.ErrEmptyKey) || !revoked {
+		t.Fatalf("IsRevoked blank key must fail closed: revoked=%v err=%v", revoked, err)
 	}
 	if err := s.Revoke(ctx, revocation.KindToken, "", future); !errors.Is(err, revocation.ErrEmptyKey) {
 		t.Fatalf("Revoke blank key: %v", err)
 	}
-	if _, _, err := s.SubjectRevokedAt(ctx, " "); !errors.Is(err, revocation.ErrEmptyKey) {
-		t.Fatalf("SubjectRevokedAt blank key: %v", err)
+	if _, revoked, err := s.SubjectRevokedAt(ctx, " "); !errors.Is(err, revocation.ErrEmptyKey) || !revoked {
+		t.Fatalf("SubjectRevokedAt blank key must fail closed: revoked=%v err=%v", revoked, err)
 	}
 	if err := s.RevokeSubjectAt(ctx, " ", time.Now(), future); !errors.Is(err, revocation.ErrEmptyKey) {
 		t.Fatalf("RevokeSubjectAt blank key: %v", err)
@@ -145,13 +145,13 @@ func TestRevocationStoreReads(t *testing.T) {
 		t.Fatalf("SubjectRevokedAt miss: at=%v ok=%v err=%v", gotAt, ok, err)
 	}
 
-	// Read errors propagate.
+	// Read errors fail closed (true, err).
 	f.onFindOne = func(any, bson.D, any) (bool, error) { return false, errBoom }
-	if _, err := s.IsRevoked(ctx, revocation.KindToken, "jti-1"); !errors.Is(err, errBoom) {
-		t.Fatalf("IsRevoked err: %v", err)
+	if revoked, err := s.IsRevoked(ctx, revocation.KindToken, "jti-1"); !errors.Is(err, errBoom) || !revoked {
+		t.Fatalf("IsRevoked err must fail closed: revoked=%v err=%v", revoked, err)
 	}
-	if _, _, err := s.SubjectRevokedAt(ctx, "user-1"); !errors.Is(err, errBoom) {
-		t.Fatalf("SubjectRevokedAt err: %v", err)
+	if _, revoked, err := s.SubjectRevokedAt(ctx, "user-1"); !errors.Is(err, errBoom) || !revoked {
+		t.Fatalf("SubjectRevokedAt err must fail closed: revoked=%v err=%v", revoked, err)
 	}
 }
 
@@ -233,17 +233,39 @@ func TestRevocationStoreWrites(t *testing.T) {
 		t.Fatalf("server RevokeSubjectAt zero revokedAt: %v", err)
 	}
 
-	// 5. SERVER-14322 E11000 retry succeeds on second attempt.
+	// 5. SERVER-14322 E11000 retry succeeds across concurrent collisions and respects context cancellation.
 	calls = 0
 	f.update = func(_, _ any, _ bool) (int64, error) {
 		calls++
-		if calls == 1 {
+		if calls < 3 {
 			return 0, dupKeyErr()
 		}
 		return 1, nil
 	}
-	if err := s.RevokeSubjectAt(ctx, "user-race", now, now.Add(time.Hour)); err != nil || calls != 2 {
+	if err := s.RevokeSubjectAt(ctx, "user-race", now, now.Add(time.Hour)); err != nil || calls != 3 {
 		t.Fatalf("SERVER-14322 retry: err=%v calls=%d", err, calls)
+	}
+
+	// Context canceled between E11000 retries stops immediately without extra DB writes.
+	retryCtx, cancelRetry := context.WithCancel(ctx)
+	cancelCalls := 0
+	f.update = func(_, _ any, _ bool) (int64, error) {
+		cancelCalls++
+		cancelRetry()
+		return 0, dupKeyErr()
+	}
+	if err := s.Revoke(retryCtx, revocation.KindToken, "jti-cancel-race", now.Add(time.Hour)); !errors.Is(err, context.Canceled) || cancelCalls != 1 {
+		t.Fatalf("expected context.Canceled after 1 attempt, got err=%v calls=%d", err, cancelCalls)
+	}
+
+	// Exhausted E11000 retries returns wrapped duplicate-key error after maxRevocationUpsertAttempts.
+	exhaustCalls := 0
+	f.update = func(_, _ any, _ bool) (int64, error) {
+		exhaustCalls++
+		return 0, dupKeyErr()
+	}
+	if err := s.Revoke(ctx, revocation.KindToken, "jti-exhaust-race", now.Add(time.Hour)); !IsDuplicateKey(err) || exhaustCalls != maxRevocationUpsertAttempts {
+		t.Fatalf("expected exhausted dupKey after %d attempts, got err=%v calls=%d", maxRevocationUpsertAttempts, err, exhaustCalls)
 	}
 
 	// 6. Write and delete errors propagate.

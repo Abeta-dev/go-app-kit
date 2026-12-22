@@ -20,6 +20,18 @@ func TestMetricsMonitorDefaultsAndOptions(t *testing.T) {
 		t.Fatal("DefaultDurationBuckets must return a fresh slice copy")
 	}
 
+	// Nil receiver is safe and returns no-op monitors and empty snapshot.
+	var nilMon *MetricsMonitor
+	if cmNil := nilMon.CommandMonitor(); cmNil == nil || cmNil.Started != nil {
+		t.Fatalf("nil CommandMonitor must return non-nil no-op monitor: %+v", cmNil)
+	}
+	if pmNil := nilMon.PoolMonitor(); pmNil == nil || pmNil.Event != nil {
+		t.Fatalf("nil PoolMonitor must return non-nil no-op monitor: %+v", pmNil)
+	}
+	if snapNil := nilMon.Snapshot(); len(snapNil.Commands) != 0 || snapNil.Started != 0 {
+		t.Fatalf("nil Snapshot must return empty snapshot: %+v", snapNil)
+	}
+
 	// Non-positive custom bounds retain defaults; valid bounds are sorted and deduplicated.
 	mDefault := NewMetricsMonitor(nil, WithDurationBuckets(0, -time.Millisecond), WithMaxTrackedCommands(0))
 	if len(mDefault.bounds) != len(DefaultDurationBuckets()) || mDefault.maxTrackedCommands != DefaultMaxTrackedCommands {
@@ -46,6 +58,23 @@ func TestMetricsMonitorDefaultsAndOptions(t *testing.T) {
 	}
 	if len(snap.Commands) != 3 || snap.Commands["find"].Started != 1 || snap.Commands["insert"].Started != 1 || snap.Commands[otherCommandBucket].Started != 3 {
 		t.Fatalf("cardinality cap overflow invalid: %+v", snap.Commands)
+	}
+
+	// Oversized or unsafe command names (label injection / control chars / whitespace) fold into "_other".
+	longName := "cmd_" + string(make([]byte, maxCommandNameLen+5))
+	for _, bad := range []string{"find\nlabel=\"x\"", "find{evil=1}", "bad cmd", longName} {
+		cm.Started(ctx, &event.CommandStartedEvent{CommandName: bad})
+	}
+	// Exercise double-check path in ensureCommandEntryLocked deterministically.
+	m.cmdMu.Lock()
+	existing := m.ensureCommandEntryLocked("find")
+	m.cmdMu.Unlock()
+	if existing == nil {
+		t.Fatal("expected existing commandEntry for find")
+	}
+	snapBad := m.Snapshot()
+	if snapBad.Commands[otherCommandBucket].Started != 7 || snapBad.Started != 9 {
+		t.Fatalf("unsafe/oversized command names must fold into _other: %+v", snapBad)
 	}
 }
 
@@ -172,6 +201,29 @@ func TestMetricsMonitorPoolLifecycle(t *testing.T) {
 	snap = m.Snapshot()
 	if snap.Pool.InUse != 0 || snap.Pool.Available != 0 {
 		t.Fatalf("anonymous pool gauges must stay non-negative and balanced: %+v", snap.Pool)
+	}
+
+	// ConnectionPoolClosed clears all tracked connections for that address without touching peer pools.
+	pm.Event(&event.PoolEvent{Type: event.ConnectionReady, Address: "node-a:27017", ConnectionID: 10})
+	pm.Event(&event.PoolEvent{Type: event.ConnectionCheckedOut, Address: "node-a:27017", ConnectionID: 11})
+	pm.Event(&event.PoolEvent{Type: event.ConnectionReady, Address: "node-b:27017", ConnectionID: 10})
+	pm.Event(&event.PoolEvent{Type: event.ConnectionPoolClosed, Address: "node-a:27017"})
+	snap = m.Snapshot()
+	if snap.Pool.Available != 1 || snap.Pool.InUse != 0 {
+		t.Fatalf("ConnectionPoolClosed must clear node-a only, leaving node-b available=1: %+v", snap.Pool)
+	}
+	pm.Event(&event.PoolEvent{Type: event.ConnectionPoolClosed, Address: "node-b:27017"})
+
+	// Bounded poolConns cap prevents unbounded heap growth when close events are dropped.
+	capped := NewMetricsMonitor()
+	capped.maxTrackedPoolConns = 2
+	cpm := capped.PoolMonitor()
+	for id := int64(1); id <= 5; id++ {
+		cpm.Event(&event.PoolEvent{Type: event.ConnectionReady, Address: "cap:27017", ConnectionID: id})
+	}
+	cappedSnap := capped.Snapshot()
+	if cappedSnap.Pool.Available != 2 || len(capped.poolConns) != 2 {
+		t.Fatalf("poolConns cap must bound live map entries to 2: snap=%+v len=%d", cappedSnap.Pool, len(capped.poolConns))
 	}
 }
 

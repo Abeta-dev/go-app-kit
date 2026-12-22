@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -144,15 +145,91 @@ func withConnectPing(fn func(context.Context, Pinger) error) ConnectOption {
 	}
 }
 
+func isURIAuthTerminator(b byte) bool {
+	switch b {
+	case '/', '?', '#', ' ', '\t', '\r', '\n', '"', '\'', ')', ']':
+		return true
+	default:
+		return false
+	}
+}
+
+func redactURIUserinfo(msg string) string {
+	var b strings.Builder
+	i := 0
+	for i < len(msg) {
+		rel := strings.Index(msg[i:], "://")
+		if rel < 0 {
+			b.WriteString(msg[i:])
+			break
+		}
+		schemeEnd := i + rel + 3
+		b.WriteString(msg[i:schemeEnd])
+		authEnd := schemeEnd
+		for authEnd < len(msg) && !isURIAuthTerminator(msg[authEnd]) {
+			authEnd++
+		}
+		auth := msg[schemeEnd:authEnd]
+		if at := strings.LastIndexByte(auth, '@'); at >= 0 {
+			b.WriteString("<redacted>")
+			b.WriteString(auth[at:])
+		} else {
+			b.WriteString(auth)
+		}
+		i = authEnd
+	}
+	return b.String()
+}
+
+func extractURISecrets(uri string) []string {
+	idx := strings.Index(uri, "://")
+	if idx < 0 {
+		return nil
+	}
+	rest := uri[idx+3:]
+	if sep := strings.IndexAny(rest, "/?#"); sep >= 0 {
+		rest = rest[:sep]
+	}
+	at := strings.LastIndexByte(rest, '@')
+	if at <= 0 {
+		return nil
+	}
+	userinfo := rest[:at]
+	secrets := []string{userinfo}
+	if colon := strings.IndexByte(userinfo, ':'); colon >= 0 {
+		rawPass := userinfo[colon+1:]
+		if rawPass != "" {
+			secrets = append(secrets, rawPass)
+			if decoded, err := url.PathUnescape(rawPass); err == nil && decoded != "" && decoded != rawPass {
+				secrets = append(secrets, decoded)
+			}
+		}
+	}
+	return secrets
+}
+
+func redactErrorForURI(err error, uri string) error {
+	orig := err.Error()
+	sanitized := redactURIUserinfo(orig)
+	for _, secret := range extractURISecrets(uri) {
+		sanitized = strings.ReplaceAll(sanitized, secret, "<redacted>")
+	}
+	if sanitized == orig {
+		return err
+	}
+	return errors.New(sanitized)
+}
+
 func applyPoolOptions(clientOpts *options.ClientOptions, cfg connectConfig) error {
 	if cfg.hasMaxPoolSize || clientOpts.MaxPoolSize == nil {
 		clientOpts.SetMaxPoolSize(cfg.maxPoolSize)
 	}
 	if cfg.hasMinPoolSize {
-		if clientOpts.MaxPoolSize != nil && *clientOpts.MaxPoolSize > 0 && cfg.minPoolSize > *clientOpts.MaxPoolSize {
-			return fmt.Errorf("%w: min pool size (%d) exceeds max pool size (%d)", ErrInvalidConnectOption, cfg.minPoolSize, *clientOpts.MaxPoolSize)
-		}
 		clientOpts.SetMinPoolSize(cfg.minPoolSize)
+	}
+	if clientOpts.MinPoolSize != nil && clientOpts.MaxPoolSize != nil &&
+		*clientOpts.MaxPoolSize > 0 && *clientOpts.MinPoolSize > *clientOpts.MaxPoolSize {
+		return fmt.Errorf("%w: min pool size (%d) exceeds max pool size (%d)", ErrInvalidConnectOption, *clientOpts.MinPoolSize, *clientOpts.MaxPoolSize)
 	}
 	return nil
 }
@@ -181,8 +258,9 @@ func buildClientOptions(uri string, cfg connectConfig) (*options.ClientOptions, 
 }
 
 // Connect constructs a configured MongoDB v2 client for uri and, unless WithSkipPing(true)
-// is set, verifies primary reachability via Ping. If the initial Ping fails, Connect
-// disconnects the client cleanly under a bounded cleanup timeout before returning the error.
+// is set, verifies primary reachability via Ping (bounded by ConnectTimeout when ctx has no
+// deadline). If the initial Ping fails, Connect disconnects the client cleanly under a
+// bounded cleanup timeout before returning the credential-redacted error.
 func Connect(ctx context.Context, uri string, opts ...ConnectOption) (*mdb.Client, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -210,14 +288,20 @@ func Connect(ctx context.Context, uri string, opts ...ConnectOption) (*mdb.Clien
 	}
 	client, err := mdb.Connect(clientOpts)
 	if err != nil {
-		return nil, fmt.Errorf("mongo: connect failed: %w", err)
+		return nil, fmt.Errorf("mongo: connect failed: %w", redactErrorForURI(err, trimmedURI))
 	}
 	if !cfg.skipPing {
-		if err := cfg.pingFn(ctx, client); err != nil {
+		pingCtx := ctx
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline && clientOpts.ConnectTimeout != nil && *clientOpts.ConnectTimeout > 0 {
+			var pingCancel context.CancelFunc
+			pingCtx, pingCancel = context.WithTimeout(ctx, *clientOpts.ConnectTimeout)
+			defer pingCancel()
+		}
+		if err := cfg.pingFn(pingCtx, client); err != nil {
 			disconnectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), disconnectCleanupTimeout)
 			defer cancel()
 			_ = client.Disconnect(disconnectCtx)
-			return nil, err
+			return nil, redactErrorForURI(err, trimmedURI)
 		}
 	}
 	return client, nil
@@ -233,7 +317,7 @@ func Ping(ctx context.Context, pinger Pinger) error {
 		return ErrNilClient
 	}
 	if err := pinger.Ping(ctx, readpref.Primary()); err != nil {
-		return fmt.Errorf("mongo: ping failed: %w", err)
+		return fmt.Errorf("mongo: ping failed: %w", redactErrorForURI(err, ""))
 	}
 	return nil
 }

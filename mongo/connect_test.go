@@ -3,6 +3,7 @@ package mongo
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,6 +46,14 @@ func TestPing(t *testing.T) {
 	if err := Ping(ctx, failPinger); !errors.Is(err, errBoom) {
 		t.Fatalf("ping failure must wrap underlying error: %v", err)
 	}
+
+	// Ping redacts URI credentials if an upstream error echoes a connection string.
+	credPinger := fakePinger{fn: func(context.Context, *readpref.ReadPref) error {
+		return errors.New("dial mongodb+srv://alice:SuperSecret99@example.com/admin failed")
+	}}
+	if err := Ping(ctx, credPinger); err == nil || strings.Contains(err.Error(), "SuperSecret99") || strings.Contains(err.Error(), "alice") || !strings.Contains(err.Error(), "<redacted>@example.com") {
+		t.Fatalf("Ping must redact credentials in errors: %v", err)
+	}
 }
 
 func TestConnectValidationAndOptions(t *testing.T) {
@@ -68,8 +77,31 @@ func TestConnectValidationAndOptions(t *testing.T) {
 	if _, err := Connect(ctx, "mongodb://127.0.0.1:27017/?maxPoolSize=4", WithMinPoolSize(8)); !errors.Is(err, ErrInvalidConnectOption) {
 		t.Fatalf("min > uri maxPoolSize: %v", err)
 	}
+	if _, err := Connect(ctx, "mongodb://127.0.0.1:27017/?minPoolSize=20", WithMaxPoolSize(10)); !errors.Is(err, ErrInvalidConnectOption) {
+		t.Fatalf("uri minPoolSize > WithMaxPoolSize: %v", err)
+	}
 	if _, err := Connect(ctx, "://invalid-uri", WithSkipPing(true)); err == nil {
 		t.Fatal("invalid URI must fail")
+	}
+
+	// Security PoC (CWE-209/CWE-532): credentials in malformed URI or ping errors must NEVER leak.
+	if _, err := Connect(ctx, "mongodb://dbadmin:S3cr3t%21Pass@127.0.0.1:badport/app", WithSkipPing(true)); err == nil ||
+		strings.Contains(err.Error(), "dbadmin") || strings.Contains(err.Error(), "S3cr3t") {
+		t.Fatalf("Connect must redact credentials on parse/connect errors, got %v", err)
+	}
+	if _, err := Connect(ctx, "mongodb://dbadmin:S3cr3t%21Pass@127.0.0.1:27017/app",
+		withConnectPing(func(context.Context, Pinger) error {
+			return errors.New("auth failed for S3cr3t!Pass against mongodb://dbadmin:S3cr3t%21Pass@127.0.0.1:27017/app")
+		}),
+	); err == nil || strings.Contains(err.Error(), "dbadmin") || strings.Contains(err.Error(), "S3cr3t") || !strings.Contains(err.Error(), "<redacted>") {
+		t.Fatalf("Connect must redact credentials on ping failure, got %v", err)
+	}
+	// Redacting a URI without userinfo leaves host intact.
+	if got := redactURIUserinfo("connect mongodb://127.0.0.1:27017/db ok"); got != "connect mongodb://127.0.0.1:27017/db ok" {
+		t.Fatalf("redactURIUserinfo altered credential-free URI: %q", got)
+	}
+	if got := redactURIUserinfo("connect mongodb://u:p@127.0.0.1:27017"); got != "connect mongodb://<redacted>@127.0.0.1:27017" {
+		t.Fatalf("redactURIUserinfo EOF authority failed: %q", got)
 	}
 
 	// Valid client construction with all options and WithSkipPing(true).
@@ -116,13 +148,18 @@ func TestConnectValidationAndOptions(t *testing.T) {
 		t.Fatal("monitors must remain nil when unset")
 	}
 
-	// Connect with ping enabled: success path.
+	// Connect with ping enabled: deadline-less ctx receives bounded ConnectTimeout deadline.
 	pinged := false
 	client, err = Connect(ctx, "mongodb://127.0.0.1:27017",
+		WithConnectTimeout(2*time.Second),
 		WithMonitor(&event.CommandMonitor{}),
-		withConnectPing(func(_ context.Context, p Pinger) error {
+		withConnectPing(func(pCtx context.Context, p Pinger) error {
 			if p == nil {
 				t.Error("expected non-nil client pinger")
+			}
+			dl, ok := pCtx.Deadline()
+			if !ok || time.Until(dl) > 3*time.Second {
+				t.Errorf("expected bounded ConnectTimeout deadline on ping ctx, ok=%v remaining=%v", ok, time.Until(dl))
 			}
 			pinged = true
 			return nil

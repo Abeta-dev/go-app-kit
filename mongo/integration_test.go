@@ -472,19 +472,19 @@ func TestIntegrationAuditChain(t *testing.T) {
 		t.Fatalf("concurrent AppendWithRetry chain must verify: %+v", v)
 	}
 
-	// Reverse-chronological filtered listing with BeforeOrderID keyset cursor.
-	revAll, err := store.ListFiltered(ctx, AuditFilter{TenantID: "tenant", Action: "UPDATE", ActorID: "u", EntityType: "doc", EntityID: "d", Limit: 10})
-	if err != nil || len(revAll) != 5 {
-		t.Fatalf("ListFiltered newest-first: len=%d err=%v", len(revAll), err)
+	// Reverse-chronological filtered listing with returned nextBeforeOrderID keyset cursor.
+	revAll, revCur, err := store.ListFiltered(ctx, AuditFilter{TenantID: "tenant", Action: "UPDATE", ActorID: "u", EntityType: "doc", EntityID: "d", Limit: 10})
+	if err != nil || len(revAll) != 5 || revCur == "" {
+		t.Fatalf("ListFiltered newest-first: len=%d cur=%q err=%v", len(revAll), revCur, err)
 	}
 	if revAll[0].ID != events[4].ID || revAll[4].ID != events[0].ID {
 		t.Fatalf("ListFiltered must reverse chain order: first=%v last=%v", revAll[0].ID, revAll[4].ID)
 	}
-	var thirdDoc auditDoc
-	if err := coll.FindOne(ctx, bson.D{{Key: "_id", Value: events[2].ID.String()}}).Decode(&thirdDoc); err != nil {
-		t.Fatalf("lookup third audit doc: %v", err)
+	firstPage, nextBefore, err := store.ListFiltered(ctx, AuditFilter{TenantID: "tenant", Action: "UPDATE", Limit: 3})
+	if err != nil || len(firstPage) != 3 || nextBefore == "" || firstPage[0].ID != events[4].ID || firstPage[2].ID != events[2].ID {
+		t.Fatalf("ListFiltered page 1: len=%d cur=%q err=%v", len(firstPage), nextBefore, err)
 	}
-	olderPage, err := store.ListFiltered(ctx, AuditFilter{TenantID: "tenant", BeforeOrderID: thirdDoc.OrderID, Limit: 10})
+	olderPage, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "tenant", BeforeOrderID: nextBefore, Limit: 10})
 	if err != nil || len(olderPage) != 2 || olderPage[0].ID != events[1].ID || olderPage[1].ID != events[0].ID {
 		t.Fatalf("ListFiltered BeforeOrderID page: len=%d err=%v", len(olderPage), err)
 	}

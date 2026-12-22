@@ -111,6 +111,11 @@ func (d driverCollection) find(ctx context.Context, filter any, sort bson.D, lim
 	if err != nil {
 		return err
 	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), disconnectCleanupTimeout)
+		defer cancel()
+		_ = cur.Close(closeCtx)
+	}()
 	return cur.All(ctx, out)
 }
 
