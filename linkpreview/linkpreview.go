@@ -111,7 +111,10 @@ func wrapUnsafeURLError(err error) error {
 	return fmt.Errorf("%w: %w", ErrUnsafeURL, err)
 }
 
-var defaultContentTypes = []string{"text/html", "application/xhtml+xml"}
+var (
+	defaultContentTypes      = []string{"text/html", "application/xhtml+xml"}
+	defaultSanitizeGuardOpts = []urlguard.Option{urlguard.WithAllowedSchemes("http", "https")}
+)
 
 // Fetcher retrieves sanitized OpenGraph and HTML preview metadata for a URL.
 type Fetcher interface {
@@ -135,7 +138,10 @@ type Option func(*fetcherConfig)
 
 type fetcherConfig struct {
 	httpClient          *http.Client
+	dialFunc            func(ctx context.Context, network, addr string) (net.Conn, error)
 	urlGuardOpts        []urlguard.Option
+	skipHosts           []string
+	hostPolicy          func(host string) (skip bool, fallback Preview)
 	timeout             time.Duration
 	timeoutSet          bool
 	maxBodyBytes        int64
@@ -231,6 +237,41 @@ func WithMaxRedirects(n int) Option {
 	}
 }
 
+// WithDialFunc injects a custom low-level network dialer wrapped with
+// urlguard.SafeDialFunc so host validation, DNS resolution, and SSRF IP
+// blocking still run before dialing. This enables deterministic offline
+// SSRF-plus-HTTP testing without disabling private-IP checks. Passing nil
+// restores the default net.Dialer.
+func WithDialFunc(fn func(ctx context.Context, network, addr string) (net.Conn, error)) Option {
+	return func(c *fetcherConfig) {
+		c.dialFunc = fn
+	}
+}
+
+// WithSkipHosts appends hostnames or domain suffixes that Fetch skips without
+// issuing an outbound HTTP request, returning a domain-only fallback
+// Preview{URL: canonicalURL, SiteName: host} after validating the target URL.
+// Matching is case-insensitive on exact host or dot-delimited subdomain suffix
+// (for example, "example.com" matches "example.com" and "www.example.com", but
+// never "notexample.com"). Blank entries are ignored; malformed host patterns
+// fail closed with ErrInvalidConfig.
+func WithSkipHosts(hosts ...string) Option {
+	return func(c *fetcherConfig) {
+		c.skipHosts = append(c.skipHosts, hosts...)
+	}
+}
+
+// WithHostPolicy installs a per-host skip policy evaluated after URL validation
+// and before any outbound network request (including every redirect hop). When
+// fn returns skip=true, Fetch returns the sanitized fallback Preview (defaulting
+// empty URL to the validated target URL and empty SiteName to the canonical host)
+// without dialing.
+func WithHostPolicy(fn func(host string) (skip bool, fallback Preview)) Option {
+	return func(c *fetcherConfig) {
+		c.hostPolicy = fn
+	}
+}
+
 // HTTPFetcher implements Fetcher using go-libs/urlguard SSRF guards and a
 // pure-stdlib bounded HTML metadata parser.
 type HTTPFetcher struct {
@@ -238,6 +279,8 @@ type HTTPFetcher struct {
 	method        string
 	guardOpts     []urlguard.Option
 	redirectCheck func(req *http.Request, via []*http.Request) error
+	skipHosts     []string
+	hostPolicy    func(host string) (skip bool, fallback Preview)
 	maxBodyBytes  int64
 	maxTitleLen   int
 	maxDescLen    int
@@ -254,7 +297,7 @@ func NewFetcher(opts ...Option) (*HTTPFetcher, error) {
 		}
 	}
 
-	allowedTypes, err := validateFetcherConfig(cfg)
+	allowedTypes, skipHosts, err := validateFetcherConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -271,6 +314,8 @@ func NewFetcher(opts ...Option) (*HTTPFetcher, error) {
 		method:        http.MethodGet,
 		guardOpts:     guardOpts,
 		redirectCheck: urlguard.SafeCheckRedirect(redirectOpts...),
+		skipHosts:     skipHosts,
+		hostPolicy:    cfg.hostPolicy,
 		maxBodyBytes:  cfg.maxBodyBytes,
 		maxTitleLen:   cfg.maxTitleLen,
 		maxDescLen:    cfg.maxDescLen,
@@ -285,27 +330,31 @@ func NewFetcher(opts ...Option) (*HTTPFetcher, error) {
 	return f, nil
 }
 
-func validateFetcherConfig(cfg fetcherConfig) (map[string]struct{}, error) {
+func validateFetcherConfig(cfg fetcherConfig) (allowedTypes map[string]struct{}, skipHosts []string, err error) {
 	if err := validateNumericConfig(cfg); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ua := strings.TrimSpace(cfg.userAgent)
 	if ua == "" || strings.ContainsAny(ua, "\r\n") {
-		return nil, fmt.Errorf("%w: user agent must be non-empty without CR/LF", ErrInvalidConfig)
+		return nil, nil, fmt.Errorf("%w: user agent must be non-empty without CR/LF", ErrInvalidConfig)
 	}
 	if len(cfg.allowedContentTypes) == 0 {
-		return nil, fmt.Errorf("%w: at least one allowed content type is required", ErrInvalidConfig)
+		return nil, nil, fmt.Errorf("%w: at least one allowed content type is required", ErrInvalidConfig)
 	}
 
-	allowed := make(map[string]struct{}, len(cfg.allowedContentTypes))
+	allowedTypes = make(map[string]struct{}, len(cfg.allowedContentTypes))
 	for _, raw := range cfg.allowedContentTypes {
-		mediaType, _, err := mime.ParseMediaType(strings.TrimSpace(raw))
-		if err != nil || mediaType == "" {
-			return nil, fmt.Errorf("%w: invalid content type %q", ErrInvalidConfig, raw)
+		mediaType, _, parseErr := mime.ParseMediaType(strings.TrimSpace(raw))
+		if parseErr != nil || mediaType == "" {
+			return nil, nil, fmt.Errorf("%w: invalid content type %q", ErrInvalidConfig, raw)
 		}
-		allowed[strings.ToLower(mediaType)] = struct{}{}
+		allowedTypes[strings.ToLower(mediaType)] = struct{}{}
 	}
-	return allowed, nil
+	skipHosts, err = normalizeSkipHosts(cfg.skipHosts)
+	if err != nil {
+		return nil, nil, err
+	}
+	return allowedTypes, skipHosts, nil
 }
 
 func validateNumericConfig(cfg fetcherConfig) error {
@@ -331,7 +380,11 @@ func (f *HTTPFetcher) buildHTTPClient(cfg fetcherConfig) (*http.Client, error) {
 		clientTimeout = cfg.httpClient.Timeout
 	}
 
-	safeDial := urlguard.SafeDialContext(&net.Dialer{Timeout: clientTimeout}, f.guardOpts...)
+	baseDial := cfg.dialFunc
+	if baseDial == nil {
+		baseDial = (&net.Dialer{Timeout: clientTimeout}).DialContext
+	}
+	safeDial := urlguard.SafeDialFunc(baseDial, f.guardOpts...)
 	newDefaultTransport := func() *http.Transport {
 		return &http.Transport{
 			Proxy:                 nil,
@@ -411,6 +464,9 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, rawURL string) (Preview, error)
 	if err != nil {
 		return Preview{}, err
 	}
+	if fallback, skipped := f.evaluateHostPolicy(targetURL); skipped {
+		return fallback, nil
+	}
 
 	req, err := http.NewRequestWithContext(ctx, f.method, targetURL.String(), http.NoBody)
 	if err != nil {
@@ -420,9 +476,12 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, rawURL string) (Preview, error)
 	req.Header.Set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1")
 	req.Header.Set("Accept-Encoding", "gzip")
 
-	resp, err := f.client.Do(req) //nolint:gosec // target URL and dialer are strictly SSRF-guarded via urlguard
+	resp, skippedFallback, skipped, err := f.doFetchRequest(ctx, req)
 	if err != nil {
-		return Preview{}, classifyFetchErr(ctx, err)
+		return Preview{}, err
+	}
+	if skipped {
+		return skippedFallback, nil
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -453,6 +512,21 @@ func (f *HTTPFetcher) Fetch(ctx context.Context, rawURL string) (Preview, error)
 	return f.buildPreview(finalURL, mediaType, extractHTMLMetadata(body)), nil
 }
 
+func (f *HTTPFetcher) doFetchRequest(ctx context.Context, req *http.Request) (*http.Response, Preview, bool, error) {
+	resp, err := f.client.Do(req) //nolint:gosec // target URL and dialer are strictly SSRF-guarded via urlguard
+	if err == nil {
+		return resp, Preview{}, false, nil
+	}
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	var skipErr *skipHostRedirectError
+	if errors.As(err, &skipErr) {
+		return nil, skipErr.fallback, true, nil
+	}
+	return nil, Preview{}, false, classifyFetchErr(ctx, err)
+}
+
 func (f *HTTPFetcher) validateTargetURL(rawURL string) (*url.URL, error) {
 	parsed, err := urlguard.Validate(rawURL, f.guardOpts...)
 	if err != nil {
@@ -481,6 +555,9 @@ func (f *HTTPFetcher) checkRedirect(req *http.Request, via []*http.Request) erro
 	}
 	if err := f.validateParsedURL(req.URL); err != nil {
 		return err
+	}
+	if fallback, skipped := f.evaluateHostPolicy(canonicalURLCopy(req.URL)); skipped {
+		return &skipHostRedirectError{fallback: fallback}
 	}
 	req.Header.Del("Authorization")
 	req.Header.Del("Cookie")

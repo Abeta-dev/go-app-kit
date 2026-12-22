@@ -35,6 +35,51 @@ type ClientConfig struct {
 	Transport       http.RoundTripper
 }
 
+const r2EndpointSuffix = ".r2.cloudflarestorage.com"
+
+func isValidPort(portStr string) bool {
+	if portStr == "" {
+		return true
+	}
+	port, err := strconv.Atoi(portStr)
+	return err == nil && port >= 1 && port <= 65535
+}
+
+func isValidR2Prefix(prefix string) bool {
+	return prefix != "" &&
+		!strings.HasPrefix(prefix, ".") &&
+		!strings.HasSuffix(prefix, ".") &&
+		!strings.Contains(prefix, "..")
+}
+
+// IsR2Endpoint reports whether endpoint targets Cloudflare R2's S3-compatible API
+// (*.r2.cloudflarestorage.com, including jurisdictional endpoints such as
+// <account>.eu.r2.cloudflarestorage.com). Accepts either a bare host[:port] or a
+// full http/https URL.
+func IsR2Endpoint(endpoint string) bool {
+	if hasUnsafeHeaderRune(endpoint) {
+		return false
+	}
+	trimmed := strings.TrimSpace(endpoint)
+	if trimmed == "" || strings.IndexFunc(trimmed, unicode.IsSpace) >= 0 {
+		return false
+	}
+	rawURL := trimmed
+	if !strings.Contains(rawURL, "://") {
+		rawURL = "https://" + rawURL
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Host == "" || !isValidPort(u.Port()) {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "r2.cloudflarestorage.com" {
+		return true
+	}
+	prefix, ok := strings.CutSuffix(host, r2EndpointSuffix)
+	return ok && isValidR2Prefix(prefix)
+}
+
 func validateEndpoint(raw string) (string, error) {
 	if hasUnsafeHeaderRune(raw) {
 		return "", ErrInvalidEndpoint
@@ -47,14 +92,8 @@ func validateEndpoint(raw string) (string, error) {
 		return "", ErrInvalidEndpoint
 	}
 	u, err := url.Parse("https://" + endpoint)
-	if err != nil || u.Host != endpoint || u.Hostname() == "" || u.User != nil {
+	if err != nil || u.Host != endpoint || u.Hostname() == "" || u.User != nil || !isValidPort(u.Port()) {
 		return "", ErrInvalidEndpoint
-	}
-	if portStr := u.Port(); portStr != "" {
-		port, convErr := strconv.Atoi(portStr)
-		if convErr != nil || port < 1 || port > 65535 {
-			return "", ErrInvalidEndpoint
-		}
 	}
 	return endpoint, nil
 }
@@ -94,6 +133,9 @@ type objectAPI interface {
 	PresignHeader(ctx context.Context, method, bucketName, objectName string, expires time.Duration, reqParams url.Values, extraHeaders http.Header) (*url.URL, error)
 	PresignedGetObject(ctx context.Context, bucketName, objectName string, expires time.Duration, reqParams url.Values) (*url.URL, error)
 	PresignedPostPolicy(ctx context.Context, p *minio.PostPolicy) (*url.URL, map[string]string, error)
+	BucketExists(ctx context.Context, bucketName string) (bool, error)
+	MakeBucket(ctx context.Context, bucketName string, opts minio.MakeBucketOptions) error
+	EndpointURL() *url.URL
 }
 
 type objectReader interface {
@@ -135,4 +177,16 @@ func (m minioAPI) PresignedGetObject(ctx context.Context, bucketName, objectName
 
 func (m minioAPI) PresignedPostPolicy(ctx context.Context, p *minio.PostPolicy) (*url.URL, map[string]string, error) {
 	return m.client.PresignedPostPolicy(ctx, p)
+}
+
+func (m minioAPI) BucketExists(ctx context.Context, bucketName string) (bool, error) {
+	return m.client.BucketExists(ctx, bucketName)
+}
+
+func (m minioAPI) MakeBucket(ctx context.Context, bucketName string, opts minio.MakeBucketOptions) error {
+	return m.client.MakeBucket(ctx, bucketName, opts)
+}
+
+func (m minioAPI) EndpointURL() *url.URL {
+	return m.client.EndpointURL()
 }

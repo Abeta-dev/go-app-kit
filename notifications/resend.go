@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -17,15 +18,53 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
-	defaultResendBaseURL    = "https://api.resend.com"
-	defaultResendTimeout    = 15 * time.Second
-	maxResendErrorBodyBytes = 4096
-	maxResendDrainBytes     = 4096
-	maxResendRetryAfter     = 24 * time.Hour
+	defaultResendBaseURL       = "https://api.resend.com"
+	defaultResendTimeout       = 15 * time.Second
+	maxResendErrorBodyBytes    = 4096
+	maxResendDrainBytes        = 4096
+	maxResendRetryAfter        = 24 * time.Hour
+	maxResendHeaders           = 64
+	maxResendHeaderNameBytes   = 128
+	maxResendHeaderValueBytes  = 2048
+	resendHeaderMetadataPrefix = "header:"
 )
+
+var reservedResendHeaders = map[string]struct{}{
+	"accept":                     {},
+	"arc-authentication-results": {},
+	"arc-message-signature":      {},
+	"arc-seal":                   {},
+	"authentication-results":     {},
+	"authorization":              {},
+	"bcc":                        {},
+	"cc":                         {},
+	"connection":                 {},
+	"content-disposition":        {},
+	"content-length":             {},
+	"content-transfer-encoding":  {},
+	"content-type":               {},
+	"cookie":                     {},
+	"date":                       {},
+	"dkim-signature":             {},
+	"from":                       {},
+	"host":                       {},
+	"idempotency-key":            {},
+	"message-id":                 {},
+	"mime-version":               {},
+	"proxy-authorization":        {},
+	"received":                   {},
+	"reply-to":                   {},
+	"return-path":                {},
+	"sender":                     {},
+	"subject":                    {},
+	"to":                         {},
+	"transfer-encoding":          {},
+}
 
 var (
 	// ErrResendAPIKeyMissing is returned when ResendConfig.APIKey is empty.
@@ -40,6 +79,8 @@ var (
 	ErrResendInvalidBaseURL = errors.New("notifications: resend base url is invalid")
 	// ErrResendInvalidTags is returned when Message.Metadata["tags"] is not a valid JSON array of ResendTag.
 	ErrResendInvalidTags = errors.New("notifications: resend tags metadata is invalid")
+	// ErrResendInvalidHeader is returned when a default or per-message custom email header name or value is invalid.
+	ErrResendInvalidHeader = errors.New("notifications: resend custom header is invalid")
 )
 
 // ProviderError represents a structured HTTP API error from an upstream notification
@@ -135,14 +176,35 @@ type ResendSendResult struct {
 
 // ResendConfig configures the Resend HTTP API transactional email sender.
 type ResendConfig struct {
-	APIKey      string
-	FromEmail   string
-	FromName    string
-	BaseURL     string                                                       // defaults to "https://api.resend.com"
-	HTTPClient  *http.Client                                                 // optional custom client; if nil, uses Timeout (default 15s)
-	Timeout     time.Duration                                                // applied when HTTPClient is nil (default 15s)
-	DefaultTags []ResendTag                                                  // optional default tags attached to every email
-	OnSent      func(ctx context.Context, msg Message, res ResendSendResult) // optional callback invoked with provider message ID
+	APIKey         string
+	FromEmail      string
+	FromName       string
+	BaseURL        string                                                       // defaults to "https://api.resend.com"
+	HTTPClient     *http.Client                                                 // optional custom client; if nil, uses Timeout (default 15s)
+	Timeout        time.Duration                                                // applied when HTTPClient is nil (default 15s)
+	DefaultTags    []ResendTag                                                  // optional default tags attached to every email
+	DefaultHeaders map[string]string                                            // optional default custom email headers attached to every email
+	OnSent         func(ctx context.Context, msg Message, res ResendSendResult) // optional callback invoked with provider message ID
+}
+
+// ResendOption configures optional behavior on a ResendSender.
+type ResendOption func(*ResendConfig)
+
+// WithDefaultHeaders configures default custom email headers (for example,
+// RFC 8058 List-Unsubscribe and List-Unsubscribe-Post) merged onto every email
+// sent by ResendSender. Per-message Metadata["header:<Name>"] entries override
+// matching default headers (case-insensitively).
+func WithDefaultHeaders(headers map[string]string) ResendOption {
+	cloned := maps.Clone(headers)
+	return func(cfg *ResendConfig) {
+		if len(cloned) == 0 {
+			return
+		}
+		if cfg.DefaultHeaders == nil {
+			cfg.DefaultHeaders = make(map[string]string, len(cloned))
+		}
+		maps.Copy(cfg.DefaultHeaders, cloned)
+	}
 }
 
 // ResendSender delivers transactional email messages via the Resend HTTP API
@@ -153,8 +215,39 @@ type ResendSender struct {
 
 var _ Sender = (*ResendSender)(nil)
 
-// NewResendSender validates cfg and constructs a Resend HTTP API email sender.
-func NewResendSender(cfg ResendConfig) (*ResendSender, error) {
+func configureResendHTTPClient(cfg *ResendConfig) {
+	noRedirect := func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	if cfg.HTTPClient == nil {
+		timeout := cfg.Timeout
+		if timeout <= 0 {
+			timeout = defaultResendTimeout
+		}
+		cfg.HTTPClient = &http.Client{
+			Timeout:       timeout,
+			CheckRedirect: noRedirect,
+		}
+		return
+	}
+	clonedClient := *cfg.HTTPClient
+	if clonedClient.CheckRedirect == nil {
+		clonedClient.CheckRedirect = noRedirect
+	}
+	cfg.HTTPClient = &clonedClient
+}
+
+// NewResendSender validates cfg, applies any optional ResendOption values, and constructs a Resend HTTP API email sender.
+func NewResendSender(cfg ResendConfig, opts ...ResendOption) (*ResendSender, error) {
+	if len(cfg.DefaultHeaders) > 0 {
+		cfg.DefaultHeaders = maps.Clone(cfg.DefaultHeaders)
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+
 	cfg.APIKey = strings.TrimSpace(cfg.APIKey)
 	if cfg.APIKey == "" {
 		return nil, ErrResendAPIKeyMissing
@@ -179,26 +272,13 @@ func NewResendSender(cfg ResendConfig) (*ResendSender, error) {
 		cfg.DefaultTags = append([]ResendTag(nil), cfg.DefaultTags...)
 	}
 
-	noRedirect := func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
+	defaultHeaders, err := validateDefaultResendHeaders(cfg.DefaultHeaders)
+	if err != nil {
+		return nil, err
 	}
-	if cfg.HTTPClient == nil {
-		timeout := cfg.Timeout
-		if timeout <= 0 {
-			timeout = defaultResendTimeout
-		}
-		cfg.HTTPClient = &http.Client{
-			Timeout:       timeout,
-			CheckRedirect: noRedirect,
-		}
-	} else {
-		clonedClient := *cfg.HTTPClient
-		if clonedClient.CheckRedirect == nil {
-			clonedClient.CheckRedirect = noRedirect
-		}
-		cfg.HTTPClient = &clonedClient
-	}
+	cfg.DefaultHeaders = defaultHeaders
 
+	configureResendHTTPClient(&cfg)
 	return &ResendSender{cfg: cfg}, nil
 }
 
@@ -267,8 +347,125 @@ type resendSendEmailRequest struct {
 	Text        string             `json:"text,omitempty"`
 	HTML        string             `json:"html,omitempty"`
 	ReplyTo     string             `json:"reply_to,omitempty"`
+	Headers     map[string]string  `json:"headers,omitempty"`
 	Tags        []ResendTag        `json:"tags,omitempty"`
 	Attachments []resendAttachment `json:"attachments,omitempty"`
+}
+
+func isUnsafeHeaderRune(r rune) bool {
+	if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+		return true
+	}
+	return r == 0x061C ||
+		r == 0x200E ||
+		r == 0x200F ||
+		(r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069)
+}
+
+func hasUnsafeHeaderRune(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if isUnsafeHeaderRune(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func isValidEmailHeaderName(name string) bool {
+	if name == "" || len(name) > maxResendHeaderNameBytes {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		if b < 0x21 || b > 0x7e || b == ':' {
+			return false
+		}
+	}
+	return true
+}
+
+func validateResendHeader(name, value string) (lower, trimmed string, err error) {
+	if !isValidEmailHeaderName(name) || hasUnsafeHeaderRune(value) {
+		return "", "", ErrResendInvalidHeader
+	}
+	lower = strings.ToLower(name)
+	if _, reserved := reservedResendHeaders[lower]; reserved {
+		return "", "", ErrResendInvalidHeader
+	}
+	trimmed = strings.TrimSpace(value)
+	if trimmed == "" || len(trimmed) > maxResendHeaderValueBytes {
+		return "", "", ErrResendInvalidHeader
+	}
+	return lower, trimmed, nil
+}
+
+func validateDefaultResendHeaders(headers map[string]string) (map[string]string, error) {
+	if len(headers) == 0 {
+		return nil, nil
+	}
+	if len(headers) > maxResendHeaders {
+		return nil, ErrResendInvalidHeader
+	}
+	out := make(map[string]string, len(headers))
+	seenLower := make(map[string]struct{}, len(headers))
+	for _, k := range slices.Sorted(maps.Keys(headers)) {
+		lower, val, err := validateResendHeader(k, headers[k])
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := seenLower[lower]; dup {
+			return nil, ErrResendInvalidHeader
+		}
+		seenLower[lower] = struct{}{}
+		out[k] = val
+	}
+	return out, nil
+}
+
+func resolveResendHeaders(defaultHeaders, metadata map[string]string) (map[string]string, error) {
+	var metaKeys []string
+	for k := range metadata {
+		if strings.HasPrefix(k, resendHeaderMetadataPrefix) {
+			metaKeys = append(metaKeys, k)
+		}
+	}
+	if len(metaKeys) == 0 {
+		return defaultHeaders, nil
+	}
+
+	out := make(map[string]string, len(defaultHeaders)+len(metaKeys))
+	lowerToKey := make(map[string]string, len(defaultHeaders)+len(metaKeys))
+	for k, v := range defaultHeaders {
+		out[k] = v
+		lowerToKey[strings.ToLower(k)] = k
+	}
+
+	slices.Sort(metaKeys)
+	seenMetaLower := make(map[string]struct{}, len(metaKeys))
+	for _, mk := range metaKeys {
+		name := strings.TrimPrefix(mk, resendHeaderMetadataPrefix)
+		lower, val, err := validateResendHeader(name, metadata[mk])
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := seenMetaLower[lower]; dup {
+			return nil, ErrResendInvalidHeader
+		}
+		seenMetaLower[lower] = struct{}{}
+		if prevKey, exists := lowerToKey[lower]; exists && prevKey != name {
+			delete(out, prevKey)
+		}
+		out[name] = val
+		lowerToKey[lower] = name
+		if len(out) > maxResendHeaders {
+			return nil, ErrResendInvalidHeader
+		}
+	}
+	return out, nil
 }
 
 func resolveResendTags(defaultTags []ResendTag, metadata map[string]string) ([]ResendTag, error) {
@@ -324,7 +521,7 @@ func resolveResendTags(defaultTags []ResendTag, metadata map[string]string) ([]R
 	return out, nil
 }
 
-func buildResendPayload(msg Message, fromName, fromEmail string, defaultTags []ResendTag) (resendSendEmailRequest, error) {
+func buildResendPayload(msg Message, fromName, fromEmail string, defaultTags []ResendTag, defaultHeaders map[string]string) (resendSendEmailRequest, error) {
 	toRecipients := make([]string, 0, len(msg.Recipients))
 	for _, r := range msg.Recipients {
 		clean := strings.TrimSpace(sanitizeControlChars(r))
@@ -342,6 +539,11 @@ func buildResendPayload(msg Message, fromName, fromEmail string, defaultTags []R
 	}
 
 	tags, err := resolveResendTags(defaultTags, msg.Metadata)
+	if err != nil {
+		return resendSendEmailRequest{}, err
+	}
+
+	headers, err := resolveResendHeaders(defaultHeaders, msg.Metadata)
 	if err != nil {
 		return resendSendEmailRequest{}, err
 	}
@@ -367,6 +569,7 @@ func buildResendPayload(msg Message, fromName, fromEmail string, defaultTags []R
 		Text:    msg.Body,
 		HTML:    htmlBody,
 		ReplyTo: replyTo,
+		Headers: headers,
 		Tags:    tags,
 	}
 
@@ -407,6 +610,7 @@ func (s *ResendSender) Send(ctx context.Context, msg Message) error {
 //   - Message.HTMLBody or Message.Metadata["html"] -> JSON "html"
 //   - Message.Metadata["reply_to"] -> JSON "reply_to"
 //   - Message.Metadata["idempotency_key"] -> HTTP "Idempotency-Key" header
+//   - ResendConfig.DefaultHeaders / WithDefaultHeaders + Message.Metadata["header:<Name>"] -> JSON "headers"
 //   - ResendConfig.DefaultTags + Message.Metadata["tags"] / Metadata["tag:<name>"] -> JSON "tags"
 //   - Message.Attachments -> JSON "attachments" (base64-encoded)
 //
@@ -417,7 +621,7 @@ func (s *ResendSender) SendWithResult(ctx context.Context, msg Message) (ResendS
 		return ResendSendResult{}, err
 	}
 
-	reqPayload, err := buildResendPayload(msg, s.cfg.FromName, s.cfg.FromEmail, s.cfg.DefaultTags)
+	reqPayload, err := buildResendPayload(msg, s.cfg.FromName, s.cfg.FromEmail, s.cfg.DefaultTags, s.cfg.DefaultHeaders)
 	if err != nil {
 		return ResendSendResult{}, err
 	}
