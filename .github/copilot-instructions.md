@@ -1,6 +1,6 @@
 # `go-app-kit` — GitHub Copilot Repository Instructions
 
-`github.com/abeta-dev/go-app-kit` (`v0.21.0`, Go `1.26.0`, **100.0% statement coverage**) is a production enterprise Go application infrastructure kit with **15 independent core packages** (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `privacy`, `scheduler`, `storage`, `upload`), dedicated PostgreSQL driver adapters (`audit/pgstore`, `outbox/pgstore`), optional adapter submodules (`mongo`, `storage/s3`), and `examples/invoice_service`.
+`github.com/abeta-dev/go-app-kit` (`v0.22.0`, Go `1.26.0`, **100.0% statement coverage**) is a production enterprise Go application infrastructure kit with **15 independent core packages** (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `privacy`, `scheduler`, `storage`, `upload`), dedicated PostgreSQL driver adapters (`audit/pgstore`, `outbox/pgstore`), optional adapter submodules (`mongo`, `storage/s3`), and `examples/invoice_service`.
 
 ## 1. Mandatory 6-Step Grounding Order
 

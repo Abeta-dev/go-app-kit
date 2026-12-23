@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-23
+
 ### Added
 - storage: Added `(*ScopedStore).SupportsPresignPost() bool` checking optional backing-store `SupportsPresignPost() bool` capability hooks before verifying `PostPresigner` support (failing closed for nil receivers, Cloudflare R2 endpoints, or unsupported backing stores).
 
@@ -17,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - storage/s3: Aliased `PresignedRequest`, `PresignPutOptions`, and `PresignedPost` to `storage.PresignedRequest`, `storage.PresignPutOptions`, and `storage.PresignedPost` so `*Store` directly satisfies `storage.OptionPresignGetter`, `storage.LengthPresignPutter`, `storage.OptionPresignPutter`, and `storage.PostPresigner` with full backwards compatibility.
 - dependencies: Updated submodule pins in `mongo/go.mod` and `storage/s3/go.mod` from `github.com/abeta-dev/go-app-kit v0.20.0` to `v0.21.0` with zero `replace` directives.
+
+### Documentation
+- docs: Verified AST-exact `docs/CODEGRAPH.md` (`966` exported root AST symbols across 19 root packages / 15 Depth-0 leaves; `mongo` `173`, `storage/s3` `64`), updated `README.md`, `AGENTS.md`, `SECURITY.md` (`0.22.x` Active / Current, `v0.22.0`), `docs/{ARCHITECTURE,FLOWS,VERSIONING,index.html,llms.txt}`, `llms.txt`, `.github/` governance manifests, and `skills/go-app-kit/SKILL.md` to `v0.22.0` (`go-libs v0.20.0`, `go-fintech-india v0.15.0`).
 
 ## [0.21.0] - 2026-12-22
 
