@@ -766,3 +766,486 @@ func TestPushRegistryDispatcherAndCascadeWithPush(t *testing.T) {
 	fallbackDec := EvaluateCascadeWithPush(quietNow, nil, false, false, CascadePolicy{})
 	assert.Equal(t, ChannelEmail, fallbackDec.Channel)
 }
+
+func TestValidateWebPushSubscriptionAndP256Curve(t *testing.T) {
+	validSub, _, _ := makeTestSubscription(t, "https://fcm.googleapis.com/fcm/send/abc")
+	require.NoError(t, ValidateWebPushSubscription(validSub))
+
+	localSub, _, _ := makeTestSubscription(t, "http://127.0.0.1:8080/push")
+	require.NoError(t, ValidateWebPushSubscription(localSub))
+
+	zeroKey := base64.RawURLEncoding.EncodeToString(make([]byte, 65))
+	zeroAfterPrefix := make([]byte, 65)
+	zeroAfterPrefix[0] = 0x04
+	zeroPointB64 := base64.RawURLEncoding.EncodeToString(zeroAfterPrefix)
+
+	offCurve := make([]byte, 65)
+	offCurve[0] = 0x04
+	offCurve[32] = 0x01
+	offCurve[64] = 0x01
+	offCurveB64 := base64.RawURLEncoding.EncodeToString(offCurve)
+
+	validAuth := base64.RawURLEncoding.EncodeToString(make([]byte, 16))
+
+	badCases := []struct {
+		name string
+		sub  WebPushSubscription
+	}{
+		{name: "empty endpoint", sub: WebPushSubscription{Endpoint: "   ", Keys: validSub.Keys}},
+		{name: "control char endpoint", sub: WebPushSubscription{Endpoint: "https://fcm.googleapis.com/send\n", Keys: validSub.Keys}},
+		{name: "non-http scheme", sub: WebPushSubscription{Endpoint: "ftp://fcm.googleapis.com/send", Keys: validSub.Keys}},
+		{name: "missing host", sub: WebPushSubscription{Endpoint: "https:///send", Keys: validSub.Keys}},
+		{name: "empty hostname with port", sub: WebPushSubscription{Endpoint: "https://:443/send", Keys: validSub.Keys}},
+		{name: "embedded userinfo", sub: WebPushSubscription{Endpoint: "https://user:pass@fcm.googleapis.com/send", Keys: validSub.Keys}},
+		{name: "fragment not allowed", sub: WebPushSubscription{Endpoint: "https://fcm.googleapis.com/send#frag", Keys: validSub.Keys}},
+		{name: "bare trailing fragment", sub: WebPushSubscription{Endpoint: "https://fcm.googleapis.com/send#", Keys: validSub.Keys}},
+		{name: "port zero", sub: WebPushSubscription{Endpoint: "https://fcm.googleapis.com:0/send", Keys: validSub.Keys}},
+		{name: "port out of range", sub: WebPushSubscription{Endpoint: "https://fcm.googleapis.com:70000/send", Keys: validSub.Keys}},
+		{name: "malformed url", sub: WebPushSubscription{Endpoint: "://bad", Keys: validSub.Keys}},
+		{name: "control char in p256dh", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: validSub.Keys.P256DH + "\r\n", Auth: validAuth}}},
+		{name: "control char in auth", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: validSub.Keys.P256DH, Auth: validAuth + "\n"}}},
+		{name: "bad padding in auth", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: validSub.Keys.P256DH, Auth: validAuth + "==="}}},
+		{name: "bad base64 p256dh", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: "!!!", Auth: validAuth}}},
+		{name: "short p256dh", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: base64.RawURLEncoding.EncodeToString([]byte("short")), Auth: validAuth}}},
+		{name: "short auth", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: validSub.Keys.P256DH, Auth: base64.RawURLEncoding.EncodeToString(make([]byte, 12))}}},
+		{name: "65 zero bytes", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: zeroKey, Auth: validAuth}}},
+		{name: "0x04 plus 64 zero bytes", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: zeroPointB64, Auth: validAuth}}},
+		{name: "off-curve point", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: offCurveB64, Auth: validAuth}}},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.ErrorIs(t, ValidateWebPushSubscription(tc.sub), ErrInvalidPushSubscription)
+		})
+	}
+
+	// Valid RFC 4648 padded base64url auth secret is accepted (while bad padding above is rejected)
+	paddedSub := validSub
+	paddedSub.Keys.Auth = base64.URLEncoding.EncodeToString(make([]byte, 16))
+	require.NoError(t, ValidateWebPushSubscription(paddedSub))
+
+	// Untrimmed transport " web_vapid " must NOT bypass WebPush P-256 curve validation
+	assert.ErrorIs(t, ValidatePushDevice(PushDevice{
+		TenantID: "t1", UserID: "u1", DeviceID: "d-ws-vapid",
+		Transport: PushTransport("  web_vapid  "),
+		WebPush:   &WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: zeroKey, Auth: validAuth}},
+	}), ErrInvalidPushSubscription)
+	normFCM, err := NormalizePushDevice(PushDevice{
+		TenantID: " t1 ", UserID: " u1 ", DeviceID: " d-ws-fcm ",
+		Transport: PushTransport("  fcm_android  "),
+		Platform:  PushPlatform("  android  "),
+		Token:     "  tok-1  ",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, PushTransportFCMAndroid, normFCM.Transport)
+	assert.Equal(t, PushPlatformAndroid, normFCM.Platform)
+	assert.Equal(t, "tok-1", normFCM.Token)
+
+	// Canonical PushTransport*, ASCII control-char rejection, and DDL VARCHAR ceiling enforcement
+	badDevices := []struct {
+		name string
+		dev  PushDevice
+	}{
+		{name: "unknown transport", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransport("custom_unknown"), Token: "tok"}},
+		{name: "uppercase transport", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransport("FCM_ANDROID"), Token: "tok"}},
+		{name: "control char in transport", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransport("fcm_android\n"), Token: "tok"}},
+		{name: "control char in id", dev: PushDevice{ID: "id\x001", TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Token: "tok"}},
+		{name: "control char in tenantId", dev: PushDevice{TenantID: "t1\x00", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Token: "tok"}},
+		{name: "control char in userId", dev: PushDevice{TenantID: "t1", UserID: "u1\r\n", DeviceID: "d1", Transport: PushTransportFCMAndroid, Token: "tok"}},
+		{name: "control char in deviceId", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1\t", Transport: PushTransportFCMAndroid, Token: "tok"}},
+		{name: "control char in token", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Token: "tok\n"}},
+		{name: "control char in consentVersion", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Token: "tok", ConsentVersion: "v1\r\n"}},
+		{name: "platform exceeds VARCHAR(32)", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Platform: PushPlatform(strings.Repeat("p", 33)), Token: "tok"}},
+		{name: "locale exceeds VARCHAR(32)", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Locale: strings.Repeat("l", 33), Token: "tok"}},
+		{name: "timezone exceeds VARCHAR(64)", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Timezone: strings.Repeat("z", 65), Token: "tok"}},
+		{name: "appVersion exceeds VARCHAR(64)", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, AppVersion: strings.Repeat("a", 65), Token: "tok"}},
+		{name: "consentVersion exceeds VARCHAR(64)", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, ConsentVersion: strings.Repeat("c", 65), Token: "tok"}},
+	}
+	for _, tc := range badDevices {
+		t.Run("ValidatePushDevice/"+tc.name, func(t *testing.T) {
+			assert.ErrorIs(t, ValidatePushDevice(tc.dev), ErrInvalidPushSubscription)
+		})
+	}
+	// Exact DDL VARCHAR boundary lengths (32/64) and all 5 canonical transports pass
+	require.NoError(t, ValidatePushDevice(PushDevice{
+		TenantID:       "t1",
+		UserID:         "u1",
+		DeviceID:       "d-max-bounds",
+		Transport:      PushTransportFCMIOS,
+		Platform:       PushPlatform(strings.Repeat("p", 32)),
+		Token:          "fcm-ios-tok",
+		Locale:         strings.Repeat("l", 32),
+		Timezone:       strings.Repeat("z", 64),
+		AppVersion:     strings.Repeat("a", 64),
+		ConsentVersion: strings.Repeat("c", 64),
+	}))
+
+	// MemoryPushDeviceStore must fail fast on invalid P-256 keys and empty transport without persisting
+	store := NewMemoryPushDeviceStore()
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "u1", DeviceID: "bad-zero",
+		Transport: PushTransportWebVAPID,
+		WebPush:   &WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: zeroKey, Auth: validAuth}},
+	})
+	assert.ErrorIs(t, err, ErrInvalidPushSubscription)
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "u1", DeviceID: "bad-curve",
+		Transport: PushTransportWebVAPID,
+		WebPush:   &WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: offCurveB64, Auth: validAuth}},
+	})
+	assert.ErrorIs(t, err, ErrInvalidPushSubscription)
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "u1", DeviceID: "no-transport", Token: "tok-1",
+	})
+	assert.ErrorIs(t, err, ErrInvalidPushSubscription)
+
+	active, err := store.ListActiveDevices(context.Background(), "t1", "u1")
+	require.NoError(t, err)
+	assert.Empty(t, active)
+
+	// WebPushSender.SendToSubscription rejects 65-zero-byte & off-curve points before contacting relay
+	var relayHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		relayHits.Add(1)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer srv.Close()
+	pub, priv, err := GenerateVAPIDKeys()
+	require.NoError(t, err)
+	sender, err := NewWebPushSender(WebPushConfig{
+		Subject:         "mailto:push@abeta.dev",
+		PublicKey:       pub,
+		PrivateKey:      priv,
+		AllowedHosts:    []string{"*"},
+		URLGuardOptions: []urlguard.Option{urlguard.WithAllowHTTP(), urlguard.WithAllowPrivateIPs()},
+	})
+	require.NoError(t, err)
+	assert.ErrorIs(t, sender.SendToSubscription(context.Background(), WebPushSubscription{
+		Endpoint: srv.URL + "/push",
+		Keys:     WebPushKeys{P256DH: zeroKey, Auth: validAuth},
+	}, PushPayload{Title: "Hi"}, 0), ErrInvalidPushSubscription)
+	assert.ErrorIs(t, sender.SendToSubscription(context.Background(), WebPushSubscription{
+		Endpoint: srv.URL + "/push",
+		Keys:     WebPushKeys{P256DH: offCurveB64, Auth: validAuth},
+	}, PushPayload{Title: "Hi"}, 0), ErrInvalidPushSubscription)
+	assert.Equal(t, int32(0), relayHits.Load())
+}
+
+func TestPushDeviceConsentVersionAndSharedDeviceRebind(t *testing.T) {
+	store := NewMemoryPushDeviceStore()
+	sub, _, _ := makeTestSubscription(t, "https://fcm.googleapis.com/fcm/send/dev-consent")
+	exp := int64(1893456000)
+	sub.ExpirationTime = &exp
+
+	saved, err := store.UpsertDevice(context.Background(), PushDevice{
+		TenantID:       "t1",
+		UserID:         "user-a",
+		DeviceID:       "shared-browser",
+		Transport:      PushTransportWebVAPID,
+		Platform:       PushPlatformWebDesktop,
+		WebPush:        &sub,
+		Token:          "ignored-for-webpush",
+		ConsentVersion: "  2026-01-v1  ",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "2026-01-v1", saved.ConsentVersion)
+	assert.Empty(t, saved.Token)
+	require.NotNil(t, saved.WebPush)
+	require.NotNil(t, saved.WebPush.ExpirationTime)
+	assert.Equal(t, int64(1893456000), *saved.WebPush.ExpirationTime)
+
+	// Mutating caller's pointer must not mutate internal store state
+	*sub.ExpirationTime = 0
+	*saved.WebPush.ExpirationTime = 1
+	listedA, err := store.ListActiveDevices(context.Background(), "t1", "user-a")
+	require.NoError(t, err)
+	require.Len(t, listedA, 1)
+	assert.Equal(t, int64(1893456000), *listedA[0].WebPush.ExpirationTime)
+
+	rawJSON, err := json.Marshal(listedA[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(rawJSON), `"consent_version":"2026-01-v1"`)
+
+	// Rebind shared device to user-b without consent -> atomically clears ConsentVersion & switches transport
+	rebound, err := store.UpsertDevice(context.Background(), PushDevice{
+		TenantID:       "t1",
+		UserID:         "user-b",
+		DeviceID:       "shared-browser",
+		Transport:      PushTransportFCMAndroid,
+		Platform:       PushPlatformAndroid,
+		Token:          "fcm-tok-b",
+		ConsentVersion: "",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, saved.ID, rebound.ID)
+	assert.Equal(t, saved.CreatedAt, rebound.CreatedAt)
+	assert.Equal(t, "user-b", rebound.UserID)
+	assert.Empty(t, rebound.ConsentVersion)
+	assert.Nil(t, rebound.WebPush)
+	rawEmptyJSON, err := json.Marshal(rebound)
+	require.NoError(t, err)
+	assert.NotContains(t, string(rawEmptyJSON), `"consent_version"`)
+
+	// Update consent version on user-b
+	updated, err := store.UpsertDevice(context.Background(), PushDevice{
+		TenantID:       "t1",
+		UserID:         "user-b",
+		DeviceID:       "shared-browser",
+		Transport:      PushTransportFCMAndroid,
+		Platform:       PushPlatformAndroid,
+		Token:          "fcm-tok-b2",
+		ConsentVersion: "2026-06-v2",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "2026-06-v2", updated.ConsentVersion)
+
+	// Cross-tenant delimiter collision regression: ("a:b", "c") vs ("a", "b:c") must never collide
+	d1, err := store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "a:b", UserID: "u1", DeviceID: "c",
+		Transport: PushTransportFCMAndroid, Token: "tok-1",
+	})
+	require.NoError(t, err)
+	d2, err := store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "a", UserID: "u2", DeviceID: "b:c",
+		Transport: PushTransportFCMAndroid, Token: "tok-2",
+	})
+	require.NoError(t, err)
+	assert.NotEqual(t, d1.ID, d2.ID)
+	l1, err := store.ListActiveDevices(context.Background(), "a:b", "u1")
+	require.NoError(t, err)
+	require.Len(t, l1, 1)
+	assert.Equal(t, "tok-1", l1[0].Token)
+	l2, err := store.ListActiveDevices(context.Background(), "a", "u2")
+	require.NoError(t, err)
+	require.Len(t, l2, 1)
+	assert.Equal(t, "tok-2", l2[0].Token)
+
+	// Repeated RevokeDevice preserves original RevokedAt timestamp
+	tFirst := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	tSecond := tFirst.Add(time.Hour)
+	now := tFirst
+	clockStore := NewMemoryPushDeviceStore()
+	clockStore.now = func() time.Time { return now }
+	_, err = clockStore.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "u1", DeviceID: "rev-once",
+		Transport: PushTransportFCMAndroid, Token: "tok-r",
+	})
+	require.NoError(t, err)
+	require.NoError(t, clockStore.RevokeDevice(context.Background(), "t1", "u1", "rev-once"))
+	now = tSecond
+	require.NoError(t, clockStore.RevokeDevice(context.Background(), "t1", "u1", "rev-once"))
+	key := makePushDeviceKey("t1", "rev-once")
+	require.NotNil(t, clockStore.devices[key].RevokedAt)
+	assert.Equal(t, tFirst, *clockStore.devices[key].RevokedAt)
+}
+
+type unsortedDeviceStore struct {
+	devices []PushDevice
+}
+
+func (u unsortedDeviceStore) UpsertDevice(context.Context, PushDevice) (PushDevice, error) {
+	return PushDevice{}, nil
+}
+
+func (u unsortedDeviceStore) RevokeDevice(context.Context, string, string, string) error {
+	return nil
+}
+
+func (u unsortedDeviceStore) ListActiveDevices(context.Context, string, string) ([]PushDevice, error) {
+	return u.devices, nil
+}
+
+func TestPushDispatcher_TimezonePrecedenceAndPerCallQuietHours(t *testing.T) {
+	store := NewMemoryPushDeviceStore()
+	var fcmHits atomic.Int32
+	fcmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fcmHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"name":"ok"}`))
+	}))
+	defer fcmSrv.Close()
+
+	fcmSender, err := NewFCMSender(FCMConfig{
+		ProjectID:     "abeta",
+		BaseURL:       fcmSrv.URL,
+		TokenProvider: func(context.Context) (string, error) { return "tok", nil },
+	})
+	require.NoError(t, err)
+
+	// Device "dev-a" has empty timezone while "dev-b" has "Asia/Kolkata".
+	// At 17:30 UTC: UTC is 17:30 (allowed), America/New_York is 12:30 (allowed), Asia/Kolkata is 23:00 (quiet for 22..8).
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "u-tz", DeviceID: "dev-a",
+		Transport: PushTransportFCMAndroid, Token: "tok-a", Timezone: "   ",
+	})
+	require.NoError(t, err)
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "u-tz", DeviceID: "dev-b",
+		Transport: PushTransportFCMAndroid, Token: "tok-b", Timezone: "Asia/Kolkata",
+	})
+	require.NoError(t, err)
+
+	// User with NO timezone on any device (exercises precedence #4 -> "" -> UTC)
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "u-notz", DeviceID: "dev-1",
+		Transport: PushTransportFCMAndroid, Token: "tok-notz",
+	})
+	require.NoError(t, err)
+
+	qhOvernight, err := NewQuietHours(22, 8, "UTC")
+	require.NoError(t, err)
+	now1730UTC := time.Date(2026, 12, 16, 17, 30, 0, 0, time.UTC)
+
+	// Precedence #3: first non-empty active device timezone ("Asia/Kolkata" on dev-b) triggers deferral
+	// even though devices[0] ("dev-a") has an empty timezone.
+	dDeviceFallback := NewPushDispatcher(store, nil, fcmSender,
+		WithPushQuietHours(qhOvernight),
+		WithPushClock(func() time.Time { return now1730UTC }),
+	)
+	res, err := dDeviceFallback.Dispatch(context.Background(), "t1", "u-tz", PushPayload{Title: "Digest"})
+	require.NoError(t, err)
+	assert.True(t, res.Deferred)
+	assert.Equal(t, time.Date(2026, 12, 17, 2, 30, 0, 0, time.UTC), res.DeferredUntil)
+	assert.Equal(t, int32(0), fcmHits.Load())
+
+	// Precedence #4: all devices have empty TZ -> falls back to "" -> QuietHours.DefaultTimezone ("UTC")
+	resNoTZ, err := dDeviceFallback.Dispatch(context.Background(), "t1", "u-notz", PushPayload{Title: "Digest"})
+	require.NoError(t, err)
+	assert.False(t, resNoTZ.Deferred)
+	assert.Equal(t, 1, resNoTZ.Sent)
+
+	// Precedence #2: WithPushRecipientTimezone overrides device timezone
+	dDefaultTZ := NewPushDispatcher(store, nil, fcmSender,
+		WithPushQuietHours(qhOvernight),
+		WithPushRecipientTimezone("  America/New_York  "),
+		WithPushClock(func() time.Time { return now1730UTC }),
+	)
+	resDefaultTZ, err := dDefaultTZ.Dispatch(context.Background(), "t1", "u-tz", PushPayload{Title: "Digest"})
+	require.NoError(t, err)
+	assert.False(t, resDefaultTZ.Deferred)
+	assert.Equal(t, 2, resDefaultTZ.Sent)
+
+	// Precedence #1: explicit per-call WithDispatchTimezone overrides dispatcher WithPushRecipientTimezone
+	resExplicitTZ, err := dDefaultTZ.DispatchWithOptions(
+		context.Background(), "t1", "u-tz", PushPayload{Title: "Digest"},
+		nil,
+		WithDispatchTimezone("  Asia/Kolkata  "),
+	)
+	require.NoError(t, err)
+	assert.True(t, resExplicitTZ.Deferred)
+	assert.Equal(t, time.Date(2026, 12, 17, 2, 30, 0, 0, time.UTC), resExplicitTZ.DeferredUntil)
+
+	// Per-call WithDispatchQuietHours disables dispatcher default quiet hours (StartHour == EndHour)
+	resOptOut, err := dDeviceFallback.DispatchWithOptions(
+		context.Background(), "t1", "u-tz", PushPayload{Title: "OptOut"},
+		WithDispatchQuietHours(QuietHours{}),
+	)
+	require.NoError(t, err)
+	assert.False(t, resOptOut.Deferred)
+	assert.Equal(t, 2, resOptOut.Sent)
+
+	// Single shared dispatcher with NO default quiet hours serves multi-user per-call preferences concurrently
+	shared := NewPushDispatcher(store, nil, fcmSender, WithPushClock(func() time.Time { return now1730UTC }))
+	errCh := make(chan error, 2)
+	go func() {
+		r, e := shared.DispatchWithOptions(
+			context.Background(), "t1", "u-notz", PushPayload{Title: "QuietUser"},
+			WithDispatchTimezone("Asia/Kolkata"),
+			WithDispatchQuietHours(qhOvernight),
+		)
+		if e != nil || !r.Deferred {
+			errCh <- errors.New("expected deferred for IST quiet user")
+			return
+		}
+		errCh <- nil
+	}()
+	go func() {
+		r, e := shared.DispatchWithOptions(
+			context.Background(), "t1", "u-notz", PushPayload{Title: "ActiveUser"},
+			WithDispatchTimezone("America/New_York"),
+			WithDispatchQuietHours(qhOvernight),
+		)
+		if e != nil || r.Deferred || r.Sent != 1 {
+			errCh <- errors.New("expected sent for NY active user")
+			return
+		}
+		errCh <- nil
+	}()
+	require.NoError(t, <-errCh)
+	require.NoError(t, <-errCh)
+
+	// Nil dispatcher / nil store guards fail closed with ErrMissingPushStore
+	var nilDisp *PushDispatcher
+	_, err = nilDisp.DispatchWithOptions(context.Background(), "t1", "u-tz", PushPayload{Title: "Nil"})
+	assert.ErrorIs(t, err, ErrMissingPushStore)
+	_, err = NewPushDispatcher(nil, nil, fcmSender).Dispatch(context.Background(), "t1", "u-tz", PushPayload{Title: "NilStore"})
+	assert.ErrorIs(t, err, ErrMissingPushStore)
+
+	// Invalid QuietHours bounds (<0 or >23) fail closed with ErrInvalidQuietHours
+	_, err = shared.DispatchWithOptions(
+		context.Background(), "t1", "u-tz", PushPayload{Title: "BadQH"},
+		WithDispatchQuietHours(QuietHours{StartHour: -1, EndHour: 8}),
+	)
+	assert.ErrorIs(t, err, ErrInvalidQuietHours)
+	_, err = NewPushDispatcher(store, nil, fcmSender, WithPushQuietHours(QuietHours{StartHour: 22, EndHour: 24})).
+		Dispatch(context.Background(), "t1", "u-tz", PushPayload{Title: "BadDefaultQH"})
+	assert.ErrorIs(t, err, ErrInvalidQuietHours)
+
+	// Invalid IANA timezone does not short-circuit valid lower-precedence timezone
+	resBadExplicit, err := dDefaultTZ.DispatchWithOptions(
+		context.Background(), "t1", "u-tz", PushPayload{Title: "Fallback"},
+		WithDispatchTimezone("Invalid/Nonexistent_Zone"),
+	)
+	require.NoError(t, err)
+	// Falls through Invalid/Nonexistent_Zone -> dDefaultTZ's America/New_York (12:30 -> allowed)
+	assert.False(t, resBadExplicit.Deferred)
+	assert.Equal(t, 2, resBadExplicit.Sent)
+
+	dBadDefault := NewPushDispatcher(store, nil, fcmSender,
+		WithPushQuietHours(qhOvernight),
+		WithPushRecipientTimezone("Invalid/Default_Zone"),
+		WithPushClock(func() time.Time { return now1730UTC }),
+	)
+	resBadDefault, err := dBadDefault.Dispatch(context.Background(), "t1", "u-tz", PushPayload{Title: "FallbackToDev"})
+	require.NoError(t, err)
+	// Falls through Invalid/Default_Zone -> device Asia/Kolkata (23:00 -> deferred)
+	assert.True(t, resBadDefault.Deferred)
+
+	// "Local" (Go stdlib host-OS keyword) is rejected as non-IANA and falls through cleanly
+	resLocalExplicit, err := dDefaultTZ.DispatchWithOptions(
+		context.Background(), "t1", "u-tz", PushPayload{Title: "LocalFallback"},
+		WithDispatchTimezone("Local"),
+	)
+	require.NoError(t, err)
+	assert.False(t, resLocalExplicit.Deferred)
+	assert.Equal(t, 2, resLocalExplicit.Sent)
+
+	dLocalDefault := NewPushDispatcher(store, nil, fcmSender,
+		WithPushQuietHours(qhOvernight),
+		WithPushRecipientTimezone("local"),
+		WithPushClock(func() time.Time { return now1730UTC }),
+	)
+	resLocalDefault, err := dLocalDefault.Dispatch(context.Background(), "t1", "u-tz", PushPayload{Title: "LocalDefaultFallback"})
+	require.NoError(t, err)
+	assert.True(t, resLocalDefault.Deferred)
+
+	// Unsorted custom PushDeviceStore still deterministically selects lexicographically smallest DeviceID with valid IANA TZ
+	// while skipping "Local" and short-circuiting larger DeviceIDs ("dev-m") once "dev-a" wins
+	unsorted := unsortedDeviceStore{
+		devices: []PushDevice{
+			{TenantID: "t1", UserID: "u-unsort", DeviceID: "dev-z", Transport: PushTransportFCMAndroid, Token: "tz", Timezone: "America/New_York"},
+			{TenantID: "t1", UserID: "u-unsort", DeviceID: "dev-0-bad", Transport: PushTransportFCMAndroid, Token: "t0", Timezone: "Not/A_Zone"},
+			{TenantID: "t1", UserID: "u-unsort", DeviceID: "dev-0-local", Transport: PushTransportFCMAndroid, Token: "tl", Timezone: "Local"},
+			{TenantID: "t1", UserID: "u-unsort", DeviceID: "dev-a", Transport: PushTransportFCMAndroid, Token: "ta", Timezone: "Asia/Kolkata"},
+			{TenantID: "t1", UserID: "u-unsort", DeviceID: "dev-m", Transport: PushTransportFCMAndroid, Token: "tm", Timezone: "America/New_York"},
+		},
+	}
+	dUnsorted := NewPushDispatcher(unsorted, nil, fcmSender,
+		WithPushQuietHours(qhOvernight),
+		WithPushClock(func() time.Time { return now1730UTC }),
+	)
+	resUnsorted, err := dUnsorted.Dispatch(context.Background(), "t1", "u-unsort", PushPayload{Title: "Unsorted"})
+	require.NoError(t, err)
+	// dev-0-bad is skipped (invalid IANA), dev-a ("Asia/Kolkata") beats dev-z ("America/New_York") -> deferred!
+	assert.True(t, resUnsorted.Deferred)
+	assert.Equal(t, time.Date(2026, 12, 17, 2, 30, 0, 0, time.UTC), resUnsorted.DeferredUntil)
+}

@@ -29,7 +29,7 @@
 ## Mandatory Quality & Verification Gates
 - [ ] `./scripts/test_bash_compat.sh` passed (Bash 3.2 compatibility across all scripts).
 - [ ] `./scripts/check_secrets.sh` passed with **0 leaked credentials or verified TruffleHog findings**.
-- [ ] `./scripts/check_coverage.sh` passed with **100.0% statement coverage** across all 15 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `privacy`, `scheduler`, `storage`, `upload`), PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service`.
+- [ ] `./scripts/check_coverage.sh` passed with **100.0% statement coverage** across all 15 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `privacy`, `scheduler`, `storage`, `upload`), PostgreSQL adapter subpackages (`audit/pgstore`, `notifications/pgstore`, `outbox/pgstore`), and `examples/invoice_service`.
 - [ ] `./scripts/check_version.sh` and `./scripts/test_verify_release.sh` passed (`vMAJOR.MINOR.PATCH` parity, companion `abeta-dev` module pins, `gofmt`, and `CHANGELOG.md` symbol verification).
 - [ ] `go test -race ./...` passed with **0 data races**.
 - [ ] `golangci-lint run ./...` and `govulncheck ./...` passed with **0 issues**.

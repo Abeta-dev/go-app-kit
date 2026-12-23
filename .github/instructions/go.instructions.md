@@ -9,7 +9,7 @@ applyTo: "**/*.go"
 2. **Ports & Adapters + Leaf-Import Isolation**:
    - Keep each of the 15 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `privacy`, `scheduler`, `storage`, `upload`) strictly independent with **zero cross-sibling imports** (`./scripts/check_leaf_imports.sh`).
    - All 15 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `privacy`, `scheduler`, `storage`, `upload`) must never import or transitively pull `github.com/jackc/pgx`, `github.com/gin-gonic/gin`, or `github.com/abeta-dev/go-fintech-india`.
-   - PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`) may depend on `pgx/v5` only; never import `gin` or `go-fintech-india`.
+   - PostgreSQL adapter subpackages (`audit/pgstore`, `notifications/pgstore`, `outbox/pgstore`) may depend on `pgx/v5` only; never import `gin` or `go-fintech-india`.
    - Multi-package composition belongs in `examples/invoice_service`.
 3. **Concurrency, Resource Hygiene & Context Discipline**:
    - Pass `context.Context` as the first parameter for I/O, network, database, or subprocess operations (`noctx`, `context-as-argument`).
@@ -33,5 +33,5 @@ applyTo: "**/*.go"
    - Never remove a deprecated symbol until the target version reaches `>= vA.B.C` (`./scripts/check_deprecation.sh`).
 6. **Linting, Formatting & 100.0% Coverage**:
    - Format with `gofmt`, wrap errors with `%w` (`errorlint`), keep cyclomatic complexity `<= 15` (`gocyclo`), and pass `go vet ./...` and `golangci-lint run ./...` (`.golangci.yml`).
-   - Maintain **100.0% statement coverage** across all 15 core packages, PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service` (`./scripts/check_coverage.sh`), updating `README.md` coverage metrics only if measured totals change.
+   - Maintain **100.0% statement coverage** across all 15 core packages, PostgreSQL adapter subpackages (`audit/pgstore`, `notifications/pgstore`, `outbox/pgstore`), and `examples/invoice_service` (`./scripts/check_coverage.sh`), updating `README.md` coverage metrics only if measured totals change.
    - Never add `replace` directives to `go.mod`.

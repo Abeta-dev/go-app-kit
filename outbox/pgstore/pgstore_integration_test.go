@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -475,4 +476,36 @@ func TestOutbox_TableNameSanitization_SQLInjection(t *testing.T) {
 		require.NoError(t, err)
 		assert.NotNil(t, s)
 	}
+}
+
+// TestOutbox_Postgres_SimpleProtocol_JSONBPayload verifies Insert passes json.RawMessage
+// so pgx.QueryExecModeSimpleProtocol (PgBouncer transaction pooling) encodes JSONB cleanly.
+func TestOutbox_Postgres_SimpleProtocol_JSONBPayload(t *testing.T) {
+	pool := getTestPGXPool(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	resetOutboxTable(t, ctx, pool)
+
+	cfg := pool.Config().Copy()
+	cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	simplePool, err := pgxpool.NewWithConfig(ctx, cfg)
+	require.NoError(t, err)
+	defer simplePool.Close()
+
+	store, err := outboxpg.NewStore(simplePool)
+	require.NoError(t, err)
+
+	err = store.Enqueue(ctx, outbox.Event{
+		AggregateType: "Order",
+		AggregateID:   "ORD-SIMPLE-1",
+		EventType:     "OrderPlaced",
+		Payload:       []byte(`{"amount":4200,"currency":"INR"}`),
+	})
+	require.NoError(t, err)
+
+	events, err := store.FetchPendingBatch(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	assert.JSONEq(t, `{"amount":4200,"currency":"INR"}`, string(events[0].Payload))
 }

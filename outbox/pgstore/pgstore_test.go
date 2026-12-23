@@ -2,6 +2,7 @@ package pgstore_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -138,11 +139,13 @@ func TestNewStore_ValidationAndOptions(t *testing.T) {
 func TestStore_InsertEnqueueAndDedupe(t *testing.T) {
 	ctx := context.Background()
 	var queries []string
+	var capturedArgs [][]any
 	var execErr error
 
 	db := &mockDB{
 		execFunc: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 			queries = append(queries, sql)
+			capturedArgs = append(capturedArgs, append([]any(nil), args...))
 			if execErr != nil {
 				return pgconn.CommandTag{}, execErr
 			}
@@ -162,6 +165,8 @@ func TestStore_InsertEnqueueAndDedupe(t *testing.T) {
 	}))
 	assert.Contains(t, queries[0], "INSERT INTO app.outbox_events (")
 	assert.NotContains(t, queries[0], "ON CONFLICT")
+	_, okRawStd := capturedArgs[0][4].(json.RawMessage)
+	assert.True(t, okRawStd, "standard Insert must pass json.RawMessage for PgBouncer QueryExecModeSimpleProtocol")
 
 	// 2. DedupeKey Insert with nil op falls back to s.db and emits ON CONFLICT upsert
 	require.NoError(t, s.Insert(ctx, nil, outbox.Event{
@@ -174,6 +179,8 @@ func TestStore_InsertEnqueueAndDedupe(t *testing.T) {
 	assert.Contains(t, queries[1], "ON CONFLICT (dedupe_key)")
 	assert.Contains(t, queries[1], "retry_count    = 0")
 	assert.Contains(t, queries[1], "last_error     = NULL")
+	_, okRawDedupe := capturedArgs[1][5].(json.RawMessage)
+	assert.True(t, okRawDedupe, "dedupe Insert must pass json.RawMessage for PgBouncer QueryExecModeSimpleProtocol")
 
 	// 3. Exec errors (standard Insert & DedupeKey upsert) consistently carry "outbox/pgstore: " prefix
 	execErr = errors.New("insert boom")

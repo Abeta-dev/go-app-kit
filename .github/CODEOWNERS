@@ -27,11 +27,13 @@
 
 # ------------------------------------------------------------------------------
 # 3. @go-app-kit-notifications-agent (skills/go-app-kit-notifications/SKILL.md)
-#    Multi-channel notification broker (SendAsync, SMTP Email, Brevo Email,
-#    Resend HTTP API Email, QuietHours, 24h Cascade, Meta WhatsApp Cloud API,
-#    Indian DLT SMS, Slack, and HMAC-SHA256 Webhooks).
+#    Multi-channel notification broker (SendAsync, Web Push RFC 8291/8292,
+#    FCM HTTP v1, direct APNs HTTP/2 .p8, PushDispatcher, PostgreSQL push device
+#    store adapter, SMTP Email, Brevo Email, Resend HTTP API Email, QuietHours,
+#    24h Cascade, Meta WhatsApp Cloud API, Indian DLT SMS, Slack, and HMAC/Svix Webhooks).
 # ------------------------------------------------------------------------------
 /notifications/         @umesh0492
+/notifications/pgstore/ @umesh0492
 
 # ------------------------------------------------------------------------------
 # 4. @go-app-kit-pdf-agent (skills/go-app-kit-pdf/SKILL.md)

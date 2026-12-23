@@ -430,16 +430,18 @@ func TestPushDispatcher_APNSRoutingAndAutoPruning(t *testing.T) {
 		t.Fatalf("expected only ios-1 active after pruning, got %+v", remaining)
 	}
 
-	// Unsupported transport falls through to default branch -> ErrNoSenderRegistered.
-	_, _ = store.UpsertDevice(context.Background(), PushDevice{
-		TenantID:  "t1",
-		UserID:    "u2",
-		DeviceID:  "custom-1",
-		Transport: PushTransport("custom_unknown"),
-		Platform:  PushPlatformDesktop,
-		Token:     "tok-custom",
-	})
-	resUnk, errUnk := dispatcher.Dispatch(context.Background(), "t1", "u2", PushPayload{Title: "Unknown"})
+	// Unsupported transport returned from a legacy/corrupt store falls through to default branch -> ErrNoSenderRegistered.
+	unknownDisp := NewPushDispatcher(unsortedDeviceStore{
+		devices: []PushDevice{{
+			TenantID:  "t1",
+			UserID:    "u2",
+			DeviceID:  "custom-1",
+			Transport: PushTransport("custom_unknown"),
+			Platform:  PushPlatformDesktop,
+			Token:     "tok-custom",
+		}},
+	}, nil, nil, WithPushAPNS(apnsSender))
+	resUnk, errUnk := unknownDisp.Dispatch(context.Background(), "t1", "u2", PushPayload{Title: "Unknown"})
 	if !errors.Is(errUnk, ErrNoSenderRegistered) || resUnk.Failed != 1 {
 		t.Fatalf("expected ErrNoSenderRegistered for unknown transport, got res=%+v err=%v", resUnk, errUnk)
 	}

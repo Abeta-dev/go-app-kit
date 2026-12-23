@@ -1,6 +1,6 @@
 # `go-app-kit` — GitHub Copilot Repository Instructions
 
-`github.com/abeta-dev/go-app-kit` (`v0.22.0`, Go `1.26.0`, **100.0% statement coverage**) is a production enterprise Go application infrastructure kit with **15 independent core packages** (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `privacy`, `scheduler`, `storage`, `upload`), dedicated PostgreSQL driver adapters (`audit/pgstore`, `outbox/pgstore`), optional adapter submodules (`mongo`, `storage/s3`), and `examples/invoice_service`.
+`github.com/abeta-dev/go-app-kit` (`v0.22.0`, Go `1.26.0`, **100.0% statement coverage**) is a production enterprise Go application infrastructure kit with **15 independent core packages** (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `privacy`, `scheduler`, `storage`, `upload`), dedicated PostgreSQL driver adapters (`audit/pgstore`, `notifications/pgstore`, `outbox/pgstore`), optional adapter submodules (`mongo`, `storage/s3`), and `examples/invoice_service`.
 
 ## 1. Mandatory 6-Step Grounding Order
 
@@ -19,8 +19,8 @@ Before generating, modifying, or reviewing code in this repository, follow this 
 - **Clean Architecture & Leaf-Import Isolation (`./scripts/check_leaf_imports.sh`)**:
   - Zero cross-sibling imports among the 15 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `privacy`, `scheduler`, `storage`, `upload`). Multi-package composition belongs in `examples/invoice_service`.
   - All 15 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `privacy`, `scheduler`, `storage`, `upload`) must never transitively pull `pgx`, `gin`, or `go-fintech-india`.
-  - PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`) may pull `pgx/v5` (importing only their parent package) and must never pull `gin` or `go-fintech-india`.
-- **100.0% Coverage & Race Safety**: Maintain **100.0% statement coverage** across all 15 core packages, PostgreSQL adapter subpackages (`audit/pgstore`, `outbox/pgstore`), and `examples/invoice_service` (`./scripts/check_coverage.sh`) with zero data races under `go test -race ./...`.
+  - PostgreSQL adapter subpackages (`audit/pgstore`, `notifications/pgstore`, `outbox/pgstore`) may pull `pgx/v5` (importing only their parent package) and must never pull `gin` or `go-fintech-india`.
+- **100.0% Coverage & Race Safety**: Maintain **100.0% statement coverage** across all 15 core packages, PostgreSQL adapter subpackages (`audit/pgstore`, `notifications/pgstore`, `outbox/pgstore`), and `examples/invoice_service` (`./scripts/check_coverage.sh`) with zero data races under `go test -race ./...`.
 - **Strict `N + 2` Deprecation Policy (`./scripts/check_deprecation.sh`)**: Any deprecated exported symbol in non-test `.go` files must carry `// Deprecated: Since vX.Y.Z (remove in >= vA.B.C). Use <Replacement> instead.` with at least two minor releases before removal.
 - **Static Analysis & Security**: Pass `gofmt`, `go vet ./...`, `golangci-lint run ./...` (`.golangci.yml`, v2.13.2), `govulncheck ./...`, and `./scripts/check_secrets.sh`.
 - **Docs Portal & `/impeccable`**: Keep `docs/index.html` free of UI anti-patterns (`impeccable detect --json docs/index.html` must return `[]`) and preserve `<main>` landmark, CSS custom tokens (`--`), and canonical URLs.
