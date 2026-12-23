@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-23
+
 ### Added
 - mongo: Added optional UTC time-range bounds (`From`, `To`, `ErrInvalidTimeRange`) and safe case-insensitive literal substring search (`Query`, `MaxAuditQueryLength`, `ErrInvalidAuditQuery`, escaped with `regexp.QuoteMeta` across `action`, `actor_id`, `entity_type`, and `entity_id` with length/UTF-8/NUL bounds) to `AuditFilter` in `AuditStore.ListFiltered`; added `WithTimeout` (client-level `SetTimeout`, failing closed with `ErrInvalidConnectOption` on non-positive durations) and `WithNilSliceAsEmpty` (`BSONOptions.NilSliceAsEmpty`) options to `Connect`; and added the atomic `PoolClearedTotal` counter on `PoolMetrics` tracking `event.ConnectionPoolCleared` in `MetricsMonitor`.
 
@@ -15,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - dependencies: Updated submodule root dependency pins in `mongo/go.mod` and `storage/s3/go.mod` from `github.com/abeta-dev/go-app-kit v0.22.0` to `v0.23.0` with zero `replace` directives.
+
+### Documentation
+- docs: Verified AST-exact `docs/CODEGRAPH.md` (`987` exported root AST symbols across 20 root packages / 15 Depth-0 leaves + 4 adapter/contract subpackages; `mongo` `178`, `storage/s3` `64`), updated `README.md`, `storage/README.md`, `mongo/README.md`, `AGENTS.md`, `SECURITY.md` (`0.24.x` Active / Current, `v0.24.0`), `docs/{ARCHITECTURE,FLOWS,VERSIONING,index.html,llms.txt}`, `llms.txt`, `.github/` governance manifests, and `skills/go-app-kit{,-storage,-mongo}/SKILL.md` to `v0.24.0` (`go-libs v0.21.0`, `go-fintech-india v0.16.0`).
 
 ## [0.23.0] - 2026-12-23
 
