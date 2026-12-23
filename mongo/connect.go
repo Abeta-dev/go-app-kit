@@ -43,19 +43,23 @@ type Pinger interface {
 var _ Pinger = (*mdb.Client)(nil)
 
 type connectConfig struct {
-	appName           string
-	maxPoolSize       uint64
-	minPoolSize       uint64
-	hasMaxPoolSize    bool
-	hasMinPoolSize    bool
-	connectTimeout    time.Duration
-	hasConnectTimeout bool
-	serverAPI         *options.ServerAPIOptions
-	monitor           *event.CommandMonitor
-	poolMonitor       *event.PoolMonitor
-	skipPing          bool
-	pingFn            func(context.Context, Pinger) error
-	initErr           error
+	appName            string
+	maxPoolSize        uint64
+	minPoolSize        uint64
+	hasMaxPoolSize     bool
+	hasMinPoolSize     bool
+	connectTimeout     time.Duration
+	hasConnectTimeout  bool
+	timeout            time.Duration
+	hasTimeout         bool
+	nilSliceAsEmpty    bool
+	hasNilSliceAsEmpty bool
+	serverAPI          *options.ServerAPIOptions
+	monitor            *event.CommandMonitor
+	poolMonitor        *event.PoolMonitor
+	skipPing           bool
+	pingFn             func(context.Context, Pinger) error
+	initErr            error
 }
 
 // ConnectOption configures MongoDB client creation in Connect.
@@ -99,6 +103,29 @@ func WithConnectTimeout(d time.Duration) ConnectOption {
 		}
 		c.connectTimeout = d
 		c.hasConnectTimeout = true
+	}
+}
+
+// WithTimeout sets the client-level operation timeout applied to commands executed
+// through the MongoDB client (options.ClientOptions.SetTimeout). A non-positive
+// duration causes Connect to return ErrInvalidConnectOption.
+func WithTimeout(d time.Duration) ConnectOption {
+	return func(c *connectConfig) {
+		if d <= 0 {
+			c.initErr = fmt.Errorf("%w: timeout must be positive", ErrInvalidConnectOption)
+			return
+		}
+		c.timeout = d
+		c.hasTimeout = true
+	}
+}
+
+// WithNilSliceAsEmpty configures the MongoDB driver BSONOptions.NilSliceAsEmpty flag
+// so nil Go slices marshal as empty BSON arrays ([]) instead of BSON null when enabled.
+func WithNilSliceAsEmpty(enabled bool) ConnectOption {
+	return func(c *connectConfig) {
+		c.nilSliceAsEmpty = enabled
+		c.hasNilSliceAsEmpty = true
 	}
 }
 
@@ -238,6 +265,12 @@ func buildClientOptions(uri string, cfg connectConfig) (*options.ClientOptions, 
 	clientOpts := options.Client().ApplyURI(uri)
 	if cfg.hasConnectTimeout || clientOpts.ConnectTimeout == nil {
 		clientOpts.SetConnectTimeout(cfg.connectTimeout)
+	}
+	if cfg.hasTimeout {
+		clientOpts.SetTimeout(cfg.timeout)
+	}
+	if cfg.hasNilSliceAsEmpty {
+		clientOpts.SetBSONOptions(&options.BSONOptions{NilSliceAsEmpty: cfg.nilSliceAsEmpty})
 	}
 	if cfg.appName != "" {
 		clientOpts.SetAppName(cfg.appName)

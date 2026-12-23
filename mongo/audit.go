@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/abeta-dev/go-app-kit/audit"
 	"github.com/google/uuid"
@@ -28,6 +30,9 @@ const (
 	DefaultAuditFilterLimit = 50
 	// MaxAuditFilterLimit is the upper page size ceiling enforced by ListFiltered.
 	MaxAuditFilterLimit = 500
+	// MaxAuditQueryLength bounds AuditFilter.Query byte length before regex escaping
+	// so oversized search strings cannot trigger excessive pattern compilation or scan cost.
+	MaxAuditQueryLength = 128
 	// DefaultAuditAppendAttempts is the default retry budget used by AppendWithRetry
 	// when maxAttempts <= 0.
 	DefaultAuditAppendAttempts = 5
@@ -56,16 +61,33 @@ var (
 	ErrInvalidHashedEvent = errors.New("mongo: pre-hashed audit event must specify ID and CreatedAt")
 	// ErrEmptyTenantID is returned by AuditStore.ListFiltered when AuditFilter.TenantID is blank.
 	ErrEmptyTenantID = errors.New("mongo: tenant_id is required")
+	// ErrInvalidTimeRange is returned by AuditStore.ListFiltered when both From and To
+	// are non-zero and From is strictly after To.
+	ErrInvalidTimeRange = errors.New("mongo: audit filter From must not be after To")
+	// ErrInvalidAuditQuery is returned by AuditStore.ListFiltered when AuditFilter.Query
+	// exceeds MaxAuditQueryLength bytes, contains invalid UTF-8, or contains NUL bytes.
+	ErrInvalidAuditQuery = errors.New("mongo: invalid audit search query")
 )
 
-// AuditFilter defines tenant-scoped criteria and reverse-chronological keyset
-// pagination parameters for AuditStore.ListFiltered.
+// AuditFilter defines tenant-scoped criteria, optional UTC time-range bounds,
+// optional case-insensitive literal substring search, and reverse-chronological
+// keyset pagination parameters for AuditStore.ListFiltered.
+//
+// Zero-valued optional fields are omitted from the query:
+//   - From and To apply inclusive UTC created_at bounds (From <= created_at <= To);
+//     setting both with From strictly after To returns ErrInvalidTimeRange.
+//   - Query performs a safe case-insensitive literal substring match (escaped via
+//     regexp.QuoteMeta and bounded by MaxAuditQueryLength bytes) across action,
+//     actor_id, entity_type, and entity_id.
 type AuditFilter struct {
 	TenantID      string
 	Action        string
 	ActorID       string
 	EntityType    string
 	EntityID      string
+	From          time.Time
+	To            time.Time
+	Query         string
 	BeforeOrderID string
 	Limit         int
 }
@@ -530,20 +552,44 @@ func (s *AuditStore) ListByTenantAfter(ctx context.Context, tenantID, afterCurso
 	return events, nextCursor, nil
 }
 
-// ListFiltered returns matching audit events for filter.TenantID in reverse-chronological
-// order (order_id: -1, newest first) with keyset pagination via BeforeOrderID ($lt),
-// along with the nextBeforeOrderID cursor to pass as AuditFilter.BeforeOrderID on the
-// next page request (empty when no events are returned).
-// TenantID is required (ErrEmptyTenantID); Limit defaults to DefaultAuditFilterLimit (50)
-// when <= 0 and is clamped to MaxAuditFilterLimit (500).
-func (s *AuditStore) ListFiltered(ctx context.Context, filter AuditFilter) ([]audit.Event, string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, "", err
+func buildAuditTimeBounds(from, to time.Time) (bson.D, error) {
+	if !from.IsZero() && !to.IsZero() && from.After(to) {
+		return nil, ErrInvalidTimeRange
 	}
-	tenant := strings.TrimSpace(filter.TenantID)
-	if tenant == "" {
-		return nil, "", ErrEmptyTenantID
+	var bounds bson.D
+	if !from.IsZero() {
+		bounds = append(bounds, bson.E{Key: "$gte", Value: from.UTC().UnixMicro()})
 	}
+	if !to.IsZero() {
+		bounds = append(bounds, bson.E{Key: "$lte", Value: to.UTC().UnixMicro()})
+	}
+	return bounds, nil
+}
+
+func buildAuditSearchClause(rawQuery string) (bson.A, error) {
+	q := strings.TrimSpace(rawQuery)
+	if q == "" {
+		return nil, nil
+	}
+	if len(q) > MaxAuditQueryLength {
+		return nil, fmt.Errorf("%w: length exceeds %d bytes", ErrInvalidAuditQuery, MaxAuditQueryLength)
+	}
+	if !utf8.ValidString(q) {
+		return nil, fmt.Errorf("%w: must be valid UTF-8", ErrInvalidAuditQuery)
+	}
+	if strings.ContainsRune(q, 0) {
+		return nil, fmt.Errorf("%w: must not contain null byte", ErrInvalidAuditQuery)
+	}
+	re := bson.Regex{Pattern: regexp.QuoteMeta(q), Options: "i"}
+	return bson.A{
+		bson.D{{Key: "action", Value: re}},
+		bson.D{{Key: "actor_id", Value: re}},
+		bson.D{{Key: "entity_type", Value: re}},
+		bson.D{{Key: "entity_id", Value: re}},
+	}, nil
+}
+
+func buildAuditFilterQuery(tenant string, filter AuditFilter) (bson.D, error) {
 	query := bson.D{{Key: "tenant_id", Value: tenant}}
 	if action := strings.TrimSpace(filter.Action); action != "" {
 		query = append(query, bson.E{Key: "action", Value: action})
@@ -557,11 +603,47 @@ func (s *AuditStore) ListFiltered(ctx context.Context, filter AuditFilter) ([]au
 	if entityID := strings.TrimSpace(filter.EntityID); entityID != "" {
 		query = append(query, bson.E{Key: "entity_id", Value: entityID})
 	}
+	timeBounds, err := buildAuditTimeBounds(filter.From, filter.To)
+	if err != nil {
+		return nil, err
+	}
+	if len(timeBounds) > 0 {
+		query = append(query, bson.E{Key: "created_at_us", Value: timeBounds})
+	}
+	searchOr, err := buildAuditSearchClause(filter.Query)
+	if err != nil {
+		return nil, err
+	}
+	if len(searchOr) > 0 {
+		query = append(query, bson.E{Key: "$or", Value: searchOr})
+	}
 	if before := strings.TrimSpace(filter.BeforeOrderID); before != "" {
 		query = append(query, bson.E{Key: "order_id", Value: bson.D{{Key: "$lt", Value: before}}})
 	}
+	return query, nil
+}
+
+// ListFiltered returns matching audit events for filter.TenantID in reverse-chronological
+// order (order_id: -1, newest first) with optional UTC created_at range bounds (From/To),
+// optional safe literal case-insensitive substring search (Query), and keyset pagination
+// via BeforeOrderID ($lt), along with the nextBeforeOrderID cursor to pass as
+// AuditFilter.BeforeOrderID on the next page request (empty when no events are returned).
+// TenantID is required (ErrEmptyTenantID); Limit defaults to DefaultAuditFilterLimit (50)
+// when <= 0 and is clamped to MaxAuditFilterLimit (500).
+func (s *AuditStore) ListFiltered(ctx context.Context, filter AuditFilter) ([]audit.Event, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	tenant := strings.TrimSpace(filter.TenantID)
+	if tenant == "" {
+		return nil, "", ErrEmptyTenantID
+	}
+	query, err := buildAuditFilterQuery(tenant, filter)
+	if err != nil {
+		return nil, "", err
+	}
 	var docs []auditDoc
-	err := s.c.find(ctx,
+	err = s.c.find(ctx,
 		query,
 		bson.D{{Key: "order_id", Value: -1}},
 		clampAuditFilterLimit(filter.Limit), &docs)

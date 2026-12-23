@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,6 +110,12 @@ func (a *appendOnlyFake) find(_ context.Context, filter any, sort bson.D, limit 
 	f := filter.(bson.D)
 	tenant := f[0].Value.(string)
 	var after, before, action, actorID, entityType, entityID string
+	var hasFrom, hasTo bool
+	var fromUs, toUs int64
+	var orClauses []struct {
+		field string
+		re    *regexp.Regexp
+	}
 	for _, elem := range f {
 		switch elem.Key {
 		case "order_id":
@@ -126,6 +134,34 @@ func (a *appendOnlyFake) find(_ context.Context, filter any, sort bson.D, limit 
 			entityType = elem.Value.(string)
 		case "entity_id":
 			entityID = elem.Value.(string)
+		case "created_at_us":
+			for _, bound := range elem.Value.(bson.D) {
+				switch bound.Key {
+				case "$gte":
+					hasFrom = true
+					fromUs = bound.Value.(int64)
+				case "$lte":
+					hasTo = true
+					toUs = bound.Value.(int64)
+				}
+			}
+		case "$or":
+			for _, rawClause := range elem.Value.(bson.A) {
+				clause := rawClause.(bson.D)[0]
+				re := clause.Value.(bson.Regex)
+				prefix := ""
+				if strings.Contains(re.Options, "i") {
+					prefix = "(?i)"
+				}
+				compiled, err := regexp.Compile(prefix + re.Pattern)
+				if err != nil {
+					return err
+				}
+				orClauses = append(orClauses, struct {
+					field string
+					re    *regexp.Regexp
+				}{field: clause.Key, re: compiled})
+			}
 		}
 	}
 	var matches []auditDoc
@@ -150,6 +186,35 @@ func (a *appendOnlyFake) find(_ context.Context, filter any, sort bson.D, limit 
 		}
 		if entityID != "" && d.EntityID != entityID {
 			continue
+		}
+		if hasFrom && d.CreatedAtUs < fromUs {
+			continue
+		}
+		if hasTo && d.CreatedAtUs > toUs {
+			continue
+		}
+		if len(orClauses) > 0 {
+			matched := false
+			for _, c := range orClauses {
+				var val string
+				switch c.field {
+				case "action":
+					val = d.Action
+				case "actor_id":
+					val = d.ActorID
+				case "entity_type":
+					val = d.EntityType
+				case "entity_id":
+					val = d.EntityID
+				}
+				if c.re.MatchString(val) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
 		}
 		matches = append(matches, d)
 	}
@@ -870,5 +935,146 @@ func TestAuditListFiltered(t *testing.T) {
 	f.onFind = func(any, bson.D, int64, any) error { return errBoom }
 	if _, _, err := sFake.ListFiltered(ctx, AuditFilter{TenantID: "t1"}); !errors.Is(err, errBoom) {
 		t.Fatalf("find error: %v", err)
+	}
+}
+
+func TestAuditListFiltered_TimeRangeAndSearch(t *testing.T) {
+	ctx := context.Background()
+	mem := &appendOnlyFake{}
+	store := newAuditStore(mem)
+
+	base := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	t1 := base
+	t2 := base.Add(10 * time.Minute)
+	t3 := base.Add(20 * time.Minute)
+	t4 := base.Add(30 * time.Minute)
+
+	seed := []audit.Event{
+		{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", Actor: audit.Actor{ID: "alice@example.com"}, Action: "INVOICE_CREATE", EntityType: "invoice", EntityID: "INV-001", CreatedAt: t1},
+		{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", Actor: audit.Actor{ID: "bob@example.com"}, Action: "ORDER_UPDATE", EntityType: "order", EntityID: "ORD-002", CreatedAt: t2},
+		{ID: uuid.Must(uuid.NewV7()), TenantID: "t2", Actor: audit.Actor{ID: "alice@example.com"}, Action: "INVOICE_CREATE", EntityType: "invoice", EntityID: "INV-999", CreatedAt: t2},
+		{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", Actor: audit.Actor{ID: "charlie"}, Action: "DOC_EXPORT", EntityType: "report", EntityID: "literal.*+?()[]end", CreatedAt: t3},
+		{ID: uuid.Must(uuid.NewV7()), TenantID: "t1", Actor: audit.Actor{ID: "dana"}, Action: "LEDGER_CLOSE", EntityType: "ledger", EntityID: "(a+)+$-safe", CreatedAt: t4},
+	}
+	for _, ev := range seed {
+		if err := store.Append(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Validation: From strictly after To fails closed with ErrInvalidTimeRange.
+	if _, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "t1", From: t3, To: t2}); !errors.Is(err, ErrInvalidTimeRange) {
+		t.Fatalf("From > To: expected ErrInvalidTimeRange, got %v", err)
+	}
+	// Validation: Query exceeding MaxAuditQueryLength or containing NUL fails closed with ErrInvalidAuditQuery.
+	if _, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "t1", Query: strings.Repeat("a", MaxAuditQueryLength+1)}); !errors.Is(err, ErrInvalidAuditQuery) {
+		t.Fatalf("oversized Query: expected ErrInvalidAuditQuery, got %v", err)
+	}
+	if _, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "t1", Query: "bad\x00query"}); !errors.Is(err, ErrInvalidAuditQuery) {
+		t.Fatalf("NUL byte Query: expected ErrInvalidAuditQuery, got %v", err)
+	}
+	if _, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "t1", Query: string([]byte{0xff, 0xfe})}); !errors.Is(err, ErrInvalidAuditQuery) {
+		t.Fatalf("invalid UTF-8 Query: expected ErrInvalidAuditQuery, got %v", err)
+	}
+	// Exact MaxAuditQueryLength boundary is allowed.
+	if got, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "t1", Query: strings.Repeat("z", MaxAuditQueryLength)}); err != nil || len(got) != 0 {
+		t.Fatalf("exact MaxAuditQueryLength must succeed with 0 matches: len=%d err=%v", len(got), err)
+	}
+
+	// From-only bound (inclusive UTC conversion from non-UTC zone IST +05:30).
+	ist := time.FixedZone("IST", 5*3600+30*60)
+	fromOnly, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "t1", From: t3.In(ist)})
+	if err != nil || len(fromOnly) != 2 || fromOnly[0].ID != seed[4].ID || fromOnly[1].ID != seed[3].ID {
+		t.Fatalf("From-only filter: got len=%d err=%v", len(fromOnly), err)
+	}
+
+	// To-only bound (inclusive).
+	toOnly, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "t1", To: t2})
+	if err != nil || len(toOnly) != 2 || toOnly[0].ID != seed[1].ID || toOnly[1].ID != seed[0].ID {
+		t.Fatalf("To-only filter: got len=%d err=%v", len(toOnly), err)
+	}
+
+	// Combined From + To inclusive window excludes t1 and t4 and keeps tenant isolation (excludes t2 doc).
+	windowed, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "t1", From: t2, To: t3})
+	if err != nil || len(windowed) != 2 || windowed[0].ID != seed[3].ID || windowed[1].ID != seed[1].ID {
+		t.Fatalf("From+To window: got len=%d err=%v", len(windowed), err)
+	}
+
+	// Exact instant From == To matches events at that timestamp.
+	exact, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "t1", From: t2, To: t2})
+	if err != nil || len(exact) != 1 || exact[0].ID != seed[1].ID {
+		t.Fatalf("exact From==To: got len=%d err=%v", len(exact), err)
+	}
+
+	// Case-insensitive literal substring search across action, actor_id, entity_type, and entity_id.
+	for _, tc := range []struct {
+		name   string
+		query  string
+		wantID uuid.UUID
+	}{
+		{name: "action substring", query: "ledger_close", wantID: seed[4].ID},
+		{name: "actor_id substring", query: "  ALICE@EXAMPLE  ", wantID: seed[0].ID},
+		{name: "entity_type substring", query: "RePoRt", wantID: seed[3].ID},
+		{name: "entity_id substring", query: "ord-002", wantID: seed[1].ID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, _, qErr := store.ListFiltered(ctx, AuditFilter{TenantID: "t1", Query: tc.query})
+			if qErr != nil || len(res) != 1 || res[0].ID != tc.wantID {
+				t.Fatalf("Query %q: got len=%d err=%v", tc.query, len(res), qErr)
+			}
+		})
+	}
+
+	// Security PoC (ReDoS / regex metacharacter escaping): metacharacters like ".*+?()[]" and "(a+)+$"
+	// must be escaped via regexp.QuoteMeta so they match ONLY literal occurrences and never act as wildcards/quantifiers.
+	metaRes, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "t1", Query: ".*+?()[]"})
+	if err != nil || len(metaRes) != 1 || metaRes[0].ID != seed[3].ID {
+		t.Fatalf("metacharacter Query must match only literal event: got len=%d err=%v", len(metaRes), err)
+	}
+	redosRes, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "t1", Query: "(a+)+$"})
+	if err != nil || len(redosRes) != 1 || redosRes[0].ID != seed[4].ID {
+		t.Fatalf("ReDoS-shaped Query must match only literal event: got len=%d err=%v", len(redosRes), err)
+	}
+	wildcardMiss, _, err := store.ListFiltered(ctx, AuditFilter{TenantID: "t1", Query: ".*"})
+	if err != nil || len(wildcardMiss) != 1 || wildcardMiss[0].ID != seed[3].ID {
+		t.Fatalf("'.*' must not act as wildcard matching all events: got len=%d err=%v", len(wildcardMiss), err)
+	}
+
+	// Verify exact emitted BSON filter shape: zero From/To and blank Query emit NO extra clauses;
+	// populated From/To/Query emit created_at_us bounds and QuoteMeta-escaped case-insensitive $or regexes.
+	var seenFilter bson.D
+	f := &fakeColl{onFind: func(filter any, _ bson.D, _ int64, out any) error {
+		seenFilter = filter.(bson.D)
+		*(out.(*[]auditDoc)) = nil
+		return nil
+	}}
+	sFake := newAuditStore(f)
+	if _, _, err := sFake.ListFiltered(ctx, AuditFilter{TenantID: "t1", Query: "   "}); err != nil {
+		t.Fatal(err)
+	}
+	if len(seenFilter) != 1 || seenFilter[0].Key != "tenant_id" {
+		t.Fatalf("empty Query and zero From/To must emit only tenant_id filter: %+v", seenFilter)
+	}
+	if _, _, err := sFake.ListFiltered(ctx, AuditFilter{
+		TenantID: "t1",
+		From:     t1,
+		To:       t4,
+		Query:    ".*+?()[]",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(seenFilter) != 3 || seenFilter[1].Key != "created_at_us" || seenFilter[2].Key != "$or" {
+		t.Fatalf("unexpected BSON filter structure: %+v", seenFilter)
+	}
+	orArr := seenFilter[2].Value.(bson.A)
+	if len(orArr) != 4 {
+		t.Fatalf("expected 4 $or clauses, got %d", len(orArr))
+	}
+	wantPattern := regexp.QuoteMeta(".*+?()[]")
+	for _, clause := range orArr {
+		re := clause.(bson.D)[0].Value.(bson.Regex)
+		if re.Pattern != wantPattern || re.Options != "i" {
+			t.Fatalf("expected escaped regex %q with options 'i', got %+v", wantPattern, re)
+		}
 	}
 }

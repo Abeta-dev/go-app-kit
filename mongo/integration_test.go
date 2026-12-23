@@ -489,6 +489,45 @@ func TestIntegrationAuditChain(t *testing.T) {
 	if err != nil || len(olderPage) != 2 || olderPage[0].ID != events[1].ID || olderPage[1].ID != events[0].ID {
 		t.Fatalf("ListFiltered BeforeOrderID page: len=%d err=%v", len(olderPage), err)
 	}
+
+	// Time-range (From/To) and safe literal case-insensitive Query search against live MongoDB.
+	metaEv := audit.Event{
+		TenantID:   "tenant-search",
+		Actor:      audit.Actor{ID: "ops-admin"},
+		Action:     "INVOICE_EXPORT",
+		EntityType: "report",
+		EntityID:   "file.*+?()[]-01",
+		CreatedAt:  sameInstant.Add(5 * time.Minute),
+	}
+	if err := store.Append(ctx, metaEv); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Append(ctx, audit.Event{
+		TenantID:   "tenant-search",
+		Actor:      audit.Actor{ID: "billing-bot"},
+		Action:     "LEDGER_SYNC",
+		EntityType: "ledger",
+		EntityID:   "L-100",
+		CreatedAt:  sameInstant.Add(15 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	qMatched, _, err := store.ListFiltered(ctx, AuditFilter{
+		TenantID: "tenant-search",
+		From:     sameInstant.Add(4 * time.Minute),
+		To:       sameInstant.Add(10 * time.Minute),
+		Query:    ".*+?()[]",
+	})
+	if err != nil || len(qMatched) != 1 || qMatched[0].Action != "INVOICE_EXPORT" {
+		t.Fatalf("live MongoDB ListFiltered From/To/Query: len=%d err=%v", len(qMatched), err)
+	}
+	ciMatched, _, err := store.ListFiltered(ctx, AuditFilter{
+		TenantID: "tenant-search",
+		Query:    "billing-BOT",
+	})
+	if err != nil || len(ciMatched) != 1 || ciMatched[0].EntityID != "L-100" {
+		t.Fatalf("live MongoDB case-insensitive Query: len=%d err=%v", len(ciMatched), err)
+	}
 }
 
 func TestIntegrationFeatureFlags(t *testing.T) {
@@ -836,6 +875,8 @@ func TestIntegrationConnectAndMonitor(t *testing.T) {
 		WithMaxPoolSize(8),
 		WithMinPoolSize(1),
 		WithConnectTimeout(5*time.Second),
+		WithTimeout(10*time.Second),
+		WithNilSliceAsEmpty(true),
 		WithServerAPI(options.ServerAPI(options.ServerAPIVersion1)),
 		WithMonitor(mon.CommandMonitor()),
 		WithPoolMonitor(mon.PoolMonitor()),

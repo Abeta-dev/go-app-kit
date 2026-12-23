@@ -1198,3 +1198,70 @@ func TestScopedStore_SupportsPresignPost(t *testing.T) {
 		t.Fatal("mixed ScopedStore (private only) must report SupportsPresignPost() == false")
 	}
 }
+
+func TestScopedStore_NilAndUninitializedFailClosed(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	cases := []struct {
+		name  string
+		store *storage.ScopedStore
+	}{
+		{name: "nil receiver", store: nil},
+		{name: "zero-value struct", store: &storage.ScopedStore{}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := tc.store
+
+			if s.SupportsPresignPost() {
+				t.Fatal("SupportsPresignPost() must return false")
+			}
+			if _, err := s.ScopeForKey("public/doc.pdf"); !errors.Is(err, storage.ErrNilStore) {
+				t.Fatalf("ScopeForKey: expected ErrNilStore, got %v", err)
+			}
+			if _, err := s.Put(ctx, storage.PutInput{
+				Key:         "public/doc.pdf",
+				ContentType: "application/pdf",
+				Body:        strings.NewReader("payload"),
+			}); !errors.Is(err, storage.ErrNilStore) {
+				t.Fatalf("Put: expected ErrNilStore, got %v", err)
+			}
+			if _, _, err := s.Get(ctx, "public/doc.pdf"); !errors.Is(err, storage.ErrNilStore) {
+				t.Fatalf("Get: expected ErrNilStore, got %v", err)
+			}
+			if _, err := s.Head(ctx, "public/doc.pdf"); !errors.Is(err, storage.ErrNilStore) {
+				t.Fatalf("Head: expected ErrNilStore, got %v", err)
+			}
+			if err := s.Delete(ctx, "public/doc.pdf"); !errors.Is(err, storage.ErrNilStore) {
+				t.Fatalf("Delete: expected ErrNilStore, got %v", err)
+			}
+			if _, err := s.PresignGet(ctx, "public/doc.pdf", time.Minute); !errors.Is(err, storage.ErrNilStore) {
+				t.Fatalf("PresignGet: expected ErrNilStore, got %v", err)
+			}
+			if _, err := s.PresignPut(ctx, "public/doc.pdf", "application/pdf", time.Minute); !errors.Is(err, storage.ErrNilStore) {
+				t.Fatalf("PresignPut: expected ErrNilStore, got %v", err)
+			}
+			if _, err := s.PresignGetWithOptions(ctx, "public/doc.pdf", time.Minute, storage.PresignOptions{Attachment: true}); !errors.Is(err, storage.ErrNilStore) {
+				t.Fatalf("PresignGetWithOptions: expected ErrNilStore, got %v", err)
+			}
+			if _, err := s.PresignPutWithLength(ctx, "private/doc.pdf", "application/pdf", 128, time.Minute); !errors.Is(err, storage.ErrNilStore) {
+				t.Fatalf("PresignPutWithLength: expected ErrNilStore, got %v", err)
+			}
+			if _, err := s.PresignPutWithOptions(ctx, "private/doc.pdf", time.Minute, storage.PresignPutOptions{ContentType: "application/pdf"}); !errors.Is(err, storage.ErrNilStore) {
+				t.Fatalf("PresignPutWithOptions: expected ErrNilStore, got %v", err)
+			}
+			if _, err := s.PresignPost(ctx, "private/doc.pdf", "application/pdf", 1, 1024, time.Minute); !errors.Is(err, storage.ErrNilStore) {
+				t.Fatalf("PresignPost: expected ErrNilStore, got %v", err)
+			}
+			if _, err := s.PublicURL("public/doc.pdf"); !errors.Is(err, storage.ErrNilStore) {
+				t.Fatalf("PublicURL: expected ErrNilStore, got %v", err)
+			}
+			if _, err := s.Promote(ctx, "private/stage.pdf", "public/final.pdf", ""); !errors.Is(err, storage.ErrNilStore) {
+				t.Fatalf("Promote: expected ErrNilStore, got %v", err)
+			}
+		})
+	}
+}

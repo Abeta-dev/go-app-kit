@@ -70,6 +70,7 @@ type PoolMetrics struct {
 	WaitCount         int64
 	WaitDurationNanos int64
 	CheckOutFailed    int64
+	PoolClearedTotal  int64
 }
 
 // MetricsSnapshot is an immutable point-in-time snapshot returned by MetricsMonitor.Snapshot.
@@ -209,6 +210,7 @@ type MetricsMonitor struct {
 	poolWaitCount         atomic.Int64
 	poolWaitDurationNanos atomic.Int64
 	poolCheckOutFailed    atomic.Int64
+	poolClearedTotal      atomic.Int64
 
 	poolMu        sync.Mutex
 	poolInUse     int64
@@ -371,6 +373,8 @@ func (m *MetricsMonitor) onPoolEvent(evt *event.PoolEvent) {
 		m.onConnCheckedIn(evt)
 	case event.ConnectionClosed:
 		m.onConnClosed(evt)
+	case event.ConnectionPoolCleared:
+		m.poolClearedTotal.Add(1)
 	case event.ConnectionPoolClosed:
 		m.onPoolClosed(evt)
 	}
@@ -475,6 +479,7 @@ func (m *MetricsMonitor) Snapshot() MetricsSnapshot {
 			WaitCount:         m.poolWaitCount.Load(),
 			WaitDurationNanos: m.poolWaitDurationNanos.Load(),
 			CheckOutFailed:    m.poolCheckOutFailed.Load(),
+			PoolClearedTotal:  m.poolClearedTotal.Load(),
 		},
 	}
 }
