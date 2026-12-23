@@ -3,8 +3,8 @@ module github.com/abeta-dev/go-app-kit/storage/s3
 go 1.26.0
 
 require (
-	github.com/abeta-dev/go-app-kit v0.21.0
-	github.com/abeta-dev/go-libs v0.20.0
+	github.com/abeta-dev/go-app-kit v0.22.0
+	github.com/abeta-dev/go-libs v0.21.0
 	github.com/minio/minio-go/v7 v7.4.1
 )
 

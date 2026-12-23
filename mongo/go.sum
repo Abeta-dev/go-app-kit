@@ -1,7 +1,7 @@
-github.com/abeta-dev/go-app-kit v0.21.0 h1:VSa/sXGDg752kGJrWNRio2mCST//8rCNLlYIlUSmpR0=
-github.com/abeta-dev/go-app-kit v0.21.0/go.mod h1:hS1pqqlKeGF8+Z6p/zZEZlziZ0oAIhb9xeS85dv3oJ8=
-github.com/abeta-dev/go-libs v0.20.0 h1:dn0PklIWgKdmPrJc7eJdf17c3ychasRRCfdvvZ3wHSE=
-github.com/abeta-dev/go-libs v0.20.0/go.mod h1:XQ76hipyZNrXA/1pnhYmHW10wFHeczb6dKGJuuTOHSk=
+github.com/abeta-dev/go-app-kit v0.22.0 h1:9p5En7REiUI7elERF5zxClgC7x/joW0nbqqPjf67vK4=
+github.com/abeta-dev/go-app-kit v0.22.0/go.mod h1:hS1pqqlKeGF8+Z6p/zZEZlziZ0oAIhb9xeS85dv3oJ8=
+github.com/abeta-dev/go-libs v0.21.0 h1:NziqcjctpkHZGXgMEmWWP+/qv20pgzLmRWC7sitnyEo=
+github.com/abeta-dev/go-libs v0.21.0/go.mod h1:XQ76hipyZNrXA/1pnhYmHW10wFHeczb6dKGJuuTOHSk=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
