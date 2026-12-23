@@ -11,7 +11,7 @@ set -euo pipefail
 #      any sibling github.com/abeta-dev/go-app-kit/* package across production,
 #      internal test, or external test files (only examples/invoice_service composes
 #      multiple go-app-kit packages).
-#      Driver adapter subpackages (audit/pgstore, outbox/pgstore) may import only
+#      Driver adapter subpackages (audit/pgstore, notifications/pgstore, outbox/pgstore) may import only
 #      their own parent package and never any sibling core package.
 #   2. Gate 2 — Heavy Dependency & Domain Isolation per Package:
 #      Verified via both `go list -deps` and isolated temporary `go.mod`
@@ -21,7 +21,7 @@ set -euo pipefail
 #          github.com/jackc/pgx, github.com/gin-gonic/gin, or
 #          github.com/abeta-dev/go-fintech-india into a consumer's dependency
 #          graph or go.sum.
-#        - audit/pgstore, outbox/pgstore never pull github.com/gin-gonic/gin or
+#        - audit/pgstore, notifications/pgstore, outbox/pgstore never pull github.com/gin-gonic/gin or
 #          github.com/abeta-dev/go-fintech-india into a consumer's dependency
 #          graph or go.sum.
 #
@@ -34,7 +34,7 @@ cd "${ROOT_DIR}"
 
 readonly MODULE="github.com/abeta-dev/go-app-kit"
 CORE_PACKAGES=("audit" "avscan" "consent" "dataport" "expirywatch" "export" "lgtmclient" "linkpreview" "notifications" "outbox" "pdf" "privacy" "scheduler" "storage" "upload")
-ADAPTER_PACKAGES=("audit/pgstore" "outbox/pgstore" "storage/storagetest")
+ADAPTER_PACKAGES=("audit/pgstore" "notifications/pgstore" "outbox/pgstore" "storage/storagetest")
 ALL_CHECKED_PACKAGES=("${CORE_PACKAGES[@]}" "${ADAPTER_PACKAGES[@]}")
 
 echo "========================================================"
@@ -78,7 +78,7 @@ for pkg in "${ALL_CHECKED_PACKAGES[@]}"; do
       FORBIDDEN_PATTERN='github\.com/jackc/pgx|github\.com/gin-gonic/gin|github\.com/abeta-dev/go-fintech-india'
       FORBIDDEN_DESC='pgx, gin, go-fintech-india'
       ;;
-    audit/pgstore|outbox/pgstore)
+    audit/pgstore|notifications/pgstore|outbox/pgstore)
       FORBIDDEN_PATTERN='github\.com/gin-gonic/gin|github\.com/abeta-dev/go-fintech-india'
       FORBIDDEN_DESC='gin, go-fintech-india'
       ;;

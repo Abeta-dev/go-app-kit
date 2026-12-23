@@ -82,22 +82,23 @@ type WebPushSubscription struct {
 
 // PushDevice represents a persisted push registration bound to a tenant and user.
 type PushDevice struct {
-	ID           string               `json:"id"`
-	TenantID     string               `json:"tenantId"`
-	UserID       string               `json:"userId"`
-	DeviceID     string               `json:"deviceId"`
-	Transport    PushTransport        `json:"transport"`
-	Platform     PushPlatform         `json:"platform"`
-	WebPush      *WebPushSubscription `json:"webPush,omitempty"`
-	Token        string               `json:"token,omitempty"`
-	Locale       string               `json:"locale,omitempty"`
-	Timezone     string               `json:"timezone,omitempty"`
-	AppVersion   string               `json:"appVersion,omitempty"`
-	FailureCount int                  `json:"failureCount"`
-	LastSeenAt   time.Time            `json:"lastSeenAt"`
-	RevokedAt    *time.Time           `json:"revokedAt,omitempty"`
-	CreatedAt    time.Time            `json:"createdAt"`
-	UpdatedAt    time.Time            `json:"updatedAt"`
+	ID             string               `json:"id"`
+	TenantID       string               `json:"tenantId"`
+	UserID         string               `json:"userId"`
+	DeviceID       string               `json:"deviceId"`
+	Transport      PushTransport        `json:"transport"`
+	Platform       PushPlatform         `json:"platform"`
+	WebPush        *WebPushSubscription `json:"webPush,omitempty"`
+	Token          string               `json:"token,omitempty"`
+	Locale         string               `json:"locale,omitempty"`
+	Timezone       string               `json:"timezone,omitempty"`
+	AppVersion     string               `json:"appVersion,omitempty"`
+	ConsentVersion string               `json:"consent_version,omitempty"`
+	FailureCount   int                  `json:"failureCount"`
+	LastSeenAt     time.Time            `json:"lastSeenAt"`
+	RevokedAt      *time.Time           `json:"revokedAt,omitempty"`
+	CreatedAt      time.Time            `json:"createdAt"`
+	UpdatedAt      time.Time            `json:"updatedAt"`
 }
 
 // PushAction describes an interactive button rendered on supported push platforms.

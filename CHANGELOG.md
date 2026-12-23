@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- notifications: Added recipient-timezone and per-call quiet-hours controls on `PushDispatcher` (`WithPushRecipientTimezone`, `PushDispatchOption`, `WithDispatchTimezone`, `WithDispatchQuietHours`, `DispatchWithOptions`) with deterministic 4-level timezone resolution precedence (`WithDispatchTimezone` -> `WithPushRecipientTimezone` -> first non-empty active device timezone -> `QuietHours` default/UTC), added `ConsentVersion` (`json:"consent_version,omitempty"`) to `PushDevice` with atomic update/clear semantics on shared-device rebinding, and added `ValidateWebPushSubscription` and `ValidatePushDevice` enforcing RFC 8291 16-byte base64url auth secret validation and real NIST P-256 curve validation via `ecdh.P256().NewPublicKey` (rejecting 65-zero-byte and off-curve points fail-closed with `ErrInvalidPushSubscription`).
+- notifications/pgstore: Added PostgreSQL (`pgx/v5`) `PushDeviceStore` adapter (`DBOperator`, `Option`, `WithTableName`, `WithClock`, `ValidateTableName`, `Store`, `NewStore`, `UpsertDevice`, `RevokeDevice`, `ListActiveDevices`, `ErrMissingDB`, `ErrInvalidTableName`) alongside idempotent DDL (`notifications/ddl/001_push_devices.sql`) enforcing unique `(tenant_id, device_id)` atomic rebinding (updating/clearing `consent_version`), active-device partial indexing in deterministic `device_id` order, and RFC 8291 P-256 subscription validation while keeping core `notifications` 100% `pgx`-free.
+
+### Fixed
+- notifications: Fixed `PushDispatcher.Dispatch` quiet-hours timezone resolution blindly reading `devices[0].Timezone` (missing non-empty timezones on subsequent active devices and ignoring explicit recipient preference timezones or per-user quiet hours) and unified clock sampling across quiet-hours checks and `NextAllowedTime`; enforced real P-256 curve validation at registration time in `MemoryPushDeviceStore.UpsertDevice` and `notifications/pgstore.Store.UpsertDevice` in addition to `WebPushSender.SendToSubscription`, and defensively cloned `WebPush.ExpirationTime` pointers.
+
+### Documentation
+- docs: Updated `docs/CODEGRAPH.md` (`985` exported root AST symbols across 20 root packages / 15 Depth-0 leaves + 4 adapter/contract subpackages; `notifications` `224`, `notifications/pgstore` `12`), `README.md`, `notifications/README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/{ARCHITECTURE,FLOWS,VERSIONING,index.html,llms.txt}`, `llms.txt`, `.github/` governance manifests, and `skills/go-app-kit{,-notifications}/SKILL.md` for `PushDispatcher.DispatchWithOptions`, `PushDevice.ConsentVersion`, `ValidateWebPushSubscription`, and `notifications/pgstore`.
+
 ## [0.22.0] - 2026-12-23
 
 ### Added

@@ -140,16 +140,29 @@ if qh.IsQuietIn(now, ist) {
 
 ---
 
-## 6. Pure-Stdlib Web Push (RFC 8291/8292), FCM HTTP v1, Direct APNs HTTP/2 `.p8` & Multi-Device `PushDispatcher`
+## 6. Pure-Stdlib Web Push (RFC 8291/8292), FCM HTTP v1, Direct APNs HTTP/2 `.p8`, Multi-Device `PushDispatcher` & PostgreSQL `notifications/pgstore`
 
-Use `NewWebPushSender` for zero-dependency W3C Web Push (`aes128gcm` + ES256 VAPID + `go-libs/urlguard` SSRF allowlisting), `NewFCMSender` + `NewServiceAccountTokenProvider` for FCM HTTP v1 (Android notification channels, APNs headers, webpush links), `NewAPNSSender` for direct Apple APNs HTTP/2 `.p8` delivery (stateless ES256 JWT with automatic 45-minute rotation), and `NewPushDispatcher` (`WithPushAPNS`) for quiet-hours-aware multi-device fan-out with automatic HTTP `404`/`410`, APNs `BadDeviceToken`, and FCM `UNREGISTERED` dead-token pruning:
+Use `NewWebPushSender` for zero-dependency W3C Web Push (`aes128gcm` + ES256 VAPID + `go-libs/urlguard` SSRF allowlisting + `ValidateWebPushSubscription` mathematical NIST P-256 curve validation via `crypto/ecdh`), `NewFCMSender` + `NewServiceAccountTokenProvider` for FCM HTTP v1 (Android notification channels, APNs headers, webpush links), `NewAPNSSender` for direct Apple APNs HTTP/2 `.p8` delivery (stateless ES256 JWT with automatic 45-minute rotation), and `NewPushDispatcher` (`WithPushAPNS`, `WithPushQuietHours`, `WithPushRecipientTimezone`) + `DispatchWithOptions` (`WithDispatchTimezone`, `WithDispatchQuietHours`) for multi-user quiet-hours-aware multi-device fan-out with automatic HTTP `404`/`410`, APNs `BadDeviceToken`, and FCM `UNREGISTERED` dead-token pruning.
+
+Timezone resolution in `DispatchWithOptions` follows a strict 4-level precedence:
+1. Explicit per-call `WithDispatchTimezone(tz)` (trimmed, non-empty)
+2. Dispatcher default `WithPushRecipientTimezone(tz)` (trimmed, non-empty)
+3. First non-empty `device.Timezone` across active devices ordered by `DeviceID`
+4. Empty string (handled by `QuietHours.DefaultTimezone`, then UTC)
+
+For durable PostgreSQL persistence while keeping core `notifications` `pgx`-free, apply `notifications/ddl/001_push_devices.sql` and import `github.com/abeta-dev/go-app-kit/notifications/pgstore` (`pgstore.NewStore(pool)`), enforcing `UNIQUE (tenant_id, device_id)` atomic ownership rebinding (atomically updating or clearing `PushDevice.ConsentVersion`), RFC 8291 P-256 curve validation via `ValidatePushDevice`, tenant-scoped revocation, and deterministic `device_id` ordering:
 
 ```go
+import (
+	"github.com/abeta-dev/go-app-kit/notifications"
+	notifpg "github.com/abeta-dev/go-app-kit/notifications/pgstore"
+)
+
 pubKey, privKey, _ := notifications.GenerateVAPIDKeys()
 webPush, _ := notifications.NewWebPushSender(notifications.WebPushConfig{
 	Subject:         "mailto:alerts@abeta.dev",
-	VAPIDPublicKey:  pubKey,
-	VAPIDPrivateKey: privKey,
+	PublicKey:       pubKey,
+	PrivateKey:      privKey,
 })
 apnsSender, _ := notifications.NewAPNSSender(notifications.APNSConfig{
 	TeamID:        teamID,
@@ -157,20 +170,26 @@ apnsSender, _ := notifications.NewAPNSSender(notifications.APNSConfig{
 	BundleID:      "dev.abeta.app",
 	PrivateKeyPEM: p8PEM,
 })
-store := notifications.NewMemoryPushDeviceStore()
+store, _ := notifpg.NewStore(pgPool) // or notifications.NewMemoryPushDeviceStore()
 dispatcher := notifications.NewPushDispatcher(
 	store, webPush, nil,
 	notifications.WithPushAPNS(apnsSender),
 	notifications.WithPushQuietHours(qh),
+	notifications.WithPushRecipientTimezone("UTC"),
 )
 
-res, _ := dispatcher.Dispatch(ctx, "tenant-1", "user-1", notifications.PushPayload{
-	NotificationID: "evt-inv-42",
-	Category:       "billing",
-	Priority:       notifications.PriorityNormal,
-	Title:          "Invoice Paid",
-	Body:           "Invoice INV-42 settled.",
-	ClickPath:      "/invoices/INV-42",
-})
+res, _ := dispatcher.DispatchWithOptions(
+	ctx, "tenant-1", "user-1",
+	notifications.PushPayload{
+		NotificationID: "evt-inv-42",
+		Category:       "billing",
+		Priority:       notifications.PriorityNormal,
+		Title:          "Invoice Paid",
+		Body:           "Invoice INV-42 settled.",
+		ClickPath:      "/invoices/INV-42",
+	},
+	notifications.WithDispatchTimezone("Asia/Kolkata"),
+	notifications.WithDispatchQuietHours(userQuietHours),
+)
 _ = res // Sent, Pruned, Deferred, DeferredUntil, Failed
 ```

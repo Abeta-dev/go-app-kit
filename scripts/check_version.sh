@@ -134,7 +134,7 @@ wrong_package_claims="$(grep -nE '\b[0-9]+[[:space:]]+(core[[:space:]]+)?package
 if grep -RIn '/Users/' --include='*.md' . --exclude-dir=.git; then
   fail 'documentation contains a machine-specific /Users path'
 fi
-for path in docs/VERSIONING.md audit/ddl/001_audit_logs.sql outbox/ddl/001_outbox_events.sql outbox/ddl/002_outbox_concurrency_index.sql outbox/ddl/003_outbox_dedupe_key.sql; do
+for path in docs/VERSIONING.md audit/ddl/001_audit_logs.sql notifications/ddl/001_push_devices.sql outbox/ddl/001_outbox_events.sql outbox/ddl/002_outbox_concurrency_index.sql outbox/ddl/003_outbox_dedupe_key.sql; do
   [[ -f "${path}" ]] || fail "referenced DDL or governance doc is missing: ${path}"
 done
 

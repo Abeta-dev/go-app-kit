@@ -1550,7 +1550,7 @@
             Unified multi-channel alert broker supporting synchronous and asynchronous delivery powered by bounded workerpools.
           </p>
           <ul class="feat-highlights">
-            <li><strong>Web Push (RFC 8291/8292), FCM HTTP v1 &amp; APNs:</strong> Zero-dependency Go stdlib <code>aes128gcm</code> + ES256 VAPID, RS256 OAuth2 FCM v1, direct APNs HTTP/2 <code>.p8</code>, and <code>PushDispatcher</code> dead-token auto-revocation.</li>
+            <li><strong>Web Push (RFC 8291/8292), FCM HTTP v1, APNs &amp; PostgreSQL <code>notifications/pgstore</code>:</strong> Zero-dependency Go stdlib <code>aes128gcm</code> + ES256 VAPID with NIST P-256 curve validation (<code>ValidateWebPushSubscription</code>), RS256 OAuth2 FCM v1, direct APNs HTTP/2 <code>.p8</code>, <code>PushDispatcher.DispatchWithOptions</code> 4-level timezone/quiet-hours resolution, atomic <code>ConsentVersion</code> rebinding, and PostgreSQL <code>notifications/pgstore</code>.</li>
             <li><strong>Hardened Resend, Brevo, SMTP, WhatsApp &amp; DLT SMS:</strong> Resend <code>POST /emails</code> adds typed <code>ResendTag</code>, message ID capture (<code>SendWithResult</code>/<code>OnSent</code>), and PII-free structured <code>*ProviderError</code> alongside HTML-escaped Brevo, Meta WhatsApp templates, and Indian DLT SMS.</li>
             <li><strong>Fallback Chain, <code>*time.Location</code> Quiet Hours &amp; Push-First Cascade:</strong> Priority <code>SendWithFallback</code>, DST-safe <code>IsQuietIn</code>/<code>NextAllowedTimeIn</code>, and cost-aware <code>EvaluateCascadeWithPush</code>.</li>
             <li><strong>HMAC &amp; Standard Webhooks / Svix Verification:</strong> Constant-time <code>WebhookVerifier</code> plus <code>StandardWebhookVerifier</code> supporting <code>whsec_&lt;base64&gt;</code>, <code>webhook-*</code>/<code>svix-*</code> headers, multi-key rotation, and replay tolerance.</li>
@@ -2552,8 +2552,14 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>notifications</code></strong></td>
-            <td>Multi-channel notification broker (Web Push, FCM, APNs, SMTP, Brevo, Resend tags/<code>*ProviderError</code>, <code>QuietHours</code>, 24h cascade, WhatsApp, SMS, Slack, HMAC &amp; Standard Webhooks/Svix)</td>
-            <td><code>go-libs/workerpool</code></td>
+            <td>Multi-channel notification broker (Web Push + P-256 validation, FCM, APNs, <code>PushDispatcher.DispatchWithOptions</code>, <code>ConsentVersion</code>, SMTP, Brevo, Resend tags/<code>*ProviderError</code>, <code>QuietHours</code>, 24h cascade, WhatsApp, SMS, Slack, HMAC &amp; Standard Webhooks/Svix)</td>
+            <td>Zero <code>pgx</code> (<code>go-libs/workerpool</code>, <code>go-libs/urlguard</code>)</td>
+            <td><span class="badge-pill badge-green">100.0%</span></td>
+          </tr>
+          <tr>
+            <td><strong><code>notifications/pgstore</code></strong></td>
+            <td>PostgreSQL <code>PushDeviceStore</code> adapter with <code>UNIQUE (tenant_id, device_id)</code> atomic rebinding, <code>consent_version</code>, RFC 8291 P-256 validation &amp; deterministic <code>device_id</code> ordering</td>
+            <td><code>notifications</code>, <code>jackc/pgx/v5</code></td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>
           <tr>
@@ -2713,7 +2719,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           <ul>
             <li><a href="https://github.com/abeta-dev/go-libs" target="_blank" rel="noopener noreferrer">go-libs (69 Packages · v0.20.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer">go-fintech-india (27 Domain Files · v0.15.0)</a></li>
-            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (15 Core + 2 PG Adapters · v0.22.0)</a></li>
+            <li><a href="https://github.com/abeta-dev/go-app-kit" target="_blank" rel="noopener noreferrer">go-app-kit (15 Core + 3 PG Adapters · v0.22.0)</a></li>
             <li><a href="https://github.com/abeta-dev/cloud-native-observability" target="_blank" rel="noopener noreferrer">cloud-native-observability (v0.7.0)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/AGENTS.md" target="_blank" rel="noopener noreferrer">AGENTS.md (6-Step Grounding)</a></li>
             <li><a href="https://github.com/abeta-dev/go-app-kit/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture Blueprint</a></li>

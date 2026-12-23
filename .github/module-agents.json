@@ -55,14 +55,17 @@
         "notifications/"
       ],
       "packages": [
-        "./notifications"
+        "./notifications",
+        "./notifications/pgstore"
       ],
       "rules": [
-        "100.0% statement coverage across notifications package (broker, cascade, email, brevo, resend, quiet_hours, whatsapp, sms, slack, webhook, standard_webhook)",
+        "100.0% statement coverage across notifications and notifications/pgstore packages (broker, cascade, email, brevo, resend, quiet_hours, push_types, push_registry, webpush, fcm, apns, whatsapp, sms, slack, webhook, standard_webhook, pgstore)",
+        "Core notifications remains 100% pgx-free; notifications/pgstore implements PushDeviceStore over pgx/v5 with UNIQUE (tenant_id, device_id) atomic rebinding (including consent_version), RFC 8291 P-256 curve validation, and DDL parity (notifications/ddl/001_push_devices.sql)",
+        "PushDispatcher.DispatchWithOptions enforces deterministic 4-level timezone precedence (WithDispatchTimezone -> WithPushRecipientTimezone -> first non-empty active device timezone -> UTC/DefaultTimezone) and per-call WithDispatchQuietHours overrides",
         "Constant-time HMAC-SHA256 signature verification and replay-window enforcement across WebhookVerifier and StandardWebhookVerifier/Svix (whsec_<b64>, webhook-*/svix-*, multi-sig rotation)",
         "ResendSender strict HTTP/HTTPS BaseURL validation, non-redirecting default client, Tags support, SendWithResult/OnSent message ID capture, PII-free *ProviderError, and DST-safe QuietHours (IsQuiet/IsQuietIn/NextAllowedTime/NextAllowedTimeIn)",
         "SendWithFallback broker chains, RFC 2047 header encoding, MIME boundary hardening, Indian DLT SMS, and Meta WhatsApp Cloud API text/template payload integrity",
-        "Zero data races under go test -race across bounded workerpool SendAsync fan-out, concurrent ResendSender.Send, and graceful Close"
+        "Zero data races under go test -race across bounded workerpool SendAsync fan-out, concurrent PushDispatcher.DispatchWithOptions, ResendSender.Send, and graceful Close"
       ]
     },
     {
