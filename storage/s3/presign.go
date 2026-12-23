@@ -20,17 +20,12 @@ const (
 	maxPresignTTL = 7 * 24 * time.Hour
 )
 
-// PresignedRequest describes a SigV4 presigned HTTP request together with the
-// exact headers that the uploading client must include for signature verification.
-type PresignedRequest struct {
-	URL       string
-	Method    string
-	ExpiresAt time.Time
-	Signature string
-	Headers   map[string]string
-}
+// PresignedRequest is a type alias for storage.PresignedRequest describing a SigV4
+// presigned HTTP request together with the exact headers the uploading client must send.
+type PresignedRequest = storage.PresignedRequest
 
-// PresignPutOptions configures SigV4 presigned PUT URL generation via PresignPutWithOptions.
+// PresignPutOptions is a type alias for storage.PresignPutOptions configuring SigV4
+// presigned PUT URL generation via PresignPutWithOptions.
 //
 // ContentType is required and always bound into X-Amz-SignedHeaders. When ContentLength > 0,
 // exact Content-Length (<= maxObjectBytes) is also bound into X-Amz-SignedHeaders.
@@ -38,19 +33,11 @@ type PresignedRequest struct {
 // is a Fetch-forbidden header set automatically by the browser: SigV4 still binds the exact
 // Content-Length while PresignedRequest.Headers omits "Content-Length". Optional CacheControl,
 // when non-empty, is validated, signed into X-Amz-SignedHeaders, and included in Headers.
-type PresignPutOptions struct {
-	ContentType             string
-	ContentLength           int64
-	CacheControl            string
-	OmitContentLengthHeader bool
-}
+type PresignPutOptions = storage.PresignPutOptions
 
-// PresignedPost describes a SigV4 policy-constrained S3 POST upload form.
-type PresignedPost struct {
-	URL       string
-	FormData  map[string]string
-	ExpiresAt time.Time
-}
+// PresignedPost is a type alias for storage.PresignedPost describing a SigV4
+// policy-constrained S3 POST upload form.
+type PresignedPost = storage.PresignedPost
 
 func validateTTL(ttl time.Duration) error {
 	if ttl < minPresignTTL || ttl > maxPresignTTL {
@@ -265,7 +252,9 @@ func buildPostPolicy(bucket, key, contentType string, minBytes, maxBytes int64, 
 // (bounded by maxObjectBytes).
 //
 // Cloudflare R2 compatibility: Cloudflare R2 does NOT support S3 Presigned POST
-// (PresignedPostPolicy). For Cloudflare R2 uploads, use PresignPutWithLength instead.
+// (PresignedPostPolicy). Calling PresignPost on an R2 endpoint (or nil/uninitialized
+// Store where SupportsPresignPost() == false) fails closed with
+// storage.ErrUnsupportedOperation; use PresignPutWithOptions or PresignPutWithLength instead.
 //
 // Clock parity: minio-go always stamps SigV4 x-amz-date using wall-clock time.Now().UTC().
 // Leave WithClock unset in production so policy expiration and ExpiresAt match the SigV4
@@ -273,6 +262,9 @@ func buildPostPolicy(bucket, key, contentType string, minBytes, maxBytes int64, 
 func (s *Store) PresignPost(ctx context.Context, key, contentType string, minBytes, maxBytes int64, ttl time.Duration) (PresignedPost, error) {
 	if err := ctx.Err(); err != nil {
 		return PresignedPost{}, err
+	}
+	if !s.SupportsPresignPost() {
+		return PresignedPost{}, storage.ErrUnsupportedOperation
 	}
 	if err := storage.ValidateKey(key); err != nil {
 		return PresignedPost{}, err
@@ -314,9 +306,9 @@ func (s *Store) PresignPost(ctx context.Context, key, contentType string, minByt
 	}, nil
 }
 
-// PresignPutLengthRequest satisfies storage.ScopedStore's structural presign bridge
-// while storage/s3/go.mod pins an earlier root release. Direct *Store callers should
-// prefer PresignPutWithLength.
+// PresignPutLengthRequest is retained as a backwards-compatible structural presign bridge
+// for callers compiled against earlier root releases. Direct *Store callers should prefer
+// PresignPutWithLength, which now satisfies storage.LengthPresignPutter directly.
 func (s *Store) PresignPutLengthRequest(ctx context.Context, key, contentType string, contentLength int64, ttl time.Duration) (storage.PresignedURL, map[string]string, error) {
 	req, err := s.PresignPutWithLength(ctx, key, contentType, contentLength, ttl)
 	if err != nil {
@@ -330,9 +322,9 @@ func (s *Store) PresignPutLengthRequest(ctx context.Context, key, contentType st
 	}, req.Headers, nil
 }
 
-// PresignPutOptionRequest satisfies storage.ScopedStore's structural presign bridge
-// while storage/s3/go.mod pins an earlier root release. Direct *Store callers should
-// prefer PresignPutWithOptions.
+// PresignPutOptionRequest is retained as a backwards-compatible structural presign bridge
+// for callers compiled against earlier root releases. Direct *Store callers should prefer
+// PresignPutWithOptions, which now satisfies storage.OptionPresignPutter directly.
 func (s *Store) PresignPutOptionRequest(
 	ctx context.Context,
 	key, contentType string,
@@ -358,9 +350,9 @@ func (s *Store) PresignPutOptionRequest(
 	}, req.Headers, nil
 }
 
-// PresignPostForm satisfies storage.ScopedStore's structural presign bridge while
-// storage/s3/go.mod pins an earlier root release. Direct *Store callers should prefer
-// PresignPost.
+// PresignPostForm is retained as a backwards-compatible structural presign bridge for
+// callers compiled against earlier root releases. Direct *Store callers should prefer
+// PresignPost, which now satisfies storage.PostPresigner directly.
 func (s *Store) PresignPostForm(ctx context.Context, key, contentType string, minBytes, maxBytes int64, ttl time.Duration) (postURL string, formData map[string]string, expiresAt time.Time, err error) {
 	post, err := s.PresignPost(ctx, key, contentType, minBytes, maxBytes, ttl)
 	if err != nil {

@@ -360,9 +360,40 @@ func (s *ScopedStore) PresignPutWithOptions(ctx context.Context, key string, ttl
 	return PresignedRequest{}, ErrUnsupportedOperation
 }
 
+type presignPostSupportChecker interface {
+	SupportsPresignPost() bool
+}
+
+func storeSupportsPresignPost(store Store) bool {
+	if store == nil {
+		return false
+	}
+	if checker, ok := store.(presignPostSupportChecker); ok && !checker.SupportsPresignPost() {
+		return false
+	}
+	if _, ok := store.(PostPresigner); ok {
+		return true
+	}
+	_, ok := store.(rawPostPresigner)
+	return ok
+}
+
+// SupportsPresignPost reports whether both backing stores support policy-constrained
+// HTTP POST upload forms via PresignPost. For each backing store it checks an optional
+// SupportsPresignPost() bool capability method first (for example storage/s3.Store
+// returning false on Cloudflare R2) before verifying PostPresigner support. Returns
+// false on a nil receiver or when either backing store lacks POST policy support.
+func (s *ScopedStore) SupportsPresignPost() bool {
+	if s == nil {
+		return false
+	}
+	return storeSupportsPresignPost(s.publicStore) && storeSupportsPresignPost(s.privateStore)
+}
+
 // PresignPost validates the key scope and TTL and delegates policy-constrained presigned POST form
-// creation to the matching Store when it implements PostPresigner (or the compatible structural
-// bridge for optional submodules), or returns ErrUnsupportedOperation.
+// creation to the matching Store when it supports POST policies (failing closed with
+// ErrUnsupportedOperation when the backing Store reports SupportsPresignPost() == false, such as
+// Cloudflare R2, or does not implement PostPresigner / the compatible structural bridge).
 func (s *ScopedStore) PresignPost(ctx context.Context, key, contentType string, minBytes, maxBytes int64, ttl time.Duration) (PresignedPost, error) {
 	if err := ctx.Err(); err != nil {
 		return PresignedPost{}, err
@@ -373,6 +404,9 @@ func (s *ScopedStore) PresignPost(ctx context.Context, key, contentType string, 
 	}
 	if ttl <= 0 {
 		return PresignedPost{}, ErrInvalidExpiry
+	}
+	if checker, ok := target.(presignPostSupportChecker); ok && !checker.SupportsPresignPost() {
+		return PresignedPost{}, ErrUnsupportedOperation
 	}
 	if poster, ok := target.(PostPresigner); ok {
 		return poster.PresignPost(ctx, key, contentType, minBytes, maxBytes, ttl)

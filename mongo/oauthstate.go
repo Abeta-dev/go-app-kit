@@ -2,14 +2,13 @@ package mongo
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/abeta-dev/go-libs/oauthstate"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	mdb "go.mongodb.org/mongo-driver/v2/mongo"
 )
@@ -18,14 +17,17 @@ import (
 const DefaultOAuthStateCollection = "oauth_states"
 
 var (
-	// ErrEmptyOAuthState is returned when an OAuth state token is empty or whitespace.
-	ErrEmptyOAuthState = errors.New("mongo: oauth state must not be empty")
-	// ErrInvalidOAuthStateTTL is returned by OAuthStateStore.Save when ttl is non-positive.
-	ErrInvalidOAuthStateTTL = errors.New("mongo: oauth state TTL must be positive")
+	// ErrEmptyOAuthState is aliased to oauthstate.ErrEmptyState and returned when an OAuth
+	// state token is empty or whitespace.
+	ErrEmptyOAuthState = oauthstate.ErrEmptyState
+	// ErrInvalidOAuthStateTTL is aliased to oauthstate.ErrInvalidTTL and returned by
+	// OAuthStateStore.Save when ttl is non-positive.
+	ErrInvalidOAuthStateTTL = oauthstate.ErrInvalidTTL
 	// ErrOAuthStateExists is returned by OAuthStateStore.Save when a state token collides with an existing entry.
 	ErrOAuthStateExists = errors.New("mongo: oauth state already exists")
-	// ErrOAuthStateNotFound is returned by OAuthStateStore.Consume when the state is missing, expired, or already consumed.
-	ErrOAuthStateNotFound = errors.New("mongo: oauth state not found or expired")
+	// ErrOAuthStateNotFound is aliased to oauthstate.ErrStateNotFound and returned by
+	// OAuthStateStore.Consume when the state is missing, expired, or already consumed.
+	ErrOAuthStateNotFound = oauthstate.ErrStateNotFound
 )
 
 // OAuthStateStore persists single-use, TTL-enforced OAuth CSRF state tokens in MongoDB.
@@ -39,6 +41,8 @@ type OAuthStateStore struct {
 	c   collection
 	now func() time.Time
 }
+
+var _ oauthstate.StateStore = (*OAuthStateStore)(nil)
 
 // OAuthStateOption configures an OAuthStateStore.
 type OAuthStateOption func(*OAuthStateStore)
@@ -104,8 +108,7 @@ func hashOAuthState(rawState string) (string, error) {
 	if trimmed == "" {
 		return "", ErrEmptyOAuthState
 	}
-	sum := sha256.Sum256([]byte(trimmed))
-	return hex.EncodeToString(sum[:]), nil
+	return oauthstate.HashState(trimmed), nil
 }
 
 // Save stores payload indexed by the SHA-256 hex digest of rawState for ttl.

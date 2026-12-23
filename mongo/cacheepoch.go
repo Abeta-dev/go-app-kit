@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/abeta-dev/go-libs/cacheepoch"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	mdb "go.mongodb.org/mongo-driver/v2/mongo"
 )
@@ -21,8 +22,9 @@ const (
 )
 
 var (
-	// ErrEmptyUserID is returned by CacheEpochStore.BumpUser when userID is empty or whitespace.
-	ErrEmptyUserID = errors.New("mongo: user ID must not be empty")
+	// ErrEmptyUserID is aliased to cacheepoch.ErrEmptyUserID and returned by
+	// CacheEpochStore.BumpUser when userID is empty or whitespace.
+	ErrEmptyUserID = cacheepoch.ErrEmptyUserID
 	// ErrInvalidUserID is returned by CacheEpochStore operations when userID contains control or format characters.
 	ErrInvalidUserID = errors.New("mongo: user ID contains invalid characters")
 	// ErrCorruptCacheEpoch is returned by BumpGlobal or BumpUser if MongoDB returns no post-image
@@ -39,6 +41,8 @@ type CacheEpochStore struct {
 	c   collection
 	now func() time.Time
 }
+
+var _ cacheepoch.Store = (*CacheEpochStore)(nil)
 
 // CacheEpochOption configures a CacheEpochStore.
 type CacheEpochOption func(*CacheEpochStore)

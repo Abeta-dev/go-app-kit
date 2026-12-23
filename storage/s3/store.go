@@ -149,7 +149,9 @@ func WithPresignURLRewriter(fn func(*url.URL) string) Option {
 }
 
 // Store implements storage.Store, storage.Copier, storage.OptionCopier,
-// storage.CrossBucketCopier, and storage.DefaultCacheControlProvider backed by an
+// storage.CrossBucketCopier, storage.DefaultCacheControlProvider,
+// storage.OptionPresignGetter, storage.LengthPresignPutter,
+// storage.OptionPresignPutter, and storage.PostPresigner backed by an
 // S3-compatible bucket (AWS S3, Cloudflare R2, or MinIO).
 //
 // Store intentionally does NOT implement storage.VerifiedSHA256Store because S3 user
@@ -176,6 +178,10 @@ var (
 	_ storage.OptionCopier                = (*Store)(nil)
 	_ storage.CrossBucketCopier           = (*Store)(nil)
 	_ storage.DefaultCacheControlProvider = (*Store)(nil)
+	_ storage.OptionPresignGetter         = (*Store)(nil)
+	_ storage.LengthPresignPutter         = (*Store)(nil)
+	_ storage.OptionPresignPutter         = (*Store)(nil)
+	_ storage.PostPresigner               = (*Store)(nil)
 )
 
 // NewStore creates an S3-compatible Store bound to bucket using client.
@@ -227,10 +233,14 @@ func (s *Store) DefaultCacheControl() string {
 }
 
 // SupportsPresignPost reports whether the Store's configured S3 endpoint supports
-// SigV4 presigned POST policies. Returns false for Cloudflare R2 endpoints
-// (*.r2.cloudflarestorage.com), where callers should use PresignPutWithOptions or
-// PresignPutWithLength instead, and true for AWS S3, MinIO, and other S3 endpoints.
+// SigV4 presigned POST policies. Returns false for nil/uninitialized receivers and
+// Cloudflare R2 endpoints (*.r2.cloudflarestorage.com), where callers should use
+// PresignPutWithOptions or PresignPutWithLength instead, and true for AWS S3, MinIO,
+// and other S3 endpoints.
 func (s *Store) SupportsPresignPost() bool {
+	if s == nil || s.api == nil {
+		return false
+	}
 	u := s.api.EndpointURL()
 	if u == nil {
 		return true

@@ -1077,3 +1077,124 @@ func TestScopedStore_PresignForwardingAndUnsupported(t *testing.T) {
 		t.Fatalf("expected bridgeErr on PresignPost, got %v", err)
 	}
 }
+
+type postSupportProbeStore struct {
+	storage.Store
+	supported bool
+}
+
+func (p *postSupportProbeStore) SupportsPresignPost() bool { return p.supported }
+
+type postSupportCapableStore struct {
+	*richPresignStore
+	supported bool
+}
+
+func (p *postSupportCapableStore) SupportsPresignPost() bool { return p.supported }
+
+func TestScopedStore_SupportsPresignPost(t *testing.T) {
+	t.Parallel()
+
+	// Nil receiver and zero-value ScopedStore fail closed.
+	var nilScoped *storage.ScopedStore
+	if nilScoped.SupportsPresignPost() {
+		t.Fatal("nil *ScopedStore must report SupportsPresignPost() == false")
+	}
+	zeroScoped := &storage.ScopedStore{}
+	if zeroScoped.SupportsPresignPost() {
+		t.Fatal("zero-value ScopedStore must report SupportsPresignPost() == false")
+	}
+
+	memPub, _ := storage.NewMemoryStore()
+	memPriv, _ := storage.NewMemoryStore()
+
+	// Plain MemoryStore / LocalStore backends do not support PresignPost.
+	memScoped, err := storage.NewScopedStore(memPub, memPriv)
+	if err != nil {
+		t.Fatalf("NewScopedStore(mem): %v", err)
+	}
+	if memScoped.SupportsPresignPost() {
+		t.Fatal("MemoryStore-backed ScopedStore must report SupportsPresignPost() == false")
+	}
+
+	// Backing stores implementing PostPresigner without SupportsPresignPost() report true.
+	richPub := &richPresignStore{Store: memPub, tag: "pub"}
+	richPriv := &richPresignStore{Store: memPriv, tag: "priv"}
+	richScoped, err := storage.NewScopedStore(richPub, richPriv)
+	if err != nil {
+		t.Fatalf("NewScopedStore(rich): %v", err)
+	}
+	if !richScoped.SupportsPresignPost() {
+		t.Fatal("PostPresigner-backed ScopedStore must report SupportsPresignPost() == true")
+	}
+
+	// Backing stores implementing structural rawPostPresigner bridge also report true.
+	bridgePub := &bridgePresignStore{Store: memPub, tag: "pub"}
+	bridgePriv := &bridgePresignStore{Store: memPriv, tag: "priv"}
+	bridgeScoped, err := storage.NewScopedStore(bridgePub, bridgePriv)
+	if err != nil {
+		t.Fatalf("NewScopedStore(bridge): %v", err)
+	}
+	if !bridgeScoped.SupportsPresignPost() {
+		t.Fatal("bridge PostPresigner ScopedStore must report SupportsPresignPost() == true")
+	}
+
+	// Explicit SupportsPresignPost() == true paired with PostPresigner reports true (e.g. AWS S3 / MinIO).
+	s3Scoped, err := storage.NewScopedStore(
+		&postSupportCapableStore{richPresignStore: richPub, supported: true},
+		&postSupportCapableStore{richPresignStore: richPriv, supported: true},
+	)
+	if err != nil {
+		t.Fatalf("NewScopedStore(s3): %v", err)
+	}
+	if !s3Scoped.SupportsPresignPost() {
+		t.Fatal("S3-capable ScopedStore must report SupportsPresignPost() == true")
+	}
+
+	// Explicit SupportsPresignPost() == false overrides PostPresigner (e.g. Cloudflare R2)
+	// on both capability probing and PresignPost execution (fail closed with ErrUnsupportedOperation).
+	r2Scoped, err := storage.NewScopedStore(
+		&postSupportCapableStore{richPresignStore: richPub, supported: false},
+		&postSupportCapableStore{richPresignStore: richPriv, supported: false},
+	)
+	if err != nil {
+		t.Fatalf("NewScopedStore(r2): %v", err)
+	}
+	if r2Scoped.SupportsPresignPost() {
+		t.Fatal("R2-backed ScopedStore must report SupportsPresignPost() == false")
+	}
+	if _, err := r2Scoped.PresignPost(context.Background(), "private/doc.pdf", "application/pdf", 1, 1024, time.Minute); !errors.Is(err, storage.ErrUnsupportedOperation) {
+		t.Fatalf("R2-backed ScopedStore.PresignPost must return ErrUnsupportedOperation, got %v", err)
+	}
+	if _, err := r2Scoped.PresignPost(context.Background(), "public/doc.pdf", "application/pdf", 1, 1024, time.Minute); !errors.Is(err, storage.ErrUnsupportedOperation) {
+		t.Fatalf("R2-backed public ScopedStore.PresignPost must return ErrUnsupportedOperation, got %v", err)
+	}
+
+	// Probe reporting true without PostPresigner/rawPostPresigner still fails closed.
+	probeOnlyScoped, err := storage.NewScopedStore(
+		&postSupportProbeStore{Store: memPub, supported: true},
+		&postSupportProbeStore{Store: memPriv, supported: true},
+	)
+	if err != nil {
+		t.Fatalf("NewScopedStore(probeOnly): %v", err)
+	}
+	if probeOnlyScoped.SupportsPresignPost() {
+		t.Fatal("store lacking PostPresigner must report SupportsPresignPost() == false even if probe returns true")
+	}
+
+	// Mixed scopes (one capable, one incapable) fail closed so neither scope advertises unsupported POST.
+	mixedPubOnly, err := storage.NewScopedStore(richPub, memPriv)
+	if err != nil {
+		t.Fatalf("NewScopedStore(mixedPubOnly): %v", err)
+	}
+	if mixedPubOnly.SupportsPresignPost() {
+		t.Fatal("mixed ScopedStore (public only) must report SupportsPresignPost() == false")
+	}
+	mixedPrivOnly, err := storage.NewScopedStore(memPub, richPriv)
+	if err != nil {
+		t.Fatalf("NewScopedStore(mixedPrivOnly): %v", err)
+	}
+	if mixedPrivOnly.SupportsPresignPost() {
+		t.Fatal("mixed ScopedStore (private only) must report SupportsPresignPost() == false")
+	}
+}

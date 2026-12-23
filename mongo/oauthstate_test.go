@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/abeta-dev/go-libs/oauthstate"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	mdb "go.mongodb.org/mongo-driver/v2/mongo"
 )
@@ -357,5 +358,80 @@ func TestOAuthStateStoreConcurrencyAndExpiryOffline(t *testing.T) {
 	mu.Unlock()
 	if _, err := store.Consume(ctx, "state-exp"); !errors.Is(err, ErrOAuthStateNotFound) {
 		t.Fatalf("expired state must return ErrOAuthStateNotFound, got %v", err)
+	}
+}
+
+func TestOAuthStateStoreSentinelAlignmentAndSealedStore(t *testing.T) {
+	if !errors.Is(ErrOAuthStateNotFound, oauthstate.ErrStateNotFound) || ErrOAuthStateNotFound != oauthstate.ErrStateNotFound {
+		t.Fatalf("ErrOAuthStateNotFound must align with oauthstate.ErrStateNotFound")
+	}
+	if !errors.Is(ErrEmptyOAuthState, oauthstate.ErrEmptyState) || ErrEmptyOAuthState != oauthstate.ErrEmptyState {
+		t.Fatalf("ErrEmptyOAuthState must align with oauthstate.ErrEmptyState")
+	}
+	if !errors.Is(ErrInvalidOAuthStateTTL, oauthstate.ErrInvalidTTL) || ErrInvalidOAuthStateTTL != oauthstate.ErrInvalidTTL {
+		t.Fatalf("ErrInvalidOAuthStateTTL must align with oauthstate.ErrInvalidTTL")
+	}
+
+	var mu sync.Mutex
+	cur := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return cur
+	}
+	mem := &oauthStateMemFake{docs: make(map[string]oauthStateDoc)}
+	store := newOAuthStateStore(mem, WithOAuthStateClock(clock))
+
+	key := bytes.Repeat([]byte{0x42}, 32)
+	sealer, err := oauthstate.NewSealer(key, oauthstate.WithNowFunc(clock))
+	if err != nil {
+		t.Fatalf("NewSealer: %v", err)
+	}
+	sealed, err := oauthstate.NewSealedStore(sealer, store)
+	if err != nil {
+		t.Fatalf("NewSealedStore: %v", err)
+	}
+
+	ctx := context.Background()
+	type statePayload struct {
+		Verifier string `json:"verifier"`
+		UserID   string `json:"user_id"`
+	}
+	aad := []byte("provider:google:tenant-1")
+
+	// Missing state returns an error matching both oauthstate.ErrStateNotFound and mongo.ErrOAuthStateNotFound.
+	var missingOut statePayload
+	if err := sealed.Consume(ctx, "never-issued-token", aad, &missingOut); !errors.Is(err, oauthstate.ErrStateNotFound) || !errors.Is(err, ErrOAuthStateNotFound) {
+		t.Fatalf("missing SealedStore.Consume: want oauthstate.ErrStateNotFound & ErrOAuthStateNotFound, got %v", err)
+	}
+
+	// Issue -> Consume round-trip succeeds, and replay fails closed with oauthstate.ErrStateNotFound.
+	rawState, err := sealed.Issue(ctx, statePayload{Verifier: "pkce-123", UserID: "u-1"}, aad, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("SealedStore.Issue: %v", err)
+	}
+	var got statePayload
+	if err := sealed.Consume(ctx, rawState, aad, &got); err != nil {
+		t.Fatalf("SealedStore.Consume: %v", err)
+	}
+	if got.Verifier != "pkce-123" || got.UserID != "u-1" {
+		t.Fatalf("unexpected opened payload: %+v", got)
+	}
+	var replayOut statePayload
+	if err := sealed.Consume(ctx, rawState, aad, &replayOut); !errors.Is(err, oauthstate.ErrStateNotFound) || !errors.Is(err, ErrOAuthStateNotFound) {
+		t.Fatalf("replayed SealedStore.Consume: want oauthstate.ErrStateNotFound & ErrOAuthStateNotFound, got %v", err)
+	}
+
+	// Expired state via SealedStore fails closed with oauthstate.ErrStateNotFound.
+	expState, err := sealed.Issue(ctx, statePayload{Verifier: "pkce-exp", UserID: "u-2"}, aad, time.Minute)
+	if err != nil {
+		t.Fatalf("SealedStore.Issue(exp): %v", err)
+	}
+	mu.Lock()
+	cur = cur.Add(time.Minute)
+	mu.Unlock()
+	var expOut statePayload
+	if err := sealed.Consume(ctx, expState, aad, &expOut); !errors.Is(err, oauthstate.ErrStateNotFound) || !errors.Is(err, ErrOAuthStateNotFound) {
+		t.Fatalf("expired SealedStore.Consume: want oauthstate.ErrStateNotFound & ErrOAuthStateNotFound, got %v", err)
 	}
 }
