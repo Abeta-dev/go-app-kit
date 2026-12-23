@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- storage: Added `(*ScopedStore).SupportsPresignPost() bool` checking optional backing-store `SupportsPresignPost() bool` capability hooks before verifying `PostPresigner` support (failing closed for nil receivers, Cloudflare R2 endpoints, or unsupported backing stores).
+
+### Fixed
+- mongo: Aligned `ErrOAuthStateNotFound` (`oauthstate.ErrStateNotFound`), `ErrEmptyOAuthState` (`oauthstate.ErrEmptyState`), `ErrInvalidOAuthStateTTL` (`oauthstate.ErrInvalidTTL`), and `ErrEmptyUserID` (`cacheepoch.ErrEmptyUserID`) with their `go-libs` port sentinels and added compile-time `oauthstate.StateStore` and `cacheepoch.Store` assertions so `errors.Is` matches both `mongo` and `go-libs` sentinels (including `oauthstate.SealedStore` backed by `*OAuthStateStore`).
+
+### Changed
+- storage/s3: Aliased `PresignedRequest`, `PresignPutOptions`, and `PresignedPost` to `storage.PresignedRequest`, `storage.PresignPutOptions`, and `storage.PresignedPost` so `*Store` directly satisfies `storage.OptionPresignGetter`, `storage.LengthPresignPutter`, `storage.OptionPresignPutter`, and `storage.PostPresigner` with full backwards compatibility.
+- dependencies: Updated submodule pins in `mongo/go.mod` and `storage/s3/go.mod` from `github.com/abeta-dev/go-app-kit v0.20.0` to `v0.21.0` with zero `replace` directives.
+
 ## [0.21.0] - 2026-12-22
 
 ### Added

@@ -52,3 +52,59 @@ func main() {
 	_ = time.Minute
 }
 ```
+
+### Wiring `*storage.ScopedStore` in Your Application Layer
+
+Because `upload` is a Depth-0 leaf package (zero sibling `go-app-kit` imports), adapt `*storage.ScopedStore` in your service composition package:
+
+```go
+type scopedObjectStore struct{ s *storage.ScopedStore }
+
+func mapStorageErr(err error) error {
+	switch {
+	case errors.Is(err, storage.ErrObjectNotFound):
+		return upload.ErrNotFound
+	case errors.Is(err, storage.ErrChecksumMismatch):
+		return upload.ErrHashMismatch
+	case errors.Is(err, storage.ErrUnsupportedOperation):
+		return upload.ErrUnsupportedOperation
+	default:
+		return err
+	}
+}
+
+func (a scopedObjectStore) Put(ctx context.Context, key, contentType string, body io.Reader) error {
+	_, err := a.s.Put(ctx, storage.PutInput{Key: key, ContentType: contentType, Body: body})
+	return mapStorageErr(err)
+}
+func (a scopedObjectStore) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	rc, _, err := a.s.Get(ctx, key)
+	return rc, mapStorageErr(err)
+}
+func (a scopedObjectStore) StatSize(ctx context.Context, key string) (int64, error) {
+	meta, err := a.s.Head(ctx, key)
+	return meta.SizeBytes, mapStorageErr(err)
+}
+func (a scopedObjectStore) Delete(ctx context.Context, key string) error {
+	return mapStorageErr(a.s.Delete(ctx, key))
+}
+func (a scopedObjectStore) Promote(ctx context.Context, srcKey, dstKey, expectedSHA256 string) error {
+	_, err := a.s.Promote(ctx, srcKey, dstKey, expectedSHA256)
+	return mapStorageErr(err)
+}
+func (a scopedObjectStore) SupportsPresignPost() bool { return a.s.SupportsPresignPost() }
+func (a scopedObjectStore) PresignPost(ctx context.Context, key, contentType string, minBytes, maxBytes int64, ttl time.Duration) (upload.PresignedPost, error) {
+	p, err := a.s.PresignPost(ctx, key, contentType, minBytes, maxBytes, ttl)
+	return upload.PresignedPost{URL: p.URL, Fields: p.FormData, ExpiresAt: p.ExpiresAt}, mapStorageErr(err)
+}
+func (a scopedObjectStore) PresignPutWithCacheControl(ctx context.Context, key, contentType string, contentLength int64, cacheControl string, ttl time.Duration) (upload.PresignedPut, error) {
+	r, err := a.s.PresignPutWithOptions(ctx, key, ttl, storage.PresignPutOptions{
+		ContentType: contentType, ContentLength: contentLength, CacheControl: cacheControl,
+	})
+	return upload.PresignedPut{URL: r.URL, Headers: r.Headers, ExpiresAt: r.ExpiresAt}, mapStorageErr(err)
+}
+func (a scopedObjectStore) PresignPutWithLength(ctx context.Context, key, contentType string, contentLength int64, ttl time.Duration) (upload.PresignedPut, error) {
+	r, err := a.s.PresignPutWithLength(ctx, key, contentType, contentLength, ttl)
+	return upload.PresignedPut{URL: r.URL, Headers: r.Headers, ExpiresAt: r.ExpiresAt}, mapStorageErr(err)
+}
+```

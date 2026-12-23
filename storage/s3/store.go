@@ -149,7 +149,9 @@ func WithPresignURLRewriter(fn func(*url.URL) string) Option {
 }
 
 // Store implements storage.Store, storage.Copier, storage.OptionCopier,
-// storage.CrossBucketCopier, and storage.DefaultCacheControlProvider backed by an
+// storage.CrossBucketCopier, storage.DefaultCacheControlProvider,
+// storage.OptionPresignGetter, storage.LengthPresignPutter,
+// storage.OptionPresignPutter, and storage.PostPresigner backed by an
 // S3-compatible bucket (AWS S3, Cloudflare R2, or MinIO).
 //
 // Store intentionally does NOT implement storage.VerifiedSHA256Store because S3 user
@@ -176,6 +178,10 @@ var (
 	_ storage.OptionCopier                = (*Store)(nil)
 	_ storage.CrossBucketCopier           = (*Store)(nil)
 	_ storage.DefaultCacheControlProvider = (*Store)(nil)
+	_ storage.OptionPresignGetter         = (*Store)(nil)
+	_ storage.LengthPresignPutter         = (*Store)(nil)
+	_ storage.OptionPresignPutter         = (*Store)(nil)
+	_ storage.PostPresigner               = (*Store)(nil)
 )
 
 // NewStore creates an S3-compatible Store bound to bucket using client.

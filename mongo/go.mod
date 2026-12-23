@@ -3,7 +3,7 @@ module github.com/abeta-dev/go-app-kit/mongo
 go 1.26.0
 
 require (
-	github.com/abeta-dev/go-app-kit v0.20.0
+	github.com/abeta-dev/go-app-kit v0.21.0
 	github.com/abeta-dev/go-libs v0.20.0
 	github.com/google/uuid v1.6.0
 	go.mongodb.org/mongo-driver/v2 v2.11.0

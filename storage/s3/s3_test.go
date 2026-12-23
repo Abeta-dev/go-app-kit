@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -2233,6 +2234,65 @@ func TestStore_RFC5987_URLRewriter_R2_Ping_EnsureBucket_ZeroStatCopy(t *testing.
 		srv.mu.RUnlock()
 		if headAfter3 != headBefore3 {
 			t.Fatalf("missing source fast path must still skip StatObject, got head=%d->%d", headBefore3, headAfter3)
+		}
+	})
+
+	t.Run("PresignTypeAliasesAndStorageInterfaceParity", func(t *testing.T) {
+		st, err := NewStore(client, "alias-bkt")
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		// PresignedRequest, PresignPutOptions, and PresignedPost are exact type aliases for storage.*
+		if reflect.TypeFor[PresignedRequest]() != reflect.TypeFor[storage.PresignedRequest]() ||
+			reflect.TypeFor[PresignPutOptions]() != reflect.TypeFor[storage.PresignPutOptions]() ||
+			reflect.TypeFor[PresignedPost]() != reflect.TypeFor[storage.PresignedPost]() {
+			t.Fatal("s3 presign types must alias storage presign types")
+		}
+		// Compile-time & runtime interface satisfaction without structural bridge fallback.
+		var (
+			optGet   storage.OptionPresignGetter = st
+			lenPut   storage.LengthPresignPutter = st
+			optPut   storage.OptionPresignPutter = st
+			postSign storage.PostPresigner       = st
+		)
+		if _, err := optGet.PresignGetWithOptions(ctx, "docs/a.pdf", time.Minute, storage.PresignOptions{Filename: "a.pdf", Attachment: true}); err != nil {
+			t.Fatalf("OptionPresignGetter.PresignGetWithOptions: %v", err)
+		}
+		lenReq, err := lenPut.PresignPutWithLength(ctx, "docs/b.bin", "application/octet-stream", 128, time.Minute)
+		if err != nil || lenReq.Headers["Content-Length"] != "128" {
+			t.Fatalf("LengthPresignPutter.PresignPutWithLength: %+v err=%v", lenReq, err)
+		}
+		opts := PresignPutOptions{
+			ContentType:             "image/webp",
+			ContentLength:           256,
+			CacheControl:            "private, no-store",
+			OmitContentLengthHeader: true,
+		}
+		optReq, err := optPut.PresignPutWithOptions(ctx, "docs/c.webp", time.Minute, opts)
+		if err != nil || optReq.Headers["Cache-Control"] != "private, no-store" {
+			t.Fatalf("OptionPresignPutter.PresignPutWithOptions: %+v err=%v", optReq, err)
+		}
+		post, err := postSign.PresignPost(ctx, "docs/d.pdf", "application/pdf", 1, 1024, time.Minute)
+		if err != nil || post.URL == "" || post.FormData["policy"] == "" {
+			t.Fatalf("PostPresigner.PresignPost: %+v err=%v", post, err)
+		}
+
+		// ScopedStore delegates directly through *s3.Store's typed storage presign interfaces.
+		scoped, err := NewScopedStore(client, ScopedConfig{
+			PublicBucket:  "pub-alias",
+			PrivateBucket: "priv-alias",
+		})
+		if err != nil {
+			t.Fatalf("NewScopedStore(alias): %v", err)
+		}
+		if _, err := scoped.PresignPutWithLength(ctx, "private/stage.bin", "application/octet-stream", 64, time.Minute); err != nil {
+			t.Fatalf("ScopedStore.PresignPutWithLength: %v", err)
+		}
+		if _, err := scoped.PresignPutWithOptions(ctx, "private/stage.webp", time.Minute, opts); err != nil {
+			t.Fatalf("ScopedStore.PresignPutWithOptions: %v", err)
+		}
+		if _, err := scoped.PresignPost(ctx, "private/stage.pdf", "application/pdf", 1, 1024, time.Minute); err != nil {
+			t.Fatalf("ScopedStore.PresignPost: %v", err)
 		}
 	})
 }

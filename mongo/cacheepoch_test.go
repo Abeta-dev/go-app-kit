@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/abeta-dev/go-libs/cacheepoch"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	mdb "go.mongodb.org/mongo-driver/v2/mongo"
 )
@@ -302,5 +303,37 @@ func TestCacheEpochStoreConcurrencyOffline(t *testing.T) {
 	}
 	if g, u, err := store.ReadEpochs(ctx, "u-other"); err != nil || g != 16 || u != 0 {
 		t.Fatalf("isolated user ReadEpochs: g=%d u=%d err=%v", g, u, err)
+	}
+}
+
+func TestCacheEpochStoreSentinelAlignmentAndService(t *testing.T) {
+	if !errors.Is(ErrEmptyUserID, cacheepoch.ErrEmptyUserID) || ErrEmptyUserID != cacheepoch.ErrEmptyUserID {
+		t.Fatalf("ErrEmptyUserID must align with cacheepoch.ErrEmptyUserID")
+	}
+
+	mem := &cacheEpochMemFake{docs: make(map[string]cacheEpochDoc)}
+	store := newCacheEpochStore(mem)
+	ctx := context.Background()
+
+	if _, err := store.BumpUser(ctx, "   "); !errors.Is(err, cacheepoch.ErrEmptyUserID) || !errors.Is(err, ErrEmptyUserID) {
+		t.Fatalf("BumpUser blank: want cacheepoch.ErrEmptyUserID & ErrEmptyUserID, got %v", err)
+	}
+
+	svc, err := cacheepoch.NewService(store, cacheepoch.WithTTL(0))
+	if err != nil {
+		t.Fatalf("cacheepoch.NewService: %v", err)
+	}
+	if _, err := svc.BumpGlobal(ctx); err != nil {
+		t.Fatalf("svc.BumpGlobal: %v", err)
+	}
+	if _, err := svc.BumpUser(ctx, "u-42"); err != nil {
+		t.Fatalf("svc.BumpUser: %v", err)
+	}
+	if _, err := svc.BumpUser(ctx, ""); !errors.Is(err, cacheepoch.ErrEmptyUserID) || !errors.Is(err, ErrEmptyUserID) {
+		t.Fatalf("svc.BumpUser blank: want cacheepoch.ErrEmptyUserID & ErrEmptyUserID, got %v", err)
+	}
+	ep, err := svc.Epochs(ctx, "u-42")
+	if err != nil || ep.Global != 1 || ep.User != 1 {
+		t.Fatalf("svc.Epochs(u-42): got %+v err=%v", ep, err)
 	}
 }

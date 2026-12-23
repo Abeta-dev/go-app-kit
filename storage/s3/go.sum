@@ -1,5 +1,5 @@
-github.com/abeta-dev/go-app-kit v0.20.0 h1:cWXCNvnG+hgO/b05B2kmYSbBjigdjGed3P9K1d714Nk=
-github.com/abeta-dev/go-app-kit v0.20.0/go.mod h1:emZ/k6w/VM86uQCRQrSDJRnG/h2oXN71gpmEFkMG/DQ=
+github.com/abeta-dev/go-app-kit v0.21.0 h1:VSa/sXGDg752kGJrWNRio2mCST//8rCNLlYIlUSmpR0=
+github.com/abeta-dev/go-app-kit v0.21.0/go.mod h1:hS1pqqlKeGF8+Z6p/zZEZlziZ0oAIhb9xeS85dv3oJ8=
 github.com/abeta-dev/go-libs v0.20.0 h1:dn0PklIWgKdmPrJc7eJdf17c3ychasRRCfdvvZ3wHSE=
 github.com/abeta-dev/go-libs v0.20.0/go.mod h1:XQ76hipyZNrXA/1pnhYmHW10wFHeczb6dKGJuuTOHSk=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
