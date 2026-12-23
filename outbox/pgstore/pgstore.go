@@ -2,6 +2,7 @@ package pgstore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -271,10 +272,14 @@ func (s *Store) Insert(ctx context.Context, op DBOperator, event outbox.Event) e
 	}
 	event = outbox.NormalizeEvent(event, time.Now())
 
+	// Pass payload as json.RawMessage (not []byte) so pgx/v5 encodes valid JSON text
+	// rather than hex bytea under pgx.QueryExecModeSimpleProtocol (e.g., PgBouncer).
+	payloadArg := json.RawMessage(event.Payload)
+
 	if s.dedupeKeySupport && event.DedupeKey != "" {
 		if _, err := op.Exec(ctx, s.queries.insertDedupe,
 			event.ID, event.AggregateType, event.AggregateID, event.EventType, event.DedupeKey,
-			event.Payload, event.Status, event.RetryCount, event.MaxRetries,
+			payloadArg, event.Status, event.RetryCount, event.MaxRetries,
 			event.ScheduledAt, event.NextRetryAt, event.CreatedAt,
 		); err != nil {
 			return fmt.Errorf("outbox/pgstore: failed to insert outbox event: %w", err)
@@ -287,7 +292,7 @@ func (s *Store) Insert(ctx context.Context, op DBOperator, event outbox.Event) e
 		event.AggregateType,
 		event.AggregateID,
 		event.EventType,
-		event.Payload,
+		payloadArg,
 		event.Status,
 		event.RetryCount,
 		event.MaxRetries,

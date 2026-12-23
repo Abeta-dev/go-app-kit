@@ -26,7 +26,7 @@ Before reviewing any diff, ground yourself in this fixed sequence:
 2. **Clean Architecture & Leaf-Import Isolation**:
    - Zero cross-sibling imports among the 15 core packages (`audit`, `avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `outbox`, `pdf`, `privacy`, `scheduler`, `storage`, `upload`).
    - Lightweight packages (`avscan`, `consent`, `dataport`, `expirywatch`, `export`, `lgtmclient`, `linkpreview`, `notifications`, `pdf`, `privacy`, `scheduler`, `storage`, `upload`) never pull `pgx`, `gin`, or `go-fintech-india`.
-   - `audit`, `audit/pgstore`, `outbox`, and `outbox/pgstore` never pull `gin` or `go-fintech-india` (and adapter subpackages only import their parent package).
+   - `audit`, `audit/pgstore`, `notifications`, `notifications/pgstore`, `outbox`, and `outbox/pgstore` never pull `gin` or `go-fintech-india` (and adapter subpackages only import their parent package).
    - Zero `replace` directives in `go.mod`.
 3. **Concurrency & Resource Hygiene**:
    - Data-race freedom (`go test -race ./...`), mutex/channel lifecycle safety, graceful worker draining on `Close()` / context cancel, HTTP body closure (`bodyclose`), and `sync.Pool` `io.Discard` resets.

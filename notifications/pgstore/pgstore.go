@@ -3,6 +3,7 @@
 package pgstore
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ var (
 	ErrInvalidTableName = errors.New("notifications/pgstore: invalid table name")
 
 	tableNameRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*(\.[a-zA-Z_][a-zA-Z0-9_]*)?$`)
+	jsonNullBytes  = []byte("null")
 )
 
 // ValidateTableName validates a SQL table name (optionally schema-qualified)
@@ -109,6 +111,11 @@ func NewStore(db DBOperator, opts ...Option) (*Store, error) {
 }
 
 func (s *Store) precomputeQueries() {
+	const selectCols = `id, tenant_id, user_id, device_id, transport,
+			COALESCE(platform, ''), web_push, COALESCE(token, ''),
+			COALESCE(locale, ''), COALESCE(timezone, ''), COALESCE(app_version, ''), COALESCE(consent_version, ''),
+			failure_count, last_seen_at, revoked_at, created_at, updated_at`
+
 	s.queries.upsert = fmt.Sprintf(`
 		INSERT INTO %s (
 			id, tenant_id, user_id, device_id, transport, platform,
@@ -133,10 +140,8 @@ func (s *Store) precomputeQueries() {
 			last_seen_at    = EXCLUDED.last_seen_at,
 			revoked_at      = NULL,
 			updated_at      = EXCLUDED.updated_at
-		RETURNING id, tenant_id, user_id, device_id, transport, platform,
-			web_push, token, locale, timezone, app_version, consent_version,
-			failure_count, last_seen_at, revoked_at, created_at, updated_at
-	`, s.tableName)
+		RETURNING %s
+	`, s.tableName, selectCols)
 
 	s.queries.revoke = fmt.Sprintf(`
 		UPDATE %s
@@ -145,13 +150,11 @@ func (s *Store) precomputeQueries() {
 	`, s.tableName)
 
 	s.queries.listActive = fmt.Sprintf(`
-		SELECT id, tenant_id, user_id, device_id, transport, platform,
-			web_push, token, locale, timezone, app_version, consent_version,
-			failure_count, last_seen_at, revoked_at, created_at, updated_at
+		SELECT %s
 		FROM %s
 		WHERE tenant_id = $1 AND user_id = $2 AND revoked_at IS NULL
 		ORDER BY device_id ASC
-	`, s.tableName)
+	`, selectCols, s.tableName)
 }
 
 type rowScanner interface {
@@ -195,64 +198,56 @@ func scanPushDevice(scanner rowScanner) (notifications.PushDevice, error) {
 		rev := dev.RevokedAt.UTC()
 		dev.RevokedAt = &rev
 	}
-	if len(webPushJSON) > 0 {
-		var wp notifications.WebPushSubscription
-		if err := json.Unmarshal(webPushJSON, &wp); err != nil {
+	trimmedWP := bytes.TrimSpace(webPushJSON)
+	if len(trimmedWP) > 0 && !bytes.Equal(trimmedWP, jsonNullBytes) {
+		var wp *notifications.WebPushSubscription
+		if err := json.Unmarshal(trimmedWP, &wp); err != nil {
 			return notifications.PushDevice{}, fmt.Errorf("failed to decode web_push json: %w", err)
 		}
-		dev.WebPush = &wp
+		dev.WebPush = wp
 	}
 	return dev, nil
 }
 
-// UpsertDevice validates device (including RFC 8291 P-256 curve validation for web_vapid)
-// and atomically inserts or rebinds (tenant_id, device_id), updating or clearing consent_version.
+// UpsertDevice validates and normalizes device (including RFC 8291 P-256 curve validation
+// for web_vapid) and atomically inserts or rebinds (tenant_id, device_id), updating or
+// clearing consent_version.
 func (s *Store) UpsertDevice(ctx context.Context, device notifications.PushDevice) (notifications.PushDevice, error) {
 	if err := ctx.Err(); err != nil {
 		return notifications.PushDevice{}, err
 	}
-	if err := notifications.ValidatePushDevice(device); err != nil {
+	normalized, err := notifications.NormalizePushDevice(device)
+	if err != nil {
 		return notifications.PushDevice{}, err
 	}
 
-	id := strings.TrimSpace(device.ID)
+	id := normalized.ID
 	if id == "" {
 		id = uuid.Must(uuid.NewV7()).String()
 	}
-	tenantID := strings.TrimSpace(device.TenantID)
-	userID := strings.TrimSpace(device.UserID)
-	deviceID := strings.TrimSpace(device.DeviceID)
-	platform := strings.TrimSpace(string(device.Platform))
-	token := strings.TrimSpace(device.Token)
-	locale := strings.TrimSpace(device.Locale)
-	timezone := strings.TrimSpace(device.Timezone)
-	appVersion := strings.TrimSpace(device.AppVersion)
-	consentVersion := strings.TrimSpace(device.ConsentVersion)
 
-	var webPushJSON []byte
-	if device.Transport == notifications.PushTransportWebVAPID {
-		wp := *device.WebPush
-		wp.Endpoint = strings.TrimSpace(wp.Endpoint)
-		wp.Keys.P256DH = strings.TrimSpace(wp.Keys.P256DH)
-		wp.Keys.Auth = strings.TrimSpace(wp.Keys.Auth)
-		webPushJSON, _ = json.Marshal(wp)
-		token = ""
+	// Pass json.RawMessage (not []byte) when non-nil so pgx/v5 encodes valid JSON text
+	// rather than hex bytea under pgx.QueryExecModeSimpleProtocol (e.g., PgBouncer).
+	var webPushArg any
+	if normalized.Transport == notifications.PushTransportWebVAPID {
+		wpBytes, _ := json.Marshal(normalized.WebPush)
+		webPushArg = json.RawMessage(wpBytes)
 	}
 
 	now := s.now().UTC().Truncate(time.Microsecond)
 	row := s.db.QueryRow(ctx, s.queries.upsert,
 		id,
-		tenantID,
-		userID,
-		deviceID,
-		string(device.Transport),
-		platform,
-		webPushJSON,
-		token,
-		locale,
-		timezone,
-		appVersion,
-		consentVersion,
+		normalized.TenantID,
+		normalized.UserID,
+		normalized.DeviceID,
+		string(normalized.Transport),
+		string(normalized.Platform),
+		webPushArg,
+		normalized.Token,
+		normalized.Locale,
+		normalized.Timezone,
+		normalized.AppVersion,
+		normalized.ConsentVersion,
 		now,
 	)
 	persisted, err := scanPushDevice(row)

@@ -64,6 +64,8 @@ var (
 	ErrInvalidAPNSConfig = errors.New("notifications: invalid APNs configuration")
 	// ErrInvalidClickPath indicates a notification clickPath is not a safe relative app path.
 	ErrInvalidClickPath = errors.New("notifications: invalid notification click path")
+	// ErrMissingPushStore indicates PushDispatcher was invoked without a configured PushDeviceStore.
+	ErrMissingPushStore = errors.New("notifications: push device store is required")
 )
 
 // WebPushKeys holds the browser-generated P-256 ECDH public key and 16-byte auth secret
@@ -82,23 +84,25 @@ type WebPushSubscription struct {
 
 // PushDevice represents a persisted push registration bound to a tenant and user.
 type PushDevice struct {
-	ID             string               `json:"id"`
-	TenantID       string               `json:"tenantId"`
-	UserID         string               `json:"userId"`
-	DeviceID       string               `json:"deviceId"`
-	Transport      PushTransport        `json:"transport"`
-	Platform       PushPlatform         `json:"platform"`
-	WebPush        *WebPushSubscription `json:"webPush,omitempty"`
-	Token          string               `json:"token,omitempty"`
-	Locale         string               `json:"locale,omitempty"`
-	Timezone       string               `json:"timezone,omitempty"`
-	AppVersion     string               `json:"appVersion,omitempty"`
-	ConsentVersion string               `json:"consent_version,omitempty"`
-	FailureCount   int                  `json:"failureCount"`
-	LastSeenAt     time.Time            `json:"lastSeenAt"`
-	RevokedAt      *time.Time           `json:"revokedAt,omitempty"`
-	CreatedAt      time.Time            `json:"createdAt"`
-	UpdatedAt      time.Time            `json:"updatedAt"`
+	ID         string               `json:"id"`
+	TenantID   string               `json:"tenantId"`
+	UserID     string               `json:"userId"`
+	DeviceID   string               `json:"deviceId"`
+	Transport  PushTransport        `json:"transport"`
+	Platform   PushPlatform         `json:"platform"`
+	WebPush    *WebPushSubscription `json:"webPush,omitempty"`
+	Token      string               `json:"token,omitempty"`
+	Locale     string               `json:"locale,omitempty"`
+	Timezone   string               `json:"timezone,omitempty"`
+	AppVersion string               `json:"appVersion,omitempty"`
+	// ConsentVersion uses snake_case json:"consent_version,omitempty" to match the
+	// cross-repo wire contract (sdui-bff OpenAPI schema and @abeta.dev/push client).
+	ConsentVersion string     `json:"consent_version,omitempty"`
+	FailureCount   int        `json:"failureCount"`
+	LastSeenAt     time.Time  `json:"lastSeenAt"`
+	RevokedAt      *time.Time `json:"revokedAt,omitempty"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
 }
 
 // PushAction describes an interactive button rendered on supported push platforms.

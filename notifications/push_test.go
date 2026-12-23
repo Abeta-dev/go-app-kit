@@ -795,8 +795,15 @@ func TestValidateWebPushSubscriptionAndP256Curve(t *testing.T) {
 		{name: "control char endpoint", sub: WebPushSubscription{Endpoint: "https://fcm.googleapis.com/send\n", Keys: validSub.Keys}},
 		{name: "non-http scheme", sub: WebPushSubscription{Endpoint: "ftp://fcm.googleapis.com/send", Keys: validSub.Keys}},
 		{name: "missing host", sub: WebPushSubscription{Endpoint: "https:///send", Keys: validSub.Keys}},
+		{name: "empty hostname with port", sub: WebPushSubscription{Endpoint: "https://:443/send", Keys: validSub.Keys}},
 		{name: "embedded userinfo", sub: WebPushSubscription{Endpoint: "https://user:pass@fcm.googleapis.com/send", Keys: validSub.Keys}},
+		{name: "fragment not allowed", sub: WebPushSubscription{Endpoint: "https://fcm.googleapis.com/send#frag", Keys: validSub.Keys}},
+		{name: "port zero", sub: WebPushSubscription{Endpoint: "https://fcm.googleapis.com:0/send", Keys: validSub.Keys}},
+		{name: "port out of range", sub: WebPushSubscription{Endpoint: "https://fcm.googleapis.com:70000/send", Keys: validSub.Keys}},
 		{name: "malformed url", sub: WebPushSubscription{Endpoint: "://bad", Keys: validSub.Keys}},
+		{name: "control char in p256dh", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: validSub.Keys.P256DH + "\r\n", Auth: validAuth}}},
+		{name: "control char in auth", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: validSub.Keys.P256DH, Auth: validAuth + "\n"}}},
+		{name: "bad padding in auth", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: validSub.Keys.P256DH, Auth: validAuth + "==="}}},
 		{name: "bad base64 p256dh", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: "!!!", Auth: validAuth}}},
 		{name: "short p256dh", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: base64.RawURLEncoding.EncodeToString([]byte("short")), Auth: validAuth}}},
 		{name: "short auth", sub: WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: validSub.Keys.P256DH, Auth: base64.RawURLEncoding.EncodeToString(make([]byte, 12))}}},
@@ -810,9 +817,31 @@ func TestValidateWebPushSubscriptionAndP256Curve(t *testing.T) {
 		})
 	}
 
+	// Valid RFC 4648 padded base64url auth secret is accepted (while bad padding above is rejected)
+	paddedSub := validSub
+	paddedSub.Keys.Auth = base64.URLEncoding.EncodeToString(make([]byte, 16))
+	require.NoError(t, ValidateWebPushSubscription(paddedSub))
+
+	// Untrimmed transport " web_vapid " must NOT bypass WebPush P-256 curve validation
+	assert.ErrorIs(t, ValidatePushDevice(PushDevice{
+		TenantID: "t1", UserID: "u1", DeviceID: "d-ws-vapid",
+		Transport: PushTransport("  web_vapid  "),
+		WebPush:   &WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: zeroKey, Auth: validAuth}},
+	}), ErrInvalidPushSubscription)
+	normFCM, err := NormalizePushDevice(PushDevice{
+		TenantID: " t1 ", UserID: " u1 ", DeviceID: " d-ws-fcm ",
+		Transport: PushTransport("  fcm_android  "),
+		Platform:  PushPlatform("  android  "),
+		Token:     "  tok-1  ",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, PushTransportFCMAndroid, normFCM.Transport)
+	assert.Equal(t, PushPlatformAndroid, normFCM.Platform)
+	assert.Equal(t, "tok-1", normFCM.Token)
+
 	// MemoryPushDeviceStore must fail fast on invalid P-256 keys and empty transport without persisting
 	store := NewMemoryPushDeviceStore()
-	_, err := store.UpsertDevice(context.Background(), PushDevice{
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
 		TenantID: "t1", UserID: "u1", DeviceID: "bad-zero",
 		Transport: PushTransportWebVAPID,
 		WebPush:   &WebPushSubscription{Endpoint: validSub.Endpoint, Keys: WebPushKeys{P256DH: zeroKey, Auth: validAuth}},
@@ -928,6 +957,61 @@ func TestPushDeviceConsentVersionAndSharedDeviceRebind(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "2026-06-v2", updated.ConsentVersion)
+
+	// Cross-tenant delimiter collision regression: ("a:b", "c") vs ("a", "b:c") must never collide
+	d1, err := store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "a:b", UserID: "u1", DeviceID: "c",
+		Transport: PushTransportFCMAndroid, Token: "tok-1",
+	})
+	require.NoError(t, err)
+	d2, err := store.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "a", UserID: "u2", DeviceID: "b:c",
+		Transport: PushTransportFCMAndroid, Token: "tok-2",
+	})
+	require.NoError(t, err)
+	assert.NotEqual(t, d1.ID, d2.ID)
+	l1, err := store.ListActiveDevices(context.Background(), "a:b", "u1")
+	require.NoError(t, err)
+	require.Len(t, l1, 1)
+	assert.Equal(t, "tok-1", l1[0].Token)
+	l2, err := store.ListActiveDevices(context.Background(), "a", "u2")
+	require.NoError(t, err)
+	require.Len(t, l2, 1)
+	assert.Equal(t, "tok-2", l2[0].Token)
+
+	// Repeated RevokeDevice preserves original RevokedAt timestamp
+	tFirst := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	tSecond := tFirst.Add(time.Hour)
+	now := tFirst
+	clockStore := NewMemoryPushDeviceStore()
+	clockStore.now = func() time.Time { return now }
+	_, err = clockStore.UpsertDevice(context.Background(), PushDevice{
+		TenantID: "t1", UserID: "u1", DeviceID: "rev-once",
+		Transport: PushTransportFCMAndroid, Token: "tok-r",
+	})
+	require.NoError(t, err)
+	require.NoError(t, clockStore.RevokeDevice(context.Background(), "t1", "u1", "rev-once"))
+	now = tSecond
+	require.NoError(t, clockStore.RevokeDevice(context.Background(), "t1", "u1", "rev-once"))
+	key := makePushDeviceKey("t1", "rev-once")
+	require.NotNil(t, clockStore.devices[key].RevokedAt)
+	assert.Equal(t, tFirst, *clockStore.devices[key].RevokedAt)
+}
+
+type unsortedDeviceStore struct {
+	devices []PushDevice
+}
+
+func (u unsortedDeviceStore) UpsertDevice(context.Context, PushDevice) (PushDevice, error) {
+	return PushDevice{}, nil
+}
+
+func (u unsortedDeviceStore) RevokeDevice(context.Context, string, string, string) error {
+	return nil
+}
+
+func (u unsortedDeviceStore) ListActiveDevices(context.Context, string, string) ([]PushDevice, error) {
+	return u.devices, nil
 }
 
 func TestPushDispatcher_TimezonePrecedenceAndPerCallQuietHours(t *testing.T) {
@@ -1048,4 +1132,59 @@ func TestPushDispatcher_TimezonePrecedenceAndPerCallQuietHours(t *testing.T) {
 	}()
 	require.NoError(t, <-errCh)
 	require.NoError(t, <-errCh)
+
+	// Nil dispatcher / nil store guards fail closed with ErrMissingPushStore
+	var nilDisp *PushDispatcher
+	_, err = nilDisp.DispatchWithOptions(context.Background(), "t1", "u-tz", PushPayload{Title: "Nil"})
+	assert.ErrorIs(t, err, ErrMissingPushStore)
+	_, err = NewPushDispatcher(nil, nil, fcmSender).Dispatch(context.Background(), "t1", "u-tz", PushPayload{Title: "NilStore"})
+	assert.ErrorIs(t, err, ErrMissingPushStore)
+
+	// Invalid QuietHours bounds (<0 or >23) fail closed with ErrInvalidQuietHours
+	_, err = shared.DispatchWithOptions(
+		context.Background(), "t1", "u-tz", PushPayload{Title: "BadQH"},
+		WithDispatchQuietHours(QuietHours{StartHour: -1, EndHour: 8}),
+	)
+	assert.ErrorIs(t, err, ErrInvalidQuietHours)
+	_, err = NewPushDispatcher(store, nil, fcmSender, WithPushQuietHours(QuietHours{StartHour: 22, EndHour: 24})).
+		Dispatch(context.Background(), "t1", "u-tz", PushPayload{Title: "BadDefaultQH"})
+	assert.ErrorIs(t, err, ErrInvalidQuietHours)
+
+	// Invalid IANA timezone does not short-circuit valid lower-precedence timezone
+	resBadExplicit, err := dDefaultTZ.DispatchWithOptions(
+		context.Background(), "t1", "u-tz", PushPayload{Title: "Fallback"},
+		WithDispatchTimezone("Invalid/Nonexistent_Zone"),
+	)
+	require.NoError(t, err)
+	// Falls through Invalid/Nonexistent_Zone -> dDefaultTZ's America/New_York (12:30 -> allowed)
+	assert.False(t, resBadExplicit.Deferred)
+	assert.Equal(t, 2, resBadExplicit.Sent)
+
+	dBadDefault := NewPushDispatcher(store, nil, fcmSender,
+		WithPushQuietHours(qhOvernight),
+		WithPushRecipientTimezone("Invalid/Default_Zone"),
+		WithPushClock(func() time.Time { return now1730UTC }),
+	)
+	resBadDefault, err := dBadDefault.Dispatch(context.Background(), "t1", "u-tz", PushPayload{Title: "FallbackToDev"})
+	require.NoError(t, err)
+	// Falls through Invalid/Default_Zone -> device Asia/Kolkata (23:00 -> deferred)
+	assert.True(t, resBadDefault.Deferred)
+
+	// Unsorted custom PushDeviceStore still deterministically selects lexicographically smallest DeviceID with valid IANA TZ
+	unsorted := unsortedDeviceStore{
+		devices: []PushDevice{
+			{TenantID: "t1", UserID: "u-unsort", DeviceID: "dev-z", Transport: PushTransportFCMAndroid, Token: "tz", Timezone: "America/New_York"},
+			{TenantID: "t1", UserID: "u-unsort", DeviceID: "dev-0-bad", Transport: PushTransportFCMAndroid, Token: "t0", Timezone: "Not/A_Zone"},
+			{TenantID: "t1", UserID: "u-unsort", DeviceID: "dev-a", Transport: PushTransportFCMAndroid, Token: "ta", Timezone: "Asia/Kolkata"},
+		},
+	}
+	dUnsorted := NewPushDispatcher(unsorted, nil, fcmSender,
+		WithPushQuietHours(qhOvernight),
+		WithPushClock(func() time.Time { return now1730UTC }),
+	)
+	resUnsorted, err := dUnsorted.Dispatch(context.Background(), "t1", "u-unsort", PushPayload{Title: "Unsorted"})
+	require.NoError(t, err)
+	// dev-0-bad is skipped (invalid IANA), dev-a ("Asia/Kolkata") beats dev-z ("America/New_York") -> deferred!
+	assert.True(t, resUnsorted.Deferred)
+	assert.Equal(t, time.Date(2026, 12, 17, 2, 30, 0, 0, time.UTC), resUnsorted.DeferredUntil)
 }

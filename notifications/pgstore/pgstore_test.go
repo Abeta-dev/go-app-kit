@@ -7,6 +7,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -132,6 +133,7 @@ type fakePushDB struct {
 	mu          sync.Mutex
 	rows        map[string]storedRow // key: tenant_id + ":" + device_id
 	queries     []string
+	upsertArgs  [][]any
 	execErr     error
 	queryErr    error
 	queryRowFn  func(ctx context.Context, sql string, args ...any) pgx.Row
@@ -172,6 +174,7 @@ func (db *fakePushDB) QueryRow(ctx context.Context, sql string, args ...any) pgx
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	db.queries = append(db.queries, sql)
+	db.upsertArgs = append(db.upsertArgs, append([]any(nil), args...))
 	if db.queryRowFn != nil {
 		return db.queryRowFn(ctx, sql, args...)
 	}
@@ -183,7 +186,12 @@ func (db *fakePushDB) QueryRow(ctx context.Context, sql string, args ...any) pgx
 	platform := args[5].(string)
 	var wpJSON []byte
 	if args[6] != nil {
-		wpJSON = append([]byte(nil), args[6].([]byte)...)
+		switch v := args[6].(type) {
+		case json.RawMessage:
+			wpJSON = append([]byte(nil), v...)
+		case []byte:
+			wpJSON = append([]byte(nil), v...)
+		}
 	}
 	token := args[7].(string)
 	locale := args[8].(string)
@@ -301,6 +309,10 @@ func TestNewStoreAndTableValidation(t *testing.T) {
 	assert.Contains(t, db.queries[0], "INSERT INTO app.push_devices (")
 	assert.Contains(t, db.queries[0], "ON CONFLICT (tenant_id, device_id) DO UPDATE SET")
 	assert.Contains(t, db.queries[0], "consent_version = EXCLUDED.consent_version")
+	assert.Contains(t, db.queries[0], "COALESCE(consent_version, '')")
+	// Non-web_vapid passes untyped nil for web_push (SQL NULL in Simple & Extended protocols)
+	require.Len(t, db.upsertArgs, 1)
+	assert.Nil(t, db.upsertArgs[0][6])
 }
 
 func TestStore_UpsertRebindConsentP256RevokeAndList(t *testing.T) {
@@ -326,6 +338,16 @@ func TestStore_UpsertRebindConsentP256RevokeAndList(t *testing.T) {
 	_, err = store.UpsertDevice(ctx, notifications.PushDevice{
 		TenantID: "t1", UserID: "u1", DeviceID: "d-bad",
 		Transport: notifications.PushTransportWebVAPID,
+		WebPush: &notifications.WebPushSubscription{
+			Endpoint: "https://fcm.googleapis.com/fcm/send/bad",
+			Keys:     notifications.WebPushKeys{P256DH: zeroKey, Auth: validAuth},
+		},
+	})
+	assert.ErrorIs(t, err, notifications.ErrInvalidPushSubscription)
+	// Untrimmed " web_vapid " must also fail P-256 validation before touching PostgreSQL
+	_, err = store.UpsertDevice(ctx, notifications.PushDevice{
+		TenantID: "t1", UserID: "u1", DeviceID: "d-bad-ws",
+		Transport: notifications.PushTransport("  web_vapid  "),
 		WebPush: &notifications.WebPushSubscription{
 			Endpoint: "https://fcm.googleapis.com/fcm/send/bad",
 			Keys:     notifications.WebPushKeys{P256DH: zeroKey, Auth: validAuth},
@@ -367,6 +389,10 @@ func TestStore_UpsertRebindConsentP256RevokeAndList(t *testing.T) {
 	assert.Equal(t, "https://fcm.googleapis.com/fcm/send/ok", saved.WebPush.Endpoint)
 	require.NotNil(t, saved.WebPush.ExpirationTime)
 	assert.Equal(t, exp, *saved.WebPush.ExpirationTime)
+	// Verify web_push argument is json.RawMessage (required for pgx.QueryExecModeSimpleProtocol / PgBouncer)
+	require.NotEmpty(t, db.upsertArgs)
+	_, isRawJSON := db.upsertArgs[0][6].(json.RawMessage)
+	assert.True(t, isRawJSON, "web_push arg must be json.RawMessage for PgBouncer QueryExecModeSimpleProtocol")
 
 	// Atomic shared-device ownership rebind to user-b clearing ConsentVersion
 	now = t1.Add(10 * time.Minute)
@@ -463,6 +489,24 @@ func TestStore_ErrorPathsAndDispatcherIntegration(t *testing.T) {
 		Transport: notifications.PushTransportFCMAndroid, Token: "tok",
 	})
 	assert.ErrorContains(t, err, "failed to decode web_push json")
+
+	// SQL 'null'::jsonb must decode to nil WebPush (never a non-nil empty struct)
+	dbErr.queryRowFn = func(context.Context, string, ...any) pgx.Row {
+		row := storedRow{
+			id: "id-null", tenantID: "t1", userID: "u1", deviceID: "d-null",
+			transport:   string(notifications.PushTransportFCMAndroid),
+			webPushJSON: []byte(" null "),
+			token:       "tok",
+			lastSeenAt:  revIST, createdAt: revIST, updatedAt: revIST,
+		}
+		return &fakeRow{values: row.toSlice()}
+	}
+	nullWPDev, err := storeErr.UpsertDevice(ctx, notifications.PushDevice{
+		TenantID: "t1", UserID: "u1", DeviceID: "d-null",
+		Transport: notifications.PushTransportFCMAndroid, Token: "tok",
+	})
+	require.NoError(t, err)
+	assert.Nil(t, nullWPDev.WebPush)
 
 	// 2. Revoke Exec error, List Query error, List Scan error, List rows.Err()
 	dbErr.execErr = errors.New("revoke failed")

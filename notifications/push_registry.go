@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // PushDeviceStore persists active and revoked push registrations per (tenant, user, device).
@@ -19,11 +21,16 @@ type PushDeviceStore interface {
 	ListActiveDevices(ctx context.Context, tenantID, userID string) ([]PushDevice, error)
 }
 
+type pushDeviceKey struct {
+	tenantID string
+	deviceID string
+}
+
 // MemoryPushDeviceStore is a concurrency-safe in-memory PushDeviceStore enforcing
 // unique (tenantID, deviceID) ownership rebinding so shared devices never leak across users.
 type MemoryPushDeviceStore struct {
 	mu      sync.RWMutex
-	devices map[string]PushDevice // key: tenantID + ":" + deviceID
+	devices map[pushDeviceKey]PushDevice
 	now     func() time.Time
 }
 
@@ -32,13 +39,16 @@ var _ PushDeviceStore = (*MemoryPushDeviceStore)(nil)
 // NewMemoryPushDeviceStore constructs a thread-safe in-memory PushDeviceStore.
 func NewMemoryPushDeviceStore() *MemoryPushDeviceStore {
 	return &MemoryPushDeviceStore{
-		devices: make(map[string]PushDevice),
+		devices: make(map[pushDeviceKey]PushDevice),
 		now:     time.Now,
 	}
 }
 
-func deviceStoreKey(tenantID, deviceID string) string {
-	return strings.TrimSpace(tenantID) + ":" + strings.TrimSpace(deviceID)
+func makePushDeviceKey(tenantID, deviceID string) pushDeviceKey {
+	return pushDeviceKey{
+		tenantID: strings.TrimSpace(tenantID),
+		deviceID: strings.TrimSpace(deviceID),
+	}
 }
 
 // ValidatePushDevice verifies required ownership identifiers and transport-specific
@@ -47,19 +57,55 @@ func ValidatePushDevice(device PushDevice) error {
 	if strings.TrimSpace(device.TenantID) == "" || strings.TrimSpace(device.UserID) == "" || strings.TrimSpace(device.DeviceID) == "" {
 		return fmt.Errorf("%w: tenantId, userId, and deviceId are required", ErrInvalidPushSubscription)
 	}
-	if device.Transport == PushTransportWebVAPID {
+	transport := PushTransport(strings.TrimSpace(string(device.Transport)))
+	if transport == "" {
+		return fmt.Errorf("%w: transport is required", ErrInvalidPushSubscription)
+	}
+	if transport == PushTransportWebVAPID {
 		if device.WebPush == nil {
 			return fmt.Errorf("%w: webPush subscription is required for web_vapid", ErrInvalidPushSubscription)
 		}
 		return ValidateWebPushSubscription(*device.WebPush)
 	}
-	if strings.TrimSpace(string(device.Transport)) == "" {
-		return fmt.Errorf("%w: transport is required", ErrInvalidPushSubscription)
-	}
 	if strings.TrimSpace(device.Token) == "" {
-		return fmt.Errorf("%w: token is required for transport %q", ErrInvalidPushSubscription, device.Transport)
+		return fmt.Errorf("%w: token is required for transport %q", ErrInvalidPushSubscription, transport)
 	}
 	return nil
+}
+
+// NormalizePushDevice validates device via ValidatePushDevice, trims all string fields
+// (including Transport and Platform), defensively clones WebPush (and ExpirationTime),
+// and clears opposite-transport credentials so store adapters share one canonical shape.
+func NormalizePushDevice(device PushDevice) (PushDevice, error) {
+	if err := ValidatePushDevice(device); err != nil {
+		return PushDevice{}, err
+	}
+	device.ID = strings.TrimSpace(device.ID)
+	device.TenantID = strings.TrimSpace(device.TenantID)
+	device.UserID = strings.TrimSpace(device.UserID)
+	device.DeviceID = strings.TrimSpace(device.DeviceID)
+	device.Transport = PushTransport(strings.TrimSpace(string(device.Transport)))
+	device.Platform = PushPlatform(strings.TrimSpace(string(device.Platform)))
+	device.Token = strings.TrimSpace(device.Token)
+	device.Locale = strings.TrimSpace(device.Locale)
+	device.Timezone = strings.TrimSpace(device.Timezone)
+	device.AppVersion = strings.TrimSpace(device.AppVersion)
+	device.ConsentVersion = strings.TrimSpace(device.ConsentVersion)
+	if device.Transport == PushTransportWebVAPID {
+		wp := *device.WebPush
+		if wp.ExpirationTime != nil {
+			exp := *wp.ExpirationTime
+			wp.ExpirationTime = &exp
+		}
+		wp.Endpoint = strings.TrimSpace(wp.Endpoint)
+		wp.Keys.P256DH = strings.TrimSpace(wp.Keys.P256DH)
+		wp.Keys.Auth = strings.TrimSpace(wp.Keys.Auth)
+		device.WebPush = &wp
+		device.Token = ""
+	} else {
+		device.WebPush = nil
+	}
+	return device, nil
 }
 
 func clonePushDevice(dev PushDevice) PushDevice {
@@ -80,61 +126,41 @@ func (s *MemoryPushDeviceStore) UpsertDevice(ctx context.Context, device PushDev
 	if err := ctx.Err(); err != nil {
 		return PushDevice{}, err
 	}
-	if err := ValidatePushDevice(device); err != nil {
+	normalized, err := NormalizePushDevice(device)
+	if err != nil {
 		return PushDevice{}, err
 	}
 
-	device.ID = strings.TrimSpace(device.ID)
-	device.TenantID = strings.TrimSpace(device.TenantID)
-	device.UserID = strings.TrimSpace(device.UserID)
-	device.DeviceID = strings.TrimSpace(device.DeviceID)
-	device.Platform = PushPlatform(strings.TrimSpace(string(device.Platform)))
-	device.Token = strings.TrimSpace(device.Token)
-	device.Locale = strings.TrimSpace(device.Locale)
-	device.Timezone = strings.TrimSpace(device.Timezone)
-	device.AppVersion = strings.TrimSpace(device.AppVersion)
-	device.ConsentVersion = strings.TrimSpace(device.ConsentVersion)
-	if device.Transport == PushTransportWebVAPID {
-		wp := *device.WebPush
-		wp.Endpoint = strings.TrimSpace(wp.Endpoint)
-		wp.Keys.P256DH = strings.TrimSpace(wp.Keys.P256DH)
-		wp.Keys.Auth = strings.TrimSpace(wp.Keys.Auth)
-		device.WebPush = &wp
-		device.Token = ""
-	} else {
-		device.WebPush = nil
-	}
-
 	now := s.now().UTC()
-	key := deviceStoreKey(device.TenantID, device.DeviceID)
+	key := makePushDeviceKey(normalized.TenantID, normalized.DeviceID)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if existing, ok := s.devices[key]; ok {
-		device.ID = existing.ID
-		device.CreatedAt = existing.CreatedAt
+		normalized.ID = existing.ID
+		normalized.CreatedAt = existing.CreatedAt
 	} else {
-		if device.ID == "" {
-			device.ID = key
+		if normalized.ID == "" {
+			normalized.ID = uuid.Must(uuid.NewV7()).String()
 		}
-		device.CreatedAt = now
+		normalized.CreatedAt = now
 	}
-	device.RevokedAt = nil
-	device.FailureCount = 0
-	device.LastSeenAt = now
-	device.UpdatedAt = now
-	stored := clonePushDevice(device)
-	s.devices[key] = stored
-	return clonePushDevice(stored), nil
+	normalized.RevokedAt = nil
+	normalized.FailureCount = 0
+	normalized.LastSeenAt = now
+	normalized.UpdatedAt = now
+	s.devices[key] = normalized
+	return clonePushDevice(normalized), nil
 }
 
-// RevokeDevice marks a device revoked if it belongs to (tenantID, userID).
+// RevokeDevice marks an active device revoked if it belongs to (tenantID, userID).
+// Repeated revocations preserve the original RevokedAt timestamp.
 func (s *MemoryPushDeviceStore) RevokeDevice(ctx context.Context, tenantID, userID, deviceID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	key := deviceStoreKey(tenantID, deviceID)
+	key := makePushDeviceKey(tenantID, deviceID)
 	trimmedUser := strings.TrimSpace(userID)
 	now := s.now().UTC()
 
@@ -142,7 +168,7 @@ func (s *MemoryPushDeviceStore) RevokeDevice(ctx context.Context, tenantID, user
 	defer s.mu.Unlock()
 
 	dev, ok := s.devices[key]
-	if !ok || dev.UserID != trimmedUser {
+	if !ok || dev.UserID != trimmedUser || dev.RevokedAt != nil {
 		return nil
 	}
 	dev.RevokedAt = &now
@@ -280,11 +306,15 @@ func (d *PushDispatcher) Dispatch(ctx context.Context, tenantID, userID string, 
 // DispatchWithOptions fans out payload across every active device of (tenantID, userID) with
 // optional per-recipient overrides (WithDispatchTimezone, WithDispatchQuietHours).
 //
-// Quiet-hours timezone resolution follows a strict deterministic precedence:
-//  1. Explicit per-call WithDispatchTimezone(tz) (trimmed, non-empty)
-//  2. Dispatcher default WithPushRecipientTimezone(tz) (trimmed, non-empty)
-//  3. First non-empty device.Timezone across active devices ordered by DeviceID
-//  4. Empty string (handled by QuietHours.DefaultTimezone, then UTC)
+// Invalid QuietHours bounds (< 0 or > 23) fail closed with ErrInvalidQuietHours (StartHour == EndHour
+// within 0..23 remains a valid opt-out that disables quiet hours).
+//
+// Quiet-hours *time.Location resolution follows a strict deterministic precedence, skipping
+// invalid IANA identifiers rather than short-circuiting valid lower-precedence timezones:
+//  1. Explicit per-call WithDispatchTimezone(tz) (trimmed, valid IANA)
+//  2. Dispatcher default WithPushRecipientTimezone(tz) (trimmed, valid IANA)
+//  3. Lexicographically smallest DeviceID whose trimmed device.Timezone is a valid IANA zone
+//  4. nil (handled by QuietHours.DefaultTimezone, then time.UTC)
 func (d *PushDispatcher) DispatchWithOptions(
 	ctx context.Context,
 	tenantID, userID string,
@@ -294,6 +324,15 @@ func (d *PushDispatcher) DispatchWithOptions(
 	if err := ctx.Err(); err != nil {
 		return PushDispatchResult{}, err
 	}
+	if d == nil || d.store == nil {
+		return PushDispatchResult{}, ErrMissingPushStore
+	}
+
+	explicitTZ, effectiveQH, err := resolveDispatchOptions(d.quietHours, opts)
+	if err != nil {
+		return PushDispatchResult{}, err
+	}
+
 	devices, err := d.store.ListActiveDevices(ctx, tenantID, userID)
 	if err != nil {
 		return PushDispatchResult{}, err
@@ -302,24 +341,41 @@ func (d *PushDispatcher) DispatchWithOptions(
 		return PushDispatchResult{}, nil
 	}
 
+	if shouldEvaluateQuietHours(effectiveQH, payload) {
+		loc := resolveDispatchLocation(explicitTZ, d.recipientTZ, devices)
+		now := d.now().UTC()
+		if effectiveQH.IsQuietIn(now, loc) {
+			until := effectiveQH.NextAllowedTimeIn(now, loc)
+			return PushDispatchResult{Deferred: true, DeferredUntil: until}, nil
+		}
+	}
+
+	return d.fanOutDevices(ctx, tenantID, userID, devices, payload)
+}
+
+func resolveDispatchOptions(defaultQH *QuietHours, opts []PushDispatchOption) (explicitTZ string, effectiveQH *QuietHours, err error) {
 	var cfg pushDispatchConfig
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
 		}
 	}
-
-	effectiveQH := d.quietHours
+	effectiveQH = defaultQH
 	if cfg.quietHours != nil {
 		effectiveQH = cfg.quietHours
 	}
-	effectiveTZ := resolveDispatchTimezone(cfg.timezone, d.recipientTZ, devices)
-	now := d.now().UTC()
-	if shouldDeferQuietHours(effectiveQH, now, payload, effectiveTZ) {
-		until := effectiveQH.NextAllowedTime(now, effectiveTZ)
-		return PushDispatchResult{Deferred: true, DeferredUntil: until}, nil
+	if effectiveQH != nil && (!isValidQuietHour(effectiveQH.StartHour) || !isValidQuietHour(effectiveQH.EndHour)) {
+		return "", nil, fmt.Errorf("%w: hours must be within 0..23 (got %d..%d)", ErrInvalidQuietHours, effectiveQH.StartHour, effectiveQH.EndHour)
 	}
+	return cfg.timezone, effectiveQH, nil
+}
 
+func (d *PushDispatcher) fanOutDevices(
+	ctx context.Context,
+	tenantID, userID string,
+	devices []PushDevice,
+	payload PushPayload,
+) (PushDispatchResult, error) {
 	var (
 		res  PushDispatchResult
 		errs []error
@@ -341,29 +397,47 @@ func (d *PushDispatcher) DispatchWithOptions(
 	return res, errors.Join(errs...)
 }
 
-func resolveDispatchTimezone(explicitTZ, defaultTZ string, devices []PushDevice) string {
-	if tz := strings.TrimSpace(explicitTZ); tz != "" {
-		return tz
+func shouldEvaluateQuietHours(qh *QuietHours, payload PushPayload) bool {
+	if qh == nil || !qh.isActive() {
+		return false
 	}
-	if tz := strings.TrimSpace(defaultTZ); tz != "" {
-		return tz
-	}
-	for i := range devices {
-		if tz := strings.TrimSpace(devices[i].Timezone); tz != "" {
-			return tz
-		}
-	}
-	return ""
+	return payload.Priority != PriorityCritical && payload.Priority != PriorityHigh && payload.Category != "security"
 }
 
-func shouldDeferQuietHours(qh *QuietHours, now time.Time, payload PushPayload, tz string) bool {
-	if qh == nil {
-		return false
+func loadIANALocation(tz string) *time.Location {
+	clean := strings.TrimSpace(tz)
+	if clean == "" {
+		return nil
 	}
-	if payload.Priority == PriorityCritical || payload.Priority == PriorityHigh || payload.Category == "security" {
-		return false
+	loc, err := time.LoadLocation(clean)
+	if err != nil {
+		return nil
 	}
-	return qh.IsQuiet(now, tz)
+	return loc
+}
+
+func resolveDispatchLocation(explicitTZ, defaultTZ string, devices []PushDevice) *time.Location {
+	if loc := loadIANALocation(explicitTZ); loc != nil {
+		return loc
+	}
+	if loc := loadIANALocation(defaultTZ); loc != nil {
+		return loc
+	}
+	var (
+		bestDeviceID string
+		bestLoc      *time.Location
+	)
+	for i := range devices {
+		loc := loadIANALocation(devices[i].Timezone)
+		if loc == nil {
+			continue
+		}
+		if bestLoc == nil || devices[i].DeviceID < bestDeviceID {
+			bestDeviceID = devices[i].DeviceID
+			bestLoc = loc
+		}
+	}
+	return bestLoc
 }
 
 func (d *PushDispatcher) sendToDevice(ctx context.Context, dev PushDevice, payload PushPayload) error {

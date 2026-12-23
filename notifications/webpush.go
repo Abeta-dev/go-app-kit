@@ -188,10 +188,15 @@ type parsedWebPushKeys struct {
 	authSecret []byte
 }
 
-// ValidateWebPushSubscription verifies that sub carries a valid non-empty HTTP/HTTPS endpoint URL,
-// a 16-byte Base64URL-encoded RFC 8291 auth secret, and a 65-byte uncompressed SEC1 P-256 public key
-// validated mathematically on the NIST P-256 curve via crypto/ecdh (rejecting 65-zero-byte and
-// off-curve points fail-closed with ErrInvalidPushSubscription).
+// ValidateWebPushSubscription verifies that sub carries a syntactically valid non-empty
+// HTTP/HTTPS endpoint URL (with non-empty hostname, optional valid TCP port 1..65535,
+// no embedded userinfo, no fragment, and no ASCII control characters), a 16-byte
+// base64url-encoded RFC 8291 auth secret, and a 65-byte uncompressed SEC1 P-256 public key
+// validated mathematically on the NIST P-256 curve via crypto/ecdh (rejecting 65-zero-byte
+// and off-curve points fail-closed with ErrInvalidPushSubscription).
+//
+// SSRF IP blocking, HTTPS port 443 enforcement, and push relay host allowlisting are
+// enforced separately via ValidateWebPushEndpoint.
 func ValidateWebPushSubscription(sub WebPushSubscription) error {
 	if hasASCIIControl(sub.Endpoint) {
 		return fmt.Errorf("%w: webPush endpoint contains control characters", ErrInvalidPushSubscription)
@@ -201,8 +206,15 @@ func ValidateWebPushSubscription(sub WebPushSubscription) error {
 		return fmt.Errorf("%w: webPush endpoint is required", ErrInvalidPushSubscription)
 	}
 	parsed, err := url.Parse(endpoint)
-	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil {
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") ||
+		parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
 		return fmt.Errorf("%w: webPush endpoint must be a valid http(s) URL", ErrInvalidPushSubscription)
+	}
+	if portStr := parsed.Port(); portStr != "" {
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("%w: webPush endpoint has invalid port %q", ErrInvalidPushSubscription, portStr)
+		}
 	}
 	if _, err := parseWebPushSubscriptionKeys(sub.Keys); err != nil {
 		return err
@@ -347,7 +359,13 @@ func parseVAPIDKeyPair(publicKeyB64, privateKeyB64 string) (*ecdsa.PrivateKey, e
 }
 
 func decodeBase64URL(raw string) ([]byte, error) {
-	clean := strings.TrimRight(strings.TrimSpace(raw), "=")
+	if hasASCIIControl(raw) {
+		return nil, fmt.Errorf("%w: base64url value contains control characters", ErrInvalidPushSubscription)
+	}
+	clean := strings.TrimSpace(raw)
+	if strings.Contains(clean, "=") {
+		return base64.URLEncoding.DecodeString(clean)
+	}
 	return base64.RawURLEncoding.DecodeString(clean)
 }
 
