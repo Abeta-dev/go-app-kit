@@ -144,13 +144,13 @@ if qh.IsQuietIn(now, ist) {
 
 Use `NewWebPushSender` for zero-dependency W3C Web Push (`aes128gcm` + ES256 VAPID + `go-libs/urlguard` SSRF allowlisting + `ValidateWebPushSubscription` mathematical NIST P-256 curve validation via `crypto/ecdh`), `NewFCMSender` + `NewServiceAccountTokenProvider` for FCM HTTP v1 (Android notification channels, APNs headers, webpush links), `NewAPNSSender` for direct Apple APNs HTTP/2 `.p8` delivery (stateless ES256 JWT with automatic 45-minute rotation), and `NewPushDispatcher` (`WithPushAPNS`, `WithPushQuietHours`, `WithPushRecipientTimezone`) + `DispatchWithOptions` (`WithDispatchTimezone`, `WithDispatchQuietHours`) for multi-user quiet-hours-aware multi-device fan-out with automatic HTTP `404`/`410`, APNs `BadDeviceToken`, and FCM `UNREGISTERED` dead-token pruning.
 
-Timezone resolution in `DispatchWithOptions` follows a strict 4-level precedence:
-1. Explicit per-call `WithDispatchTimezone(tz)` (trimmed, non-empty)
-2. Dispatcher default `WithPushRecipientTimezone(tz)` (trimmed, non-empty)
-3. First non-empty `device.Timezone` across active devices ordered by `DeviceID`
-4. Empty string (handled by `QuietHours.DefaultTimezone`, then UTC)
+Timezone resolution in `DispatchWithOptions` follows a strict 4-level deterministic precedence (skipping invalid IANA strings and Go's non-IANA `"Local"` keyword rather than short-circuiting valid fallbacks):
+1. Explicit per-call `WithDispatchTimezone(tz)` (trimmed, valid IANA)
+2. Dispatcher default `WithPushRecipientTimezone(tz)` (pre-loaded valid IANA)
+3. Lexicographically smallest active `DeviceID` whose trimmed `device.Timezone` is a valid IANA zone
+4. `nil` (handled by `QuietHours.DefaultTimezone`, then `time.UTC`)
 
-For durable PostgreSQL persistence while keeping core `notifications` `pgx`-free, apply `notifications/ddl/001_push_devices.sql` and import `github.com/abeta-dev/go-app-kit/notifications/pgstore` (`pgstore.NewStore(pool)`), enforcing `UNIQUE (tenant_id, device_id)` atomic ownership rebinding (atomically updating or clearing `PushDevice.ConsentVersion`), RFC 8291 P-256 curve validation via `ValidatePushDevice`, tenant-scoped revocation, and deterministic `device_id` ordering:
+For durable PostgreSQL persistence while keeping core `notifications` `pgx`-free, apply `notifications/ddl/001_push_devices.sql` and import `github.com/abeta-dev/go-app-kit/notifications/pgstore` (`pgstore.NewStore(pool)`), enforcing `UNIQUE (tenant_id, device_id)` atomic ownership rebinding (atomically updating or clearing `PushDevice.ConsentVersion`), `ValidatePushDevice` / `NormalizePushDevice` (canonical `PushTransport*` membership, ASCII control-char rejection, DDL `VARCHAR` bounds, and RFC 8291 P-256 curve validation), `json.RawMessage` `QueryExecModeSimpleProtocol` (PgBouncer) compatibility, tenant-scoped idempotent revocation, and deterministic `device_id` ordering:
 
 ```go
 import (

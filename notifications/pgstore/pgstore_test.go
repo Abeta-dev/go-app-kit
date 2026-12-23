@@ -354,6 +354,18 @@ func TestStore_UpsertRebindConsentP256RevokeAndList(t *testing.T) {
 		},
 	})
 	assert.ErrorIs(t, err, notifications.ErrInvalidPushSubscription)
+	// Unknown transport, control chars, and DDL VARCHAR overflows must fail before touching PostgreSQL
+	_, err = store.UpsertDevice(ctx, notifications.PushDevice{
+		TenantID: "t1", UserID: "u1", DeviceID: "d-bad-transport",
+		Transport: notifications.PushTransport("custom_unknown"), Token: "tok",
+	})
+	assert.ErrorIs(t, err, notifications.ErrInvalidPushSubscription)
+	_, err = store.UpsertDevice(ctx, notifications.PushDevice{
+		TenantID: "t1", UserID: "u1", DeviceID: "d-bad-consent",
+		Transport: notifications.PushTransportFCMAndroid, Token: "tok",
+		ConsentVersion: strings.Repeat("v", 65),
+	})
+	assert.ErrorIs(t, err, notifications.ErrInvalidPushSubscription)
 	assert.Empty(t, db.queries, "invalid P-256 subscription must fail before touching PostgreSQL")
 
 	// Empty inputs on RevokeDevice / ListActiveDevices are clean no-ops
@@ -447,8 +459,18 @@ func TestStore_UpsertRebindConsentP256RevokeAndList(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, listB, 3)
 
-	// Revoking matching user removes from active list
+	// Revoking matching user removes from active list, emits AND revoked_at IS NULL, and preserves RevokedAt on repeat calls
+	revokeTime := t1.Add(20 * time.Minute)
+	now = revokeTime
 	require.NoError(t, store.RevokeDevice(ctx, "t1", "user-b", "dev-z"))
+	assert.Contains(t, db.queries[len(db.queries)-1], "AND revoked_at IS NULL")
+	require.NotNil(t, db.rows["t1:dev-z"].revokedAt)
+	assert.Equal(t, revokeTime, *db.rows["t1:dev-z"].revokedAt)
+
+	now = revokeTime.Add(time.Hour)
+	require.NoError(t, store.RevokeDevice(ctx, "t1", "user-b", "dev-z"))
+	assert.Equal(t, revokeTime, *db.rows["t1:dev-z"].revokedAt, "repeated RevokeDevice must preserve original RevokedAt")
+
 	listB, err = store.ListActiveDevices(ctx, "t1", "user-b")
 	require.NoError(t, err)
 	require.Len(t, listB, 2)

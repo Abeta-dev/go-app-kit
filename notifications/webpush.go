@@ -207,7 +207,7 @@ func ValidateWebPushSubscription(sub WebPushSubscription) error {
 	}
 	parsed, err := url.Parse(endpoint)
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") ||
-		parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" {
+		parsed.Hostname() == "" || parsed.User != nil || strings.Contains(endpoint, "#") {
 		return fmt.Errorf("%w: webPush endpoint must be a valid http(s) URL", ErrInvalidPushSubscription)
 	}
 	if portStr := parsed.Port(); portStr != "" {

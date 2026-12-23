@@ -798,6 +798,7 @@ func TestValidateWebPushSubscriptionAndP256Curve(t *testing.T) {
 		{name: "empty hostname with port", sub: WebPushSubscription{Endpoint: "https://:443/send", Keys: validSub.Keys}},
 		{name: "embedded userinfo", sub: WebPushSubscription{Endpoint: "https://user:pass@fcm.googleapis.com/send", Keys: validSub.Keys}},
 		{name: "fragment not allowed", sub: WebPushSubscription{Endpoint: "https://fcm.googleapis.com/send#frag", Keys: validSub.Keys}},
+		{name: "bare trailing fragment", sub: WebPushSubscription{Endpoint: "https://fcm.googleapis.com/send#", Keys: validSub.Keys}},
 		{name: "port zero", sub: WebPushSubscription{Endpoint: "https://fcm.googleapis.com:0/send", Keys: validSub.Keys}},
 		{name: "port out of range", sub: WebPushSubscription{Endpoint: "https://fcm.googleapis.com:70000/send", Keys: validSub.Keys}},
 		{name: "malformed url", sub: WebPushSubscription{Endpoint: "://bad", Keys: validSub.Keys}},
@@ -838,6 +839,45 @@ func TestValidateWebPushSubscriptionAndP256Curve(t *testing.T) {
 	assert.Equal(t, PushTransportFCMAndroid, normFCM.Transport)
 	assert.Equal(t, PushPlatformAndroid, normFCM.Platform)
 	assert.Equal(t, "tok-1", normFCM.Token)
+
+	// Canonical PushTransport*, ASCII control-char rejection, and DDL VARCHAR ceiling enforcement
+	badDevices := []struct {
+		name string
+		dev  PushDevice
+	}{
+		{name: "unknown transport", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransport("custom_unknown"), Token: "tok"}},
+		{name: "uppercase transport", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransport("FCM_ANDROID"), Token: "tok"}},
+		{name: "control char in transport", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransport("fcm_android\n"), Token: "tok"}},
+		{name: "control char in id", dev: PushDevice{ID: "id\x001", TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Token: "tok"}},
+		{name: "control char in tenantId", dev: PushDevice{TenantID: "t1\x00", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Token: "tok"}},
+		{name: "control char in userId", dev: PushDevice{TenantID: "t1", UserID: "u1\r\n", DeviceID: "d1", Transport: PushTransportFCMAndroid, Token: "tok"}},
+		{name: "control char in deviceId", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1\t", Transport: PushTransportFCMAndroid, Token: "tok"}},
+		{name: "control char in token", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Token: "tok\n"}},
+		{name: "control char in consentVersion", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Token: "tok", ConsentVersion: "v1\r\n"}},
+		{name: "platform exceeds VARCHAR(32)", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Platform: PushPlatform(strings.Repeat("p", 33)), Token: "tok"}},
+		{name: "locale exceeds VARCHAR(32)", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Locale: strings.Repeat("l", 33), Token: "tok"}},
+		{name: "timezone exceeds VARCHAR(64)", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, Timezone: strings.Repeat("z", 65), Token: "tok"}},
+		{name: "appVersion exceeds VARCHAR(64)", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, AppVersion: strings.Repeat("a", 65), Token: "tok"}},
+		{name: "consentVersion exceeds VARCHAR(64)", dev: PushDevice{TenantID: "t1", UserID: "u1", DeviceID: "d1", Transport: PushTransportFCMAndroid, ConsentVersion: strings.Repeat("c", 65), Token: "tok"}},
+	}
+	for _, tc := range badDevices {
+		t.Run("ValidatePushDevice/"+tc.name, func(t *testing.T) {
+			assert.ErrorIs(t, ValidatePushDevice(tc.dev), ErrInvalidPushSubscription)
+		})
+	}
+	// Exact DDL VARCHAR boundary lengths (32/64) and all 5 canonical transports pass
+	require.NoError(t, ValidatePushDevice(PushDevice{
+		TenantID:       "t1",
+		UserID:         "u1",
+		DeviceID:       "d-max-bounds",
+		Transport:      PushTransportFCMIOS,
+		Platform:       PushPlatform(strings.Repeat("p", 32)),
+		Token:          "fcm-ios-tok",
+		Locale:         strings.Repeat("l", 32),
+		Timezone:       strings.Repeat("z", 64),
+		AppVersion:     strings.Repeat("a", 64),
+		ConsentVersion: strings.Repeat("c", 64),
+	}))
 
 	// MemoryPushDeviceStore must fail fast on invalid P-256 keys and empty transport without persisting
 	store := NewMemoryPushDeviceStore()
@@ -1170,12 +1210,33 @@ func TestPushDispatcher_TimezonePrecedenceAndPerCallQuietHours(t *testing.T) {
 	// Falls through Invalid/Default_Zone -> device Asia/Kolkata (23:00 -> deferred)
 	assert.True(t, resBadDefault.Deferred)
 
+	// "Local" (Go stdlib host-OS keyword) is rejected as non-IANA and falls through cleanly
+	resLocalExplicit, err := dDefaultTZ.DispatchWithOptions(
+		context.Background(), "t1", "u-tz", PushPayload{Title: "LocalFallback"},
+		WithDispatchTimezone("Local"),
+	)
+	require.NoError(t, err)
+	assert.False(t, resLocalExplicit.Deferred)
+	assert.Equal(t, 2, resLocalExplicit.Sent)
+
+	dLocalDefault := NewPushDispatcher(store, nil, fcmSender,
+		WithPushQuietHours(qhOvernight),
+		WithPushRecipientTimezone("local"),
+		WithPushClock(func() time.Time { return now1730UTC }),
+	)
+	resLocalDefault, err := dLocalDefault.Dispatch(context.Background(), "t1", "u-tz", PushPayload{Title: "LocalDefaultFallback"})
+	require.NoError(t, err)
+	assert.True(t, resLocalDefault.Deferred)
+
 	// Unsorted custom PushDeviceStore still deterministically selects lexicographically smallest DeviceID with valid IANA TZ
+	// while skipping "Local" and short-circuiting larger DeviceIDs ("dev-m") once "dev-a" wins
 	unsorted := unsortedDeviceStore{
 		devices: []PushDevice{
 			{TenantID: "t1", UserID: "u-unsort", DeviceID: "dev-z", Transport: PushTransportFCMAndroid, Token: "tz", Timezone: "America/New_York"},
 			{TenantID: "t1", UserID: "u-unsort", DeviceID: "dev-0-bad", Transport: PushTransportFCMAndroid, Token: "t0", Timezone: "Not/A_Zone"},
+			{TenantID: "t1", UserID: "u-unsort", DeviceID: "dev-0-local", Transport: PushTransportFCMAndroid, Token: "tl", Timezone: "Local"},
 			{TenantID: "t1", UserID: "u-unsort", DeviceID: "dev-a", Transport: PushTransportFCMAndroid, Token: "ta", Timezone: "Asia/Kolkata"},
+			{TenantID: "t1", UserID: "u-unsort", DeviceID: "dev-m", Transport: PushTransportFCMAndroid, Token: "tm", Timezone: "America/New_York"},
 		},
 	}
 	dUnsorted := NewPushDispatcher(unsorted, nil, fcmSender,

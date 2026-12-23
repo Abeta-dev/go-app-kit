@@ -51,15 +51,69 @@ func makePushDeviceKey(tenantID, deviceID string) pushDeviceKey {
 	}
 }
 
-// ValidatePushDevice verifies required ownership identifiers and transport-specific
-// registration credentials, including RFC 8291 P-256 curve validation for PushTransportWebVAPID.
+const (
+	maxPushPlatformLen       = 32
+	maxPushLocaleLen         = 32
+	maxPushTimezoneLen       = 64
+	maxPushAppVersionLen     = 64
+	maxPushConsentVersionLen = 64
+)
+
+func isValidPushTransport(t PushTransport) bool {
+	switch t {
+	case PushTransportWebVAPID,
+		PushTransportFCMWeb,
+		PushTransportFCMAndroid,
+		PushTransportFCMIOS,
+		PushTransportAPNSIOS:
+		return true
+	default:
+		return false
+	}
+}
+
+func validatePushMetadataField(name, raw string, maxLen int) error {
+	if hasASCIIControl(raw) {
+		return fmt.Errorf("%w: %s contains control characters", ErrInvalidPushSubscription, name)
+	}
+	if maxLen > 0 && len(strings.TrimSpace(raw)) > maxLen {
+		return fmt.Errorf("%w: %s exceeds %d bytes", ErrInvalidPushSubscription, name, maxLen)
+	}
+	return nil
+}
+
+// ValidatePushDevice verifies required ownership identifiers, canonical PushTransport
+// membership, ASCII control-character hygiene, PostgreSQL DDL VARCHAR length ceilings
+// (platform/locale <= 32, timezone/appVersion/consentVersion <= 64), and transport-specific
+// credentials including RFC 8291 P-256 curve validation for PushTransportWebVAPID.
 func ValidatePushDevice(device PushDevice) error {
 	if strings.TrimSpace(device.TenantID) == "" || strings.TrimSpace(device.UserID) == "" || strings.TrimSpace(device.DeviceID) == "" {
 		return fmt.Errorf("%w: tenantId, userId, and deviceId are required", ErrInvalidPushSubscription)
 	}
+	fields := [...]struct {
+		name   string
+		value  string
+		maxLen int
+	}{
+		{"id", device.ID, 0},
+		{"tenantId", device.TenantID, 0},
+		{"userId", device.UserID, 0},
+		{"deviceId", device.DeviceID, 0},
+		{"transport", string(device.Transport), 0},
+		{"platform", string(device.Platform), maxPushPlatformLen},
+		{"locale", device.Locale, maxPushLocaleLen},
+		{"timezone", device.Timezone, maxPushTimezoneLen},
+		{"appVersion", device.AppVersion, maxPushAppVersionLen},
+		{"consentVersion", device.ConsentVersion, maxPushConsentVersionLen},
+	}
+	for _, f := range fields {
+		if err := validatePushMetadataField(f.name, f.value, f.maxLen); err != nil {
+			return err
+		}
+	}
 	transport := PushTransport(strings.TrimSpace(string(device.Transport)))
-	if transport == "" {
-		return fmt.Errorf("%w: transport is required", ErrInvalidPushSubscription)
+	if !isValidPushTransport(transport) {
+		return fmt.Errorf("%w: unsupported transport %q", ErrInvalidPushSubscription, transport)
 	}
 	if transport == PushTransportWebVAPID {
 		if device.WebPush == nil {
@@ -67,10 +121,22 @@ func ValidatePushDevice(device PushDevice) error {
 		}
 		return ValidateWebPushSubscription(*device.WebPush)
 	}
-	if strings.TrimSpace(device.Token) == "" {
-		return fmt.Errorf("%w: token is required for transport %q", ErrInvalidPushSubscription, transport)
+	if hasASCIIControl(device.Token) || strings.TrimSpace(device.Token) == "" {
+		return fmt.Errorf("%w: token is required and must not contain control characters for transport %q", ErrInvalidPushSubscription, transport)
 	}
 	return nil
+}
+
+func cloneWebPushSubscription(wp *WebPushSubscription) *WebPushSubscription {
+	if wp == nil {
+		return nil
+	}
+	cp := *wp
+	if cp.ExpirationTime != nil {
+		exp := *cp.ExpirationTime
+		cp.ExpirationTime = &exp
+	}
+	return &cp
 }
 
 // NormalizePushDevice validates device via ValidatePushDevice, trims all string fields
@@ -92,15 +158,11 @@ func NormalizePushDevice(device PushDevice) (PushDevice, error) {
 	device.AppVersion = strings.TrimSpace(device.AppVersion)
 	device.ConsentVersion = strings.TrimSpace(device.ConsentVersion)
 	if device.Transport == PushTransportWebVAPID {
-		wp := *device.WebPush
-		if wp.ExpirationTime != nil {
-			exp := *wp.ExpirationTime
-			wp.ExpirationTime = &exp
-		}
+		wp := cloneWebPushSubscription(device.WebPush)
 		wp.Endpoint = strings.TrimSpace(wp.Endpoint)
 		wp.Keys.P256DH = strings.TrimSpace(wp.Keys.P256DH)
 		wp.Keys.Auth = strings.TrimSpace(wp.Keys.Auth)
-		device.WebPush = &wp
+		device.WebPush = wp
 		device.Token = ""
 	} else {
 		device.WebPush = nil
@@ -109,14 +171,7 @@ func NormalizePushDevice(device PushDevice) (PushDevice, error) {
 }
 
 func clonePushDevice(dev PushDevice) PushDevice {
-	if dev.WebPush != nil {
-		wpCopy := *dev.WebPush
-		if wpCopy.ExpirationTime != nil {
-			exp := *wpCopy.ExpirationTime
-			wpCopy.ExpirationTime = &exp
-		}
-		dev.WebPush = &wpCopy
-	}
+	dev.WebPush = cloneWebPushSubscription(dev.WebPush)
 	return dev
 }
 
@@ -212,13 +267,13 @@ type PushDispatchResult struct {
 // PushDispatcher coordinates fan-out delivery across a user's active WebPush, FCM, and APNs devices,
 // enforcing recipient quiet hours and automatically pruning unregistered/expired devices.
 type PushDispatcher struct {
-	store       PushDeviceStore
-	webPush     *WebPushSender
-	fcm         *FCMSender
-	apns        *APNSSender
-	quietHours  *QuietHours
-	recipientTZ string
-	now         func() time.Time
+	store        PushDeviceStore
+	webPush      *WebPushSender
+	fcm          *FCMSender
+	apns         *APNSSender
+	quietHours   *QuietHours
+	recipientLoc *time.Location
+	now          func() time.Time
 }
 
 // PushDispatcherOption configures optional behavior on PushDispatcher.
@@ -249,10 +304,11 @@ func WithPushQuietHours(qh QuietHours) PushDispatcherOption {
 }
 
 // WithPushRecipientTimezone configures a default fallback recipient IANA timezone used when
-// no per-call WithDispatchTimezone override is provided.
+// no per-call WithDispatchTimezone override is provided. The location is pre-loaded once at
+// construction time (invalid identifiers and "Local" are ignored and fall through cleanly).
 func WithPushRecipientTimezone(tz string) PushDispatcherOption {
 	return func(d *PushDispatcher) {
-		d.recipientTZ = strings.TrimSpace(tz)
+		d.recipientLoc = loadIANALocation(tz)
 	}
 }
 
@@ -310,9 +366,10 @@ func (d *PushDispatcher) Dispatch(ctx context.Context, tenantID, userID string, 
 // within 0..23 remains a valid opt-out that disables quiet hours).
 //
 // Quiet-hours *time.Location resolution follows a strict deterministic precedence, skipping
-// invalid IANA identifiers rather than short-circuiting valid lower-precedence timezones:
+// invalid IANA identifiers (and Go's non-IANA "Local" keyword) rather than short-circuiting
+// valid lower-precedence timezones:
 //  1. Explicit per-call WithDispatchTimezone(tz) (trimmed, valid IANA)
-//  2. Dispatcher default WithPushRecipientTimezone(tz) (trimmed, valid IANA)
+//  2. Dispatcher default WithPushRecipientTimezone(tz) (pre-loaded valid IANA)
 //  3. Lexicographically smallest DeviceID whose trimmed device.Timezone is a valid IANA zone
 //  4. nil (handled by QuietHours.DefaultTimezone, then time.UTC)
 func (d *PushDispatcher) DispatchWithOptions(
@@ -342,7 +399,7 @@ func (d *PushDispatcher) DispatchWithOptions(
 	}
 
 	if shouldEvaluateQuietHours(effectiveQH, payload) {
-		loc := resolveDispatchLocation(explicitTZ, d.recipientTZ, devices)
+		loc := resolveDispatchLocation(explicitTZ, d.recipientLoc, devices)
 		now := d.now().UTC()
 		if effectiveQH.IsQuietIn(now, loc) {
 			until := effectiveQH.NextAllowedTimeIn(now, loc)
@@ -406,7 +463,7 @@ func shouldEvaluateQuietHours(qh *QuietHours, payload PushPayload) bool {
 
 func loadIANALocation(tz string) *time.Location {
 	clean := strings.TrimSpace(tz)
-	if clean == "" {
+	if clean == "" || strings.EqualFold(clean, "local") {
 		return nil
 	}
 	loc, err := time.LoadLocation(clean)
@@ -416,26 +473,27 @@ func loadIANALocation(tz string) *time.Location {
 	return loc
 }
 
-func resolveDispatchLocation(explicitTZ, defaultTZ string, devices []PushDevice) *time.Location {
+func resolveDispatchLocation(explicitTZ string, defaultLoc *time.Location, devices []PushDevice) *time.Location {
 	if loc := loadIANALocation(explicitTZ); loc != nil {
 		return loc
 	}
-	if loc := loadIANALocation(defaultTZ); loc != nil {
-		return loc
+	if defaultLoc != nil {
+		return defaultLoc
 	}
 	var (
 		bestDeviceID string
 		bestLoc      *time.Location
 	)
 	for i := range devices {
+		if bestLoc != nil && devices[i].DeviceID >= bestDeviceID {
+			continue
+		}
 		loc := loadIANALocation(devices[i].Timezone)
 		if loc == nil {
 			continue
 		}
-		if bestLoc == nil || devices[i].DeviceID < bestDeviceID {
-			bestDeviceID = devices[i].DeviceID
-			bestLoc = loc
-		}
+		bestDeviceID = devices[i].DeviceID
+		bestLoc = loc
 	}
 	return bestLoc
 }
