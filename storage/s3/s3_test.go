@@ -2059,6 +2059,18 @@ func TestStore_RFC5987_URLRewriter_R2_Ping_EnsureBucket_ZeroStatCopy(t *testing.
 			}
 		}
 
+		var nilStore *Store
+		if nilStore.SupportsPresignPost() {
+			t.Fatalf("expected nil *Store SupportsPresignPost() == false")
+		}
+		if _, err := nilStore.PresignPost(ctx, "docs/a.pdf", "application/pdf", 1, 1024, time.Minute); !errors.Is(err, storage.ErrUnsupportedOperation) {
+			t.Fatalf("expected ErrUnsupportedOperation from nil *Store.PresignPost, got %v", err)
+		}
+		var zeroStore Store
+		if zeroStore.SupportsPresignPost() {
+			t.Fatalf("expected zero-value Store SupportsPresignPost() == false")
+		}
+
 		r2Client, err := NewClient(ClientConfig{
 			Endpoint:        "acct123.r2.cloudflarestorage.com",
 			AccessKeyID:     "ak",
@@ -2074,6 +2086,12 @@ func TestStore_RFC5987_URLRewriter_R2_Ping_EnsureBucket_ZeroStatCopy(t *testing.
 		}
 		if r2Store.SupportsPresignPost() {
 			t.Fatalf("expected SupportsPresignPost() == false for Cloudflare R2")
+		}
+		if _, err := r2Store.PresignPost(ctx, "docs/a.pdf", "application/pdf", 1, 1024, time.Minute); !errors.Is(err, storage.ErrUnsupportedOperation) {
+			t.Fatalf("expected ErrUnsupportedOperation from R2 PresignPost, got %v", err)
+		}
+		if _, _, _, err := r2Store.PresignPostForm(ctx, "docs/a.pdf", "application/pdf", 1, 1024, time.Minute); !errors.Is(err, storage.ErrUnsupportedOperation) {
+			t.Fatalf("expected ErrUnsupportedOperation from R2 PresignPostForm, got %v", err)
 		}
 
 		minioStore, _ := NewStore(client, "media")

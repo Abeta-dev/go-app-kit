@@ -233,10 +233,14 @@ func (s *Store) DefaultCacheControl() string {
 }
 
 // SupportsPresignPost reports whether the Store's configured S3 endpoint supports
-// SigV4 presigned POST policies. Returns false for Cloudflare R2 endpoints
-// (*.r2.cloudflarestorage.com), where callers should use PresignPutWithOptions or
-// PresignPutWithLength instead, and true for AWS S3, MinIO, and other S3 endpoints.
+// SigV4 presigned POST policies. Returns false for nil/uninitialized receivers and
+// Cloudflare R2 endpoints (*.r2.cloudflarestorage.com), where callers should use
+// PresignPutWithOptions or PresignPutWithLength instead, and true for AWS S3, MinIO,
+// and other S3 endpoints.
 func (s *Store) SupportsPresignPost() bool {
+	if s == nil || s.api == nil {
+		return false
+	}
 	u := s.api.EndpointURL()
 	if u == nil {
 		return true

@@ -55,7 +55,10 @@ type RuntimeSettingsStore struct {
 	now func() time.Time
 }
 
-var _ runtimesettings.Source = (*RuntimeSettingsStore)(nil)
+var (
+	_ runtimesettings.Source         = (*RuntimeSettingsStore)(nil)
+	_ runtimesettings.WritableSource = (*RuntimeSettingsStore)(nil)
+)
 
 // RuntimeSettingsOption configures a RuntimeSettingsStore.
 type RuntimeSettingsOption func(*RuntimeSettingsStore)

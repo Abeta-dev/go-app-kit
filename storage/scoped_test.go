@@ -1151,7 +1151,8 @@ func TestScopedStore_SupportsPresignPost(t *testing.T) {
 		t.Fatal("S3-capable ScopedStore must report SupportsPresignPost() == true")
 	}
 
-	// Explicit SupportsPresignPost() == false overrides PostPresigner (e.g. Cloudflare R2).
+	// Explicit SupportsPresignPost() == false overrides PostPresigner (e.g. Cloudflare R2)
+	// on both capability probing and PresignPost execution (fail closed with ErrUnsupportedOperation).
 	r2Scoped, err := storage.NewScopedStore(
 		&postSupportCapableStore{richPresignStore: richPub, supported: false},
 		&postSupportCapableStore{richPresignStore: richPriv, supported: false},
@@ -1161,6 +1162,12 @@ func TestScopedStore_SupportsPresignPost(t *testing.T) {
 	}
 	if r2Scoped.SupportsPresignPost() {
 		t.Fatal("R2-backed ScopedStore must report SupportsPresignPost() == false")
+	}
+	if _, err := r2Scoped.PresignPost(context.Background(), "private/doc.pdf", "application/pdf", 1, 1024, time.Minute); !errors.Is(err, storage.ErrUnsupportedOperation) {
+		t.Fatalf("R2-backed ScopedStore.PresignPost must return ErrUnsupportedOperation, got %v", err)
+	}
+	if _, err := r2Scoped.PresignPost(context.Background(), "public/doc.pdf", "application/pdf", 1, 1024, time.Minute); !errors.Is(err, storage.ErrUnsupportedOperation) {
+		t.Fatalf("R2-backed public ScopedStore.PresignPost must return ErrUnsupportedOperation, got %v", err)
 	}
 
 	// Probe reporting true without PostPresigner/rawPostPresigner still fails closed.

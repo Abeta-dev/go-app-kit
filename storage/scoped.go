@@ -391,8 +391,9 @@ func (s *ScopedStore) SupportsPresignPost() bool {
 }
 
 // PresignPost validates the key scope and TTL and delegates policy-constrained presigned POST form
-// creation to the matching Store when it implements PostPresigner (or the compatible structural
-// bridge for optional submodules), or returns ErrUnsupportedOperation.
+// creation to the matching Store when it supports POST policies (failing closed with
+// ErrUnsupportedOperation when the backing Store reports SupportsPresignPost() == false, such as
+// Cloudflare R2, or does not implement PostPresigner / the compatible structural bridge).
 func (s *ScopedStore) PresignPost(ctx context.Context, key, contentType string, minBytes, maxBytes int64, ttl time.Duration) (PresignedPost, error) {
 	if err := ctx.Err(); err != nil {
 		return PresignedPost{}, err
@@ -403,6 +404,9 @@ func (s *ScopedStore) PresignPost(ctx context.Context, key, contentType string, 
 	}
 	if ttl <= 0 {
 		return PresignedPost{}, ErrInvalidExpiry
+	}
+	if checker, ok := target.(presignPostSupportChecker); ok && !checker.SupportsPresignPost() {
+		return PresignedPost{}, ErrUnsupportedOperation
 	}
 	if poster, ok := target.(PostPresigner); ok {
 		return poster.PresignPost(ctx, key, contentType, minBytes, maxBytes, ttl)

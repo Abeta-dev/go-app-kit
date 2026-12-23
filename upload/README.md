@@ -64,6 +64,8 @@ func mapStorageErr(err error) error {
 	switch {
 	case errors.Is(err, storage.ErrObjectNotFound):
 		return upload.ErrNotFound
+	case errors.Is(err, storage.ErrObjectTooLarge):
+		return upload.ErrSizeExceeded
 	case errors.Is(err, storage.ErrChecksumMismatch):
 		return upload.ErrHashMismatch
 	case errors.Is(err, storage.ErrUnsupportedOperation):

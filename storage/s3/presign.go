@@ -252,7 +252,9 @@ func buildPostPolicy(bucket, key, contentType string, minBytes, maxBytes int64, 
 // (bounded by maxObjectBytes).
 //
 // Cloudflare R2 compatibility: Cloudflare R2 does NOT support S3 Presigned POST
-// (PresignedPostPolicy). For Cloudflare R2 uploads, use PresignPutWithLength instead.
+// (PresignedPostPolicy). Calling PresignPost on an R2 endpoint (or nil/uninitialized
+// Store where SupportsPresignPost() == false) fails closed with
+// storage.ErrUnsupportedOperation; use PresignPutWithOptions or PresignPutWithLength instead.
 //
 // Clock parity: minio-go always stamps SigV4 x-amz-date using wall-clock time.Now().UTC().
 // Leave WithClock unset in production so policy expiration and ExpiresAt match the SigV4
@@ -260,6 +262,9 @@ func buildPostPolicy(bucket, key, contentType string, minBytes, maxBytes int64, 
 func (s *Store) PresignPost(ctx context.Context, key, contentType string, minBytes, maxBytes int64, ttl time.Duration) (PresignedPost, error) {
 	if err := ctx.Err(); err != nil {
 		return PresignedPost{}, err
+	}
+	if !s.SupportsPresignPost() {
+		return PresignedPost{}, storage.ErrUnsupportedOperation
 	}
 	if err := storage.ValidateKey(key); err != nil {
 		return PresignedPost{}, err
