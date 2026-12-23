@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- mongo: Added optional UTC time-range bounds (`From`, `To`, `ErrInvalidTimeRange`) and safe case-insensitive literal substring search (`Query`, `MaxAuditQueryLength`, `ErrInvalidAuditQuery`, escaped with `regexp.QuoteMeta` across `action`, `actor_id`, `entity_type`, and `entity_id` with length/UTF-8/NUL bounds) to `AuditFilter` in `AuditStore.ListFiltered`; added `WithTimeout` (client-level `SetTimeout`, failing closed with `ErrInvalidConnectOption` on non-positive durations) and `WithNilSliceAsEmpty` (`BSONOptions.NilSliceAsEmpty`) options to `Connect`; and added the atomic `PoolClearedTotal` counter on `PoolMetrics` tracking `event.ConnectionPoolCleared` in `MetricsMonitor`.
+
+### Fixed
+- storage: Guarded nil and uninitialized `*ScopedStore` receivers fail-closed in `ScopeForKey` (returning `ErrNilStore` across `ScopeForKey`, `Put`, `Get`, `Head`, `Delete`, `PresignGet`, `PresignPut`, `PresignGetWithOptions`, `PresignPutWithLength`, `PresignPutWithOptions`, `PresignPost`, `PublicURL`, and `Promote`, while `SupportsPresignPost` returns `false`) instead of panicking on nil dereference.
+
+### Changed
+- dependencies: Updated submodule root dependency pins in `mongo/go.mod` and `storage/s3/go.mod` from `github.com/abeta-dev/go-app-kit v0.22.0` to `v0.23.0` with zero `replace` directives.
+
 ## [0.23.0] - 2026-12-23
 
 ### Added

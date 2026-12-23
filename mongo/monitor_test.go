@@ -28,7 +28,7 @@ func TestMetricsMonitorDefaultsAndOptions(t *testing.T) {
 	if pmNil := nilMon.PoolMonitor(); pmNil == nil || pmNil.Event != nil {
 		t.Fatalf("nil PoolMonitor must return non-nil no-op monitor: %+v", pmNil)
 	}
-	if snapNil := nilMon.Snapshot(); len(snapNil.Commands) != 0 || snapNil.Started != 0 {
+	if snapNil := nilMon.Snapshot(); len(snapNil.Commands) != 0 || snapNil.Started != 0 || snapNil.Pool.PoolClearedTotal != 0 {
 		t.Fatalf("nil Snapshot must return empty snapshot: %+v", snapNil)
 	}
 
@@ -182,9 +182,13 @@ func TestMetricsMonitorPoolLifecycle(t *testing.T) {
 	pm.Event(&event.PoolEvent{Type: event.ConnectionCheckOutStarted, Address: "127.0.0.1:27017"})
 	pm.Event(&event.PoolEvent{Type: event.ConnectionCheckOutFailed, Address: "127.0.0.1:27017", Duration: 7 * time.Millisecond})
 
+	// ConnectionPoolCleared increments PoolClearedTotal without corrupting gauges.
+	pm.Event(&event.PoolEvent{Type: event.ConnectionPoolCleared, Address: "127.0.0.1:27017"})
+	pm.Event(&event.PoolEvent{Type: event.ConnectionPoolCleared, Address: "127.0.0.1:27017", Interruption: true})
+
 	snap = m.Snapshot()
 	if snap.Pool.Created != 3 || snap.Pool.Closed != 3 || snap.Pool.InUse != 0 || snap.Pool.Available != 0 ||
-		snap.Pool.WaitCount != 2 || snap.Pool.CheckOutFailed != 1 ||
+		snap.Pool.WaitCount != 2 || snap.Pool.CheckOutFailed != 1 || snap.Pool.PoolClearedTotal != 2 ||
 		snap.Pool.WaitDurationNanos != int64(12*time.Millisecond) {
 		t.Fatalf("after tracked pool lifecycle: %+v", snap.Pool)
 	}
@@ -256,6 +260,7 @@ func TestMetricsMonitorConcurrentRace(t *testing.T) {
 				pm.Event(&event.PoolEvent{Type: event.ConnectionCheckedOut, Address: "a:27017", ConnectionID: connID, Duration: time.Millisecond})
 				pm.Event(&event.PoolEvent{Type: event.ConnectionCheckedIn, Address: "a:27017", ConnectionID: connID})
 				pm.Event(&event.PoolEvent{Type: event.ConnectionClosed, Address: "a:27017", ConnectionID: connID})
+				pm.Event(&event.PoolEvent{Type: event.ConnectionPoolCleared, Address: "a:27017"})
 				_ = m.Snapshot()
 			}
 		}(int64(g))
@@ -266,7 +271,7 @@ func TestMetricsMonitorConcurrentRace(t *testing.T) {
 	if snap.Started != 400 || snap.Succeeded != 320 || snap.Failed != 80 {
 		t.Fatalf("concurrent command totals: %+v", snap)
 	}
-	if snap.Pool.Created != 400 || snap.Pool.Closed != 400 || snap.Pool.InUse != 0 || snap.Pool.Available != 0 || snap.Pool.WaitCount != 400 {
+	if snap.Pool.Created != 400 || snap.Pool.Closed != 400 || snap.Pool.InUse != 0 || snap.Pool.Available != 0 || snap.Pool.WaitCount != 400 || snap.Pool.PoolClearedTotal != 400 {
 		t.Fatalf("concurrent pool totals: %+v", snap.Pool)
 	}
 }

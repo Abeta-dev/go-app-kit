@@ -71,6 +71,12 @@ func TestConnectValidationAndOptions(t *testing.T) {
 	if _, err := Connect(ctx, "mongodb://127.0.0.1:27017", WithConnectTimeout(-time.Second)); !errors.Is(err, ErrInvalidConnectOption) {
 		t.Fatalf("negative timeout: %v", err)
 	}
+	if _, err := Connect(ctx, "mongodb://127.0.0.1:27017", WithTimeout(0)); !errors.Is(err, ErrInvalidConnectOption) {
+		t.Fatalf("zero client timeout: %v", err)
+	}
+	if _, err := Connect(ctx, "mongodb://127.0.0.1:27017", WithTimeout(-time.Second)); !errors.Is(err, ErrInvalidConnectOption) {
+		t.Fatalf("negative client timeout: %v", err)
+	}
 	if _, err := Connect(ctx, "mongodb://127.0.0.1:27017", WithMaxPoolSize(5), WithMinPoolSize(10)); !errors.Is(err, ErrInvalidConnectOption) {
 		t.Fatalf("min > max pool size: %v", err)
 	}
@@ -114,6 +120,8 @@ func TestConnectValidationAndOptions(t *testing.T) {
 		WithMaxPoolSize(32),
 		WithMinPoolSize(4),
 		WithConnectTimeout(3*time.Second),
+		WithTimeout(8*time.Second),
+		WithNilSliceAsEmpty(true),
 		WithServerAPI(nil),
 		WithServerAPI(options.ServerAPI(options.ServerAPIVersion1).SetStrict(true)),
 		WithMonitor(nil),
@@ -146,6 +154,40 @@ func TestConnectValidationAndOptions(t *testing.T) {
 	}
 	if uriOpts.Monitor != nil || uriOpts.PoolMonitor != nil {
 		t.Fatal("monitors must remain nil when unset")
+	}
+	if uriOpts.Timeout != nil {
+		t.Fatalf("Timeout must remain nil when omitted from both URI and options: %v", uriOpts.Timeout)
+	}
+	if uriOpts.BSONOptions != nil {
+		t.Fatalf("BSONOptions must remain nil when WithNilSliceAsEmpty is omitted: %+v", uriOpts.BSONOptions)
+	}
+
+	// buildClientOptions applies WithTimeout and WithNilSliceAsEmpty cleanly (both true and false).
+	cfgTrue := connectConfig{
+		connectTimeout: DefaultConnectTimeout,
+		maxPoolSize:    DefaultMaxPoolSize,
+	}
+	WithTimeout(6 * time.Second)(&cfgTrue)
+	WithNilSliceAsEmpty(true)(&cfgTrue)
+	optsTrue, err := buildClientOptions("mongodb://127.0.0.1:27017", cfgTrue)
+	if err != nil {
+		t.Fatalf("buildClientOptions(true): %v", err)
+	}
+	if optsTrue.Timeout == nil || *optsTrue.Timeout != 6*time.Second {
+		t.Fatalf("WithTimeout not applied: %v", optsTrue.Timeout)
+	}
+	if optsTrue.BSONOptions == nil || !optsTrue.BSONOptions.NilSliceAsEmpty {
+		t.Fatalf("WithNilSliceAsEmpty(true) not applied: %+v", optsTrue.BSONOptions)
+	}
+
+	cfgFalse := cfgTrue
+	WithNilSliceAsEmpty(false)(&cfgFalse)
+	optsFalse, err := buildClientOptions("mongodb://127.0.0.1:27017", cfgFalse)
+	if err != nil {
+		t.Fatalf("buildClientOptions(false): %v", err)
+	}
+	if optsFalse.BSONOptions == nil || optsFalse.BSONOptions.NilSliceAsEmpty {
+		t.Fatalf("WithNilSliceAsEmpty(false) must override to false: %+v", optsFalse.BSONOptions)
 	}
 
 	// Connect with ping enabled: deadline-less ctx receives bounded ConnectTimeout deadline.

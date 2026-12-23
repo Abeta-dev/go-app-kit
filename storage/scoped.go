@@ -39,7 +39,8 @@ var (
 	// ErrScopeViolation is returned when an object key falls outside the configured
 	// public/private scope prefixes or when PublicURL is requested for a non-public key.
 	ErrScopeViolation = errors.New("storage: object key violates configured scope prefix")
-	// ErrNilStore is returned when NewScopedStore receives a nil public or private Store.
+	// ErrNilStore is returned when NewScopedStore receives a nil public or private Store,
+	// or when a method is invoked on a nil or uninitialized ScopedStore.
 	ErrNilStore = errors.New("storage: public and private backing stores must not be nil")
 	// ErrInvalidScopePrefix is returned when a configured scope prefix is empty or fails key hygiene.
 	ErrInvalidScopePrefix = errors.New("storage: invalid scope prefix")
@@ -191,7 +192,11 @@ func inferStoreMaxObjectBytes(store Store) int64 {
 
 // ScopeForKey validates key and returns the owning Scope (ScopePublic or ScopePrivate),
 // or ErrScopeViolation if key falls outside both configured prefixes.
+// A nil or uninitialized ScopedStore fails closed with ErrNilStore.
 func (s *ScopedStore) ScopeForKey(key string) (Scope, error) {
+	if s == nil || s.publicStore == nil || s.privateStore == nil || s.publicPrefix == "" || s.privatePrefix == "" {
+		return "", ErrNilStore
+	}
 	if err := ValidateKey(key); err != nil {
 		return "", err
 	}
