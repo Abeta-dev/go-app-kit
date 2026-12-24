@@ -214,6 +214,8 @@ func main() {
         BackoffMax:   30 * time.Second,
         // Optional BackoffFunc overrides BackoffWithJitter when non-nil (negative durations clamp to 0):
         // BackoffFunc: func(attempt int) time.Duration { ... },
+        // Optional Now injects a custom or deterministic clock (pair with WithMemoryClock in tests):
+        // Now: clockFn,
         Concurrency:  4, // 4 parallel worker goroutines with FOR UPDATE SKIP LOCKED
         RelayStore:   outboxStore,
         Publisher: outbox.PublisherFunc(func(ctx context.Context, e outbox.Event) error {

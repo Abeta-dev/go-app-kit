@@ -849,3 +849,349 @@ func TestRelay_BackoffFunc_CustomScheduleNegativeClampingAndNilDefault(t *testin
 	assert.Equal(t, 1, count)
 	assert.False(t, calledOnTerminal, "BackoffFunc must not be invoked on terminal dead-letter failures")
 }
+
+func TestRelay_InjectedClock_DeterministicPastClock(t *testing.T) {
+	ctx := context.Background()
+
+	type fakeClock struct {
+		mu  sync.Mutex
+		now time.Time
+	}
+	newClock := func(start time.Time) *fakeClock {
+		return &fakeClock{now: start}
+	}
+	nowFn := func(c *fakeClock) func() time.Time {
+		return func() time.Time {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return c.now
+		}
+	}
+	advance := func(c *fakeClock, d time.Duration) time.Time {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.now = c.now.Add(d)
+		return c.now
+	}
+
+	t.Run("publishes with shared past fake clock and bounds PublishTimeout relatively", func(t *testing.T) {
+		baseTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		clk := newClock(baseTime)
+		clock := nowFn(clk)
+
+		store := outbox.NewMemoryStore(
+			outbox.WithMemoryLeaseDuration(30*time.Second),
+			outbox.WithMemoryClock(clock),
+		)
+
+		evt := outbox.Event{
+			AggregateType: "Order",
+			AggregateID:   "ORD-CLK-1",
+			EventType:     "OrderCreated",
+			Payload:       []byte(`{"ok":true}`),
+			MaxRetries:    3,
+		}
+		require.NoError(t, store.Enqueue(ctx, evt))
+
+		var observedRemaining time.Duration
+		var observedCtxErr error
+		relay, err := outbox.NewRelay(outbox.RelayConfig{
+			RelayStore:     store,
+			PublishTimeout: 2 * time.Second,
+			Now:            clock,
+			Publisher: outbox.PublisherFunc(func(pubCtx context.Context, _ outbox.Event) error {
+				observedCtxErr = pubCtx.Err()
+				deadline, ok := pubCtx.Deadline()
+				require.True(t, ok, "publish context must have a deadline")
+				observedRemaining = time.Until(deadline)
+				return nil
+			}),
+		})
+		require.NoError(t, err)
+
+		count, err := relay.ProcessBatch(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 1, count, "event leased under past fake clock must publish instead of skipping as expired")
+		assert.NoError(t, observedCtxErr, "publish context must not expire immediately when injected clock is in the past")
+		assert.Greater(t, observedRemaining, 500*time.Millisecond, "relative publish timeout should remain near 2s")
+		assert.LessOrEqual(t, observedRemaining, 2100*time.Millisecond)
+
+		stored := store.Events()
+		require.Len(t, stored, 1)
+		assert.Equal(t, outbox.StatusPublished, stored[0].Status)
+		require.NotNil(t, stored[0].PublishedAt)
+		assert.True(t, stored[0].PublishedAt.Equal(baseTime))
+	})
+
+	t.Run("caps publish context by remaining lease duration and handles nil LockedUntil with injected clock", func(t *testing.T) {
+		baseTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		clk := newClock(baseTime)
+		clock := nowFn(clk)
+
+		shortExpiry := baseTime.Add(90 * time.Millisecond)
+		evShort := outbox.Event{
+			ID:          uuid.New(),
+			EventType:   "ShortLease",
+			LockedUntil: &shortExpiry,
+			MaxRetries:  3,
+		}
+		evNoLease := outbox.Event{
+			ID:          uuid.New(),
+			EventType:   "NoLease",
+			LockedUntil: nil,
+			MaxRetries:  3,
+		}
+
+		store := &nilLeaseStore{events: []outbox.Event{evShort, evNoLease}}
+		observed := make(map[uuid.UUID]time.Duration, 2)
+		relay, err := outbox.NewRelay(outbox.RelayConfig{
+			RelayStore:     store,
+			PublishTimeout: 4 * time.Second,
+			LeaseDuration:  30 * time.Second,
+			Now:            clock,
+			Publisher: outbox.PublisherFunc(func(pubCtx context.Context, e outbox.Event) error {
+				deadline, ok := pubCtx.Deadline()
+				require.True(t, ok)
+				observed[e.ID] = time.Until(deadline)
+				return nil
+			}),
+		})
+		require.NoError(t, err)
+
+		count, err := relay.ProcessBatch(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 2, count)
+		assert.Greater(t, observed[evShort.ID], time.Duration(0))
+		assert.LessOrEqual(t, observed[evShort.ID], 250*time.Millisecond, "remaining lease (90ms) must cap PublishTimeout (4s)")
+		assert.Greater(t, observed[evNoLease.ID], 2*time.Second, "nil LockedUntil must retain full PublishTimeout")
+		assert.LessOrEqual(t, observed[evNoLease.ID], 4100*time.Millisecond)
+	})
+
+	t.Run("computes nextRetry and zero-until deferral from injected clock normalized to UTC", func(t *testing.T) {
+		ist := time.FixedZone("IST", 5*3600+30*60)
+		baseLocal := time.Date(2020, 1, 1, 5, 30, 0, 0, ist) // 2020-01-01T00:00:00Z
+		clk := newClock(baseLocal)
+		clock := nowFn(clk)
+
+		store := outbox.NewMemoryStore(
+			outbox.WithMemoryLeaseDuration(30*time.Second),
+			outbox.WithMemoryClock(clock),
+		)
+
+		failEvt := outbox.Event{
+			AggregateType: "Order",
+			AggregateID:   "ORD-FAIL",
+			EventType:     "OrderCreated",
+			Payload:       []byte(`{"kind":"fail"}`),
+			MaxRetries:    5,
+		}
+		deferEvt := outbox.Event{
+			AggregateType: "Order",
+			AggregateID:   "ORD-DEFER",
+			EventType:     "OrderCreated",
+			Payload:       []byte(`{"kind":"defer"}`),
+			MaxRetries:    5,
+		}
+		require.NoError(t, store.Enqueue(ctx, failEvt))
+		require.NoError(t, store.Enqueue(ctx, deferEvt))
+
+		relay, err := outbox.NewRelay(outbox.RelayConfig{
+			RelayStore:  store,
+			BackoffBase: 10 * time.Second,
+			BackoffMax:  1 * time.Minute,
+			BackoffFunc: func(int) time.Duration { return 45 * time.Second },
+			Now:         clock,
+			Publisher: outbox.PublisherFunc(func(_ context.Context, e outbox.Event) error {
+				if e.AggregateID == "ORD-FAIL" {
+					// Advance clock during publish to verify failure timestamp reads post-publish clock.
+					advance(clk, 2*time.Second)
+					return errors.New("broker unavailable")
+				}
+				return outbox.DeferUntil(time.Time{}, "rate limit")
+			}),
+		})
+		require.NoError(t, err)
+
+		count, err := relay.ProcessBatch(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 2, count)
+
+		wantFailRetry := time.Date(2020, 1, 1, 0, 0, 47, 0, time.UTC) // 00:00:02Z + 45s
+		wantDeferAt := time.Date(2020, 1, 1, 0, 0, 12, 0, time.UTC)   // 00:00:02Z + 10s BackoffBase
+		events := store.Events()
+		require.Len(t, events, 2)
+		for _, ev := range events {
+			assert.Equal(t, outbox.StatusPending, ev.Status)
+			assert.Equal(t, time.UTC, ev.NextRetryAt.Location())
+			switch ev.AggregateID {
+			case "ORD-FAIL":
+				assert.Equal(t, 1, ev.RetryCount)
+				assert.True(t, ev.NextRetryAt.Equal(wantFailRetry), "got %v, want %v", ev.NextRetryAt, wantFailRetry)
+			case "ORD-DEFER":
+				assert.Equal(t, 0, ev.RetryCount)
+				assert.Equal(t, "rate limit", ev.LastError)
+				assert.True(t, ev.NextRetryAt.Equal(wantDeferAt), "got %v, want %v", ev.NextRetryAt, wantDeferAt)
+			}
+		}
+
+		// Advancing clock to 00:00:11Z leaves both events not yet due; at 00:00:12Z only ORD-DEFER is due.
+		advance(clk, 9*time.Second) // 00:00:11Z
+		batch, err := store.FetchPendingBatch(ctx, 10)
+		require.NoError(t, err)
+		assert.Empty(t, batch)
+
+		advance(clk, 1*time.Second) // 00:00:12Z
+		batch, err = store.FetchPendingBatch(ctx, 10)
+		require.NoError(t, err)
+		require.Len(t, batch, 1)
+		assert.Equal(t, "ORD-DEFER", batch[0].AggregateID)
+	})
+
+	t.Run("skips event when injected clock reaches or passes LockedUntil", func(t *testing.T) {
+		baseTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		clk := newClock(baseTime)
+		clock := nowFn(clk)
+
+		expiry := baseTime.Add(30 * time.Second)
+		ev := outbox.Event{
+			ID:          uuid.New(),
+			EventType:   "LeaseCheck",
+			LockedUntil: &expiry,
+			MaxRetries:  3,
+		}
+		store := &nilLeaseStore{events: []outbox.Event{ev}}
+
+		var published atomic.Int32
+		relay, err := outbox.NewRelay(outbox.RelayConfig{
+			RelayStore: store,
+			Now:        clock,
+			Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+				published.Add(1)
+				return nil
+			}),
+		})
+		require.NoError(t, err)
+
+		// Exact boundary (now == LockedUntil): lease is expired (!LockedUntil.After(now)).
+		advance(clk, 30*time.Second)
+		count, err := relay.ProcessBatch(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 0, count)
+		assert.Equal(t, int32(0), published.Load())
+
+		// Strictly past LockedUntil: still skipped.
+		advance(clk, 5*time.Second)
+		count, err = relay.ProcessBatch(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 0, count)
+		assert.Equal(t, int32(0), published.Load())
+	})
+
+	t.Run("releaseEventsOnShutdown uses injected clock so events remain immediately eligible", func(t *testing.T) {
+		baseTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		clk := newClock(baseTime)
+		clock := nowFn(clk)
+
+		store := outbox.NewMemoryStore(
+			outbox.WithMemoryLeaseDuration(30*time.Second),
+			outbox.WithMemoryClock(clock),
+		)
+		for i := range 2 {
+			require.NoError(t, store.Enqueue(ctx, outbox.Event{
+				AggregateType: "Order",
+				AggregateID:   "ORD-SHUT-CLK-" + string(rune('1'+i)),
+				EventType:     "OrderPaid",
+				Payload:       []byte(`{"ok":true}`),
+				MaxRetries:    1,
+			}))
+		}
+
+		shutCtx, shutCancel := context.WithCancel(ctx)
+		shutRelay, err := outbox.NewRelay(outbox.RelayConfig{
+			RelayStore: store,
+			Now:        clock,
+			Publisher: outbox.PublisherFunc(func(pubCtx context.Context, _ outbox.Event) error {
+				shutCancel()
+				<-pubCtx.Done()
+				return pubCtx.Err()
+			}),
+		})
+		require.NoError(t, err)
+
+		processed, err := shutRelay.ProcessBatch(shutCtx)
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 0, processed)
+
+		for _, ev := range store.Events() {
+			assert.Equal(t, outbox.StatusPending, ev.Status)
+			assert.Equal(t, 0, ev.RetryCount)
+			assert.Nil(t, ev.LeaseToken)
+			assert.True(t, ev.NextRetryAt.Equal(baseTime), "shutdown release NextRetryAt=%v must match injected clock %v", ev.NextRetryAt, baseTime)
+		}
+
+		// Subsequent relay at the exact same fake clock immediately picks up and publishes both released events.
+		recoveryRelay, err := outbox.NewRelay(outbox.RelayConfig{
+			RelayStore: store,
+			Now:        clock,
+			Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+				return nil
+			}),
+		})
+		require.NoError(t, err)
+
+		recovered, err := recoveryRelay.ProcessBatch(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 2, recovered)
+		for _, ev := range store.Events() {
+			assert.Equal(t, outbox.StatusPublished, ev.Status)
+		}
+	})
+
+	t.Run("concurrent workers with thread-safe injected clock under race detector", func(t *testing.T) {
+		baseTime := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		clk := newClock(baseTime)
+		clock := nowFn(clk)
+
+		store := outbox.NewMemoryStore(
+			outbox.WithMemoryLeaseDuration(30*time.Second),
+			outbox.WithMemoryClock(clock),
+		)
+
+		const total = 12
+		for i := range total {
+			require.NoError(t, store.Enqueue(ctx, outbox.Event{
+				AggregateType: "Order",
+				AggregateID:   "ORD-RACE-" + string(rune('A'+i)),
+				EventType:     "OrderCreated",
+				Payload:       []byte(`{"n":1}`),
+				MaxRetries:    3,
+			}))
+		}
+
+		runCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+
+		var published atomic.Int32
+		relay, err := outbox.NewRelay(outbox.RelayConfig{
+			RelayStore:   store,
+			BatchSize:    4,
+			PollInterval: 5 * time.Millisecond,
+			Concurrency:  4,
+			Now:          clock,
+			Publisher: outbox.PublisherFunc(func(context.Context, outbox.Event) error {
+				if published.Add(1) == total {
+					cancel()
+				}
+				return nil
+			}),
+		})
+		require.NoError(t, err)
+
+		err = relay.Start(runCtx)
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, int32(total), published.Load())
+		for _, ev := range store.Events() {
+			assert.Equal(t, outbox.StatusPublished, ev.Status)
+		}
+	})
+}

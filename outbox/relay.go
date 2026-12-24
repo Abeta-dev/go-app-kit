@@ -41,6 +41,7 @@ type RelayConfig struct {
 	BackoffBase    time.Duration
 	BackoffMax     time.Duration
 	BackoffFunc    func(attempt int) time.Duration // Optional custom retry backoff schedule; receives 0-based attempt (RetryCount before increment), clamps negative durations to 0 and extreme durations to 30 days, recovers panics by falling back to BackoffWithJitter, and must be safe for concurrent calls when Concurrency > 1; defaults to BackoffWithJitter when nil
+	Now            func() time.Time                // Optional clock source for deterministic tests and custom time providers; must be safe for concurrent calls when Concurrency > 1; defaults to time.Now when nil
 	Concurrency    int                             // Number of parallel poller worker goroutines (default: 1)
 	RelayStore     RelayStore                      // Driver-agnostic outbox persistence adapter
 	Publisher      Publisher
@@ -116,12 +117,33 @@ func NewRelay(cfg RelayConfig) (*Relay, error) {
 	return &Relay{cfg: cfg}, nil
 }
 
-func (r *Relay) publishWithRecovery(ctx context.Context, event Event) (pubErr error) {
-	deadline := time.Now().Add(r.cfg.PublishTimeout)
-	if event.LockedUntil != nil && event.LockedUntil.Before(deadline) {
-		deadline = *event.LockedUntil
+func (r *Relay) now() time.Time {
+	if r.cfg.Now != nil {
+		return r.cfg.Now()
 	}
-	pubCtx, cancel := context.WithDeadline(ctx, deadline)
+	return time.Now()
+}
+
+func (r *Relay) publishContext(ctx context.Context, event Event, now time.Time) (context.Context, context.CancelFunc) {
+	if r.cfg.Now == nil {
+		deadline := now.Add(r.cfg.PublishTimeout)
+		if event.LockedUntil != nil && event.LockedUntil.Before(deadline) {
+			deadline = *event.LockedUntil
+		}
+		return context.WithDeadline(ctx, deadline)
+	}
+
+	timeout := r.cfg.PublishTimeout
+	if event.LockedUntil != nil {
+		if remaining := event.LockedUntil.Sub(now); remaining < timeout {
+			timeout = remaining
+		}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
+
+func (r *Relay) publishWithRecovery(ctx context.Context, event Event, now time.Time) (pubErr error) {
+	pubCtx, cancel := r.publishContext(ctx, event, now)
 	defer cancel()
 
 	defer func() {
@@ -135,7 +157,7 @@ func (r *Relay) publishWithRecovery(ctx context.Context, event Event) (pubErr er
 
 func (r *Relay) handleDeferral(ctx context.Context, event Event, until time.Time, reason string) error {
 	if until.IsZero() {
-		until = time.Now().UTC().Add(r.cfg.BackoffBase)
+		until = r.now().UTC().Add(r.cfg.BackoffBase)
 	}
 	if reason == "" {
 		reason = ErrDeferred.Error()
@@ -195,7 +217,7 @@ func (r *Relay) handlePublishFailure(ctx context.Context, event Event, pubErr er
 	if !finalFail {
 		backoff = r.computeBackoff(event.RetryCount)
 	}
-	nextRetry := time.Now().UTC().Add(backoff)
+	nextRetry := r.now().UTC().Add(backoff)
 
 	r.cfg.Logger.Warn("outbox event publish failed",
 		"id", event.ID,
@@ -229,7 +251,7 @@ func (r *Relay) releaseEventsOnShutdown(ctx context.Context, events []Event) err
 	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultPersistTimeout)
 	defer cancel()
 
-	now := time.Now().UTC()
+	now := r.now().UTC()
 	var relErr error
 	for _, ev := range events {
 		var err error
@@ -276,13 +298,14 @@ func (r *Relay) ProcessBatch(ctx context.Context) (int, error) {
 			return processedCount, errors.Join(batchErr, relErr, ctxErr)
 		}
 
+		now := r.now()
 		// Bound event publish context to PublishTimeout to prevent hanging goroutines and double delivery
-		if event.LockedUntil != nil && time.Until(*event.LockedUntil) <= 0 {
+		if event.LockedUntil != nil && !event.LockedUntil.After(now) {
 			r.cfg.Logger.Warn("outbox event lease already expired before publish", "id", event.ID)
 			continue
 		}
 
-		pubErr := r.publishWithRecovery(ctx, event)
+		pubErr := r.publishWithRecovery(ctx, event, now)
 		if pubErr != nil && isShutdownCancel(ctx.Err(), pubErr) {
 			r.cfg.Logger.Info("outbox event publish canceled by relay shutdown; releasing batch leases without retry increment",
 				"id", event.ID,
