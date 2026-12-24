@@ -277,9 +277,16 @@ func isSafePushAssetPath(p string, relative bool) bool {
 	if trimmed == "" {
 		return false
 	}
-	cleaned := trimPushAssetExtTarget(path.Clean(trimmed))
-	if cleaned == "" {
-		return false
+	cleaned := trimmed
+	for {
+		next := trimPushAssetExtTarget(path.Clean(cleaned))
+		if next == "" {
+			return false
+		}
+		if next == cleaned {
+			break
+		}
+		cleaned = next
 	}
 	return !hasDisallowedPushAssetExt(trimmed) && !hasDisallowedPushAssetExt(cleaned)
 }
