@@ -137,6 +137,7 @@ func (s *FCMSender) SendToToken(ctx context.Context, token string, payload PushP
 }
 
 func buildFCMRequestBody(token string, p PushPayload) []byte {
+	p = normalizePushPayload(p)
 	clickPath := p.ClickPath
 	if clickPath == "" {
 		clickPath = "/"
