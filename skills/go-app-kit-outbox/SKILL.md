@@ -83,6 +83,8 @@ relay, err := outbox.NewRelay(outbox.RelayConfig{
 	LeaseDuration:  30 * time.Second,
 	// Optional BackoffFunc overrides BackoffWithJitter when non-nil (negative durations clamp to 0):
 	// BackoffFunc: func(attempt int) time.Duration { ... },
+	// Optional Now injects a custom or deterministic clock (pair with WithMemoryClock in tests):
+	// Now: clockFn,
 	BatchSize:      50,
 	Concurrency:    2,
 })

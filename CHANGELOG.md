@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- outbox: Added optional `Now` (`func() time.Time`) clock source on `RelayConfig` (defaulting to `time.Now` when nil) and routed `Relay` lease-expiry checks, publish timeout bounding (using relative `context.WithTimeout` when `Now` is injected so past/future clocks do not prematurely expire or stall publish contexts), zero-timestamp deferral fallbacks, retry backoff scheduling, and graceful-shutdown lease releases through the injected clock, fixing false lease-expiry skips and stranded reschedules when pairing `Relay` with `MemoryStore` (`WithMemoryClock`) or custom clock providers.
+
 ## [0.24.0] - 2026-12-23
 
 ### Added

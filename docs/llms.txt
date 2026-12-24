@@ -39,7 +39,7 @@ npx skills add abeta-dev/go-app-kit
   - PostgreSQL adapter (`outbox/pgstore`): `pgstore.NewStore(db pgstore.DBOperator, opts ...pgstore.Option) (*pgstore.Store, error)`, `(*pgstore.Store).LeaseDuration`, `pgstore.WithTableName`, `pgstore.WithLeaseDuration`, `pgstore.WithDedupeKeySupport`, `pgstore.ErrMissingDB`, `pgstore.ErrDedupeKeyDisabled`
   - Removed in `v0.18.0`: `Store`, `PGStore`, `NewPGStore`, `DBOperator`, `Dialect`, `StoreOption`, `RelayConfig.Store` (use `outbox/pgstore.NewStore` and `RelayConfig.RelayStore`; core `outbox` is now `pgx`-free)
   - `Publisher`, `PublisherFunc`
-  - `Relay`, `RelayConfig` (accepts `RelayStore` and optional `BackoffFunc`), `NewRelay(cfg RelayConfig) (*Relay, error)`, `(*Relay).Start(ctx context.Context) error`
+  - `Relay`, `RelayConfig` (accepts `RelayStore` and optional `BackoffFunc` and `Now` clock source), `NewRelay(cfg RelayConfig) (*Relay, error)`, `(*Relay).Start(ctx context.Context) error`
 - **Summary**: Solves dual-write anomalies across PostgreSQL (`outbox/pgstore`), in-memory (`MemoryStore`), or custom storage adapters (`RelayStore` + optional `Rescheduler`) via `SELECT ... FOR UPDATE SKIP LOCKED`, UUID `lease_token` fencing, `DedupeKey` pending coalescing, `DeferUntil` retry-preserving rescheduling, and full-jitter exponential or custom `BackoffFunc` retry backoff.
 
 ### 2. `pdf` — HTML-to-PDF Document Generator & GST Invoice Templates
