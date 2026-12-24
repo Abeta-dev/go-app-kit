@@ -1249,3 +1249,157 @@ func TestPushDispatcher_TimezonePrecedenceAndPerCallQuietHours(t *testing.T) {
 	assert.True(t, resUnsorted.Deferred)
 	assert.Equal(t, time.Date(2026, 12, 17, 2, 30, 0, 0, time.UTC), resUnsorted.DeferredUntil)
 }
+
+func TestSanitizePushAssetURL(t *testing.T) {
+	const fallback = "/icons/default-192.png"
+
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		// Valid relative raster paths
+		{name: "relative png", raw: "/icons/icon-192.png", want: "/icons/icon-192.png"},
+		{name: "relative png with query", raw: "/app/icons/badge-72.png?v=2", want: "/app/icons/badge-72.png?v=2"},
+		{name: "relative webp with query and fragment trimmed", raw: "  /app/icons/hero.webp?v=2#top  ", want: "/app/icons/hero.webp?v=2#top"},
+		{name: "relative jpeg with percent-encoded space", raw: "/icons/brand%20badge.jpeg", want: "/icons/brand%20badge.jpeg"},
+		{name: "relative svg stem with png ext", raw: "/icons/logo.svg.png", want: "/icons/logo.svg.png"},
+		{name: "relative png with svg in query", raw: "/icons/icon.png?ref=logo.svg", want: "/icons/icon.png?ref=logo.svg"},
+		{name: "relative short path", raw: "/a", want: "/a"},
+
+		// Valid absolute HTTPS URLs
+		{name: "https png", raw: "https://cdn.example.com/icon.png", want: "https://cdn.example.com/icon.png"},
+		{name: "https uppercase scheme webp", raw: "HTTPS://cdn.example.com/assets/hero.webp?w=600", want: "HTTPS://cdn.example.com/assets/hero.webp?w=600"},
+		{name: "https explicit port jpeg", raw: "https://cdn.example.com:443/images/photo.jpeg", want: "https://cdn.example.com:443/images/photo.jpeg"},
+
+		// Empty / whitespace
+		{name: "empty", raw: "", want: fallback},
+		{name: "whitespace only", raw: "   \t\n  ", want: fallback},
+
+		// Blocked SVG / SVGZ variants
+		{name: "svg relative", raw: "/icons/logo.svg", want: fallback},
+		{name: "svg uppercase with query", raw: "/icons/logo.SVG?v=1", want: fallback},
+		{name: "svg with fragment", raw: "/icons/logo.svg#frag", want: fallback},
+		{name: "svg trailing slash", raw: "/icons/logo.svg/", want: fallback},
+		{name: "svg multiple trailing slashes", raw: "/icons/logo.svg///", want: fallback},
+		{name: "svg trailing dot segment", raw: "/icons/logo.svg/.", want: fallback},
+		{name: "svgz relative", raw: "/icons/logo.svgz", want: fallback},
+		{name: "svgz uppercase", raw: "https://cdn.example.com/icons/logo.SVGZ", want: fallback},
+		{name: "svg percent-encoded g", raw: "/icons/logo.sv%67", want: fallback},
+		{name: "svg percent-encoded uppercase", raw: "/icons/logo.%53%56%47", want: fallback},
+		{name: "svgz percent-encoded z", raw: "/icons/logo.svg%7a", want: fallback},
+		{name: "svg percent-encoded trailing slash", raw: "/icons/logo.svg%2f", want: fallback},
+		{name: "svg double-encoded g", raw: "/icons/logo.sv%2567", want: fallback},
+		{name: "svg double-encoded trailing slash", raw: "/icons/logo.svg%252f", want: fallback},
+
+		// Malformed & multi-level percent encodings
+		{name: "malformed percent escape", raw: "/icons/%E0%A4%A", want: fallback},
+		{name: "double-encoded malformed percent escape", raw: "/icons/%25E0%25A4%25A", want: fallback},
+		{name: "triple-encoded traversal", raw: "/icons/%25252e%25252e/secret.png", want: fallback},
+
+		// Root-only & empty paths
+		{name: "root slash", raw: "/", want: fallback},
+		{name: "root slash with query", raw: "/?v=1", want: fallback},
+		{name: "root slash with fragment", raw: "/#frag", want: fallback},
+		{name: "root dot", raw: "/.", want: fallback},
+		{name: "root dot slash", raw: "/./", want: fallback},
+		{name: "encoded double slash root", raw: "/%2f", want: fallback},
+		{name: "encoded protocol-relative smuggling", raw: "/%2fevil.com/a.png", want: fallback},
+		{name: "https empty path", raw: "https://cdn.example.com", want: fallback},
+		{name: "https root slash", raw: "https://cdn.example.com/", want: fallback},
+		{name: "https root slash with query", raw: "https://cdn.example.com/?v=1", want: fallback},
+		{name: "https root dot", raw: "https://cdn.example.com/.", want: fallback},
+		{name: "https encoded root slash", raw: "https://cdn.example.com/%2f", want: fallback},
+		{name: "https double-encoded root slash", raw: "https://cdn.example.com/%252f", want: fallback},
+
+		// Scheme, host, userinfo, opaque & protocol-relative rejections
+		{name: "https empty host", raw: "https://", want: fallback},
+		{name: "https port only without hostname", raw: "https://:443/a.png", want: fallback},
+		{name: "https with userinfo", raw: "https://user:pass@cdn.example.com/a.png", want: fallback},
+		{name: "https opaque without slashes", raw: "https:cdn.example.com/a.png", want: fallback},
+		{name: "http insecure scheme", raw: "http://cdn.example.com/a.png", want: fallback},
+		{name: "protocol-relative", raw: "//evil.com/a.png", want: fallback},
+		{name: "javascript scheme", raw: "javascript:alert(1)", want: fallback},
+		{name: "data URI", raw: "data:image/png;base64,iVBORw0KGgo=", want: fallback},
+
+		// Path traversal
+		{name: "relative parent without leading slash", raw: "../secret.png", want: fallback},
+		{name: "relative dotdot segment", raw: "/icons/../secret.png", want: fallback},
+		{name: "percent-encoded dotdot segment", raw: "/icons/%2e%2e/secret.png", want: fallback},
+		{name: "dotdot with encoded slash", raw: "/icons/..%2fsecret.png", want: fallback},
+		{name: "double-encoded dotdot segment", raw: "/icons/%252e%252e/secret.png", want: fallback},
+		{name: "https percent-encoded dotdot segment", raw: "https://cdn.example.com/icons/%2e%2e/secret.png", want: fallback},
+
+		// Control characters, invalid UTF-8, backslashes & internal whitespace
+		{name: "raw null byte", raw: "/icons/a\x00.png", want: fallback},
+		{name: "raw DEL char", raw: "/icons/a\x7f.png", want: fallback},
+		{name: "raw C1 control char", raw: "/icons/a\u0085.png", want: fallback},
+		{name: "raw C1 upper bound control char", raw: "/icons/a\u009f.png", want: fallback},
+		{name: "decoded null byte", raw: "/icons/a%00.png", want: fallback},
+		{name: "decoded LF", raw: "/icons/a%0a.png", want: fallback},
+		{name: "decoded DEL", raw: "/icons/a%7f.png", want: fallback},
+		{name: "decoded C1 control char", raw: "/icons/a%c2%85.png", want: fallback},
+		{name: "raw invalid UTF-8", raw: "/icons/\xff.png", want: fallback},
+		{name: "decoded invalid UTF-8", raw: "/icons/%ff.png", want: fallback},
+		{name: "raw backslash", raw: `/icons/a\b.png`, want: fallback},
+		{name: "decoded backslash", raw: "/icons/a%5cb.png", want: fallback},
+		{name: "double-encoded backslash", raw: "/icons/a%255cb.png", want: fallback},
+		{name: "internal ASCII space", raw: "/icons/a b.png", want: fallback},
+		{name: "internal Unicode space", raw: "/icons/a\u2000b.png", want: fallback},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, SanitizePushAssetURL(tc.raw, fallback))
+		})
+	}
+}
+
+func TestPushPayloadFromMessageSanitizesAssetURLs(t *testing.T) {
+	validPayload := pushPayloadFromMessage(Message{
+		ID:       "msg-1",
+		Title:    "Order Shipped",
+		Body:     "Package is on the way.",
+		Priority: PriorityHigh,
+		Metadata: map[string]string{
+			"category":   "shipping",
+			"click_path": "/orders/123",
+			"icon_url":   "  /icons/icon-192.png  ",
+			"badge_url":  "/icons/badge-72.png?v=2",
+			"image_url":  "https://cdn.example.com/images/box.webp",
+		},
+	})
+	assert.Equal(t, "/icons/icon-192.png", validPayload.IconURL)
+	assert.Equal(t, "/icons/badge-72.png?v=2", validPayload.BadgeURL)
+	assert.Equal(t, "https://cdn.example.com/images/box.webp", validPayload.ImageURL)
+
+	sanitizedPayload := pushPayloadFromMessage(Message{
+		ID:       "msg-2",
+		Title:    "Unsafe Assets",
+		Body:     "Blocked vectors must be stripped.",
+		Priority: PriorityNormal,
+		Metadata: map[string]string{
+			"icon_url":  "/icons/logo.svg",
+			"badge_url": "javascript:alert(1)",
+			"image_url": "http://cdn.example.com/insecure.png",
+		},
+	})
+	assert.Empty(t, sanitizedPayload.IconURL)
+	assert.Empty(t, sanitizedPayload.BadgeURL)
+	assert.Empty(t, sanitizedPayload.ImageURL)
+
+	raw, err := sanitizedPayload.MarshalBounded()
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "iconUrl")
+	assert.NotContains(t, string(raw), "badgeUrl")
+	assert.NotContains(t, string(raw), "imageUrl")
+
+	emptyMetaPayload := pushPayloadFromMessage(Message{
+		ID:    "msg-3",
+		Title: "No Metadata",
+		Body:  "Plain push.",
+	})
+	assert.Empty(t, emptyMetaPayload.IconURL)
+	assert.Empty(t, emptyMetaPayload.BadgeURL)
+	assert.Empty(t, emptyMetaPayload.ImageURL)
+}

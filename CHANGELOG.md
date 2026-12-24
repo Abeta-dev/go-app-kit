@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- notifications: Added `SanitizePushAssetURL` validating push notification raster asset URLs (permitting application-relative `/` paths and absolute `https://` URLs with non-empty host and non-root path while rejecting `.svg`/`.svgz` extensions across case, percent-decoding, and trailing slashes, control characters, invalid UTF-8, backslashes, internal whitespace, protocol-relative prefixes, userinfo, opaque/non-HTTPS schemes, malformed or multi-level percent encodings, root-only paths, and `..` path traversal) and applied it to `icon_url`, `badge_url`, and `image_url` metadata in `pushPayloadFromMessage`.
+
 ## [0.24.0] - 2026-12-23
 
 ### Added

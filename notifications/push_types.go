@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/abeta-dev/go-libs/urlguard"
 )
@@ -158,6 +161,92 @@ func ValidateClickPath(clickPath string) error {
 	return nil
 }
 
+// SanitizePushAssetURL validates raw as a safe raster push notification asset URL
+// (icon, badge, or image) for W3C Web Push, FCM, and APNs payloads, returning the
+// trimmed URL when safe or fallback otherwise.
+//
+// It permits only application-relative paths starting with "/" (excluding root-only
+// paths such as "/", "/?v=1", or "/#frag") and absolute "https://" URLs with a
+// non-empty host and non-root path. It rejects ASCII/Unicode C1 control characters,
+// internal whitespace, backslashes, protocol-relative URLs ("//..."), embedded
+// userinfo, opaque/non-HTTPS schemes (such as "http:", "javascript:", or "data:"),
+// malformed or multi-level percent encodings, path traversal segments (".."), and
+// vector asset extensions (".svg" and ".svgz", case-insensitive and across
+// percent-decoding and trailing slashes) that OS notification trays fail to render.
+func SanitizePushAssetURL(raw, fallback string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.HasPrefix(trimmed, "//") || hasUnsafePushAssetRune(trimmed, true) {
+		return fallback
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return fallback
+	}
+	isRelative := strings.HasPrefix(trimmed, "/")
+	if !isAllowedPushAssetURLStructure(u, isRelative) {
+		return fallback
+	}
+	decodedPath, err := url.PathUnescape(u.Path)
+	if err != nil || strings.Contains(decodedPath, "%") {
+		return fallback
+	}
+	if !isSafePushAssetPath(u.Path, isRelative) || !isSafePushAssetPath(decodedPath, isRelative) {
+		return fallback
+	}
+	return trimmed
+}
+
+func hasUnsafePushAssetRune(s string, rejectSpace bool) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == '\\' || (rejectSpace && unicode.IsSpace(r)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllowedPushAssetURLStructure(u *url.URL, relative bool) bool {
+	if u.User != nil || u.Opaque != "" {
+		return false
+	}
+	if relative {
+		return u.Scheme == "" && u.Host == ""
+	}
+	return strings.EqualFold(u.Scheme, "https") && u.Hostname() != ""
+}
+
+func isSafePushAssetPath(p string, relative bool) bool {
+	if hasUnsafePushAssetRune(p, false) {
+		return false
+	}
+	if relative && strings.HasPrefix(p, "//") {
+		return false
+	}
+	trimmed := strings.TrimRight(p, "/")
+	if trimmed == "" {
+		return false
+	}
+	for seg := range strings.SplitSeq(p, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	cleaned := path.Clean(p)
+	if cleaned == "/" {
+		return false
+	}
+	return !hasDisallowedPushAssetExt(trimmed) && !hasDisallowedPushAssetExt(cleaned)
+}
+
+func hasDisallowedPushAssetExt(p string) bool {
+	n := len(p)
+	return (n >= 4 && strings.EqualFold(p[n-4:], ".svg")) ||
+		(n >= 5 && strings.EqualFold(p[n-5:], ".svgz"))
+}
+
 // ValidateWebPushEndpoint validates a client-supplied Web Push endpoint URL against
 // go-libs/urlguard SSRF defenses and the configured push relay host allowlist.
 func ValidateWebPushEndpoint(raw string, allowedHosts []string, opts ...urlguard.Option) (*url.URL, error) {
@@ -256,9 +345,9 @@ func pushPayloadFromMessage(msg Message) PushPayload {
 		Body:           msg.Body,
 		ClickPath:      msg.Metadata["click_path"],
 		Tag:            msg.Metadata["tag"],
-		IconURL:        msg.Metadata["icon_url"],
-		BadgeURL:       msg.Metadata["badge_url"],
-		ImageURL:       msg.Metadata["image_url"],
+		IconURL:        SanitizePushAssetURL(msg.Metadata["icon_url"], ""),
+		BadgeURL:       SanitizePushAssetURL(msg.Metadata["badge_url"], ""),
+		ImageURL:       SanitizePushAssetURL(msg.Metadata["image_url"], ""),
 		Priority:       msg.Priority,
 		ReceiptToken:   msg.Metadata["receipt_token"],
 	}
