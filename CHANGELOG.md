@@ -7,11 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-24
+
 ### Added
 - notifications: Added `SanitizePushAssetURL` validating push notification raster asset URLs (permitting application-relative `/` paths and absolute `https://` URLs with a valid non-empty IPv4/IPv6 literal without zone IDs or RFC 1123 ASCII hostname `1..253` chars with `1..63`-char `[A-Za-z0-9]`-bounded labels, non-numeric TLD, no trailing `:`, and optional port `1..65535`, plus a non-root, non-whitespace-only path while rejecting `.svg`/`.svgz` extensions across raw and percent-decoded paths, case, trailing whitespace/dots/slashes, dot segments, literal `;`-containing filenames, and `;...` matrix parameters, ASCII/C1 control characters, Unicode `Cf` format/BiDi/zero-width and line/paragraph separators, invalid UTF-8, backslashes, internal whitespace, protocol-relative prefixes or empty/double-slash `//` segments across both relative and absolute paths, userinfo, opaque/non-HTTPS schemes, malformed query escapes or unsafe query/fragment runes, any surviving `%` from multi-level percent encodings in paths, and `..` path traversal including space-padded and matrix-parameterized variants; validating `fallback` with the same rules and failing closed to `""` when `fallback` itself is unsafe) and enforced it centrally across `PushPayload.MarshalBounded`, `WebPushSender`, `FCMSender`, `APNSSender`, `PushDispatcher`, and `pushPayloadFromMessage`.
 
 ### Fixed
 - outbox: Added optional `Now` (`func() time.Time`) clock source on `RelayConfig` (defaulting to `time.Now` when nil) and routed `Relay` lease-expiry checks, publish timeout bounding (using relative `context.WithTimeout` when `Now` is injected so past/future clocks do not prematurely expire or stall publish contexts), zero-timestamp deferral fallbacks, retry backoff scheduling, and graceful-shutdown lease releases through the injected clock, fixing false lease-expiry skips and stranded reschedules when pairing `Relay` with `MemoryStore` (`WithMemoryClock`) or custom clock providers.
+
+### Changed
+- dependencies: Updated submodule root dependency pins in `mongo/go.mod` and `storage/s3/go.mod` from `github.com/abeta-dev/go-app-kit v0.23.0` to `v0.24.0` with zero `replace` directives.
+
+### Documentation
+- docs: Verified AST-exact `docs/CODEGRAPH.md` (`988` exported root AST symbols across 20 root packages / 15 Depth-0 leaves + 4 adapter/contract subpackages; `notifications` `227`, `mongo` `178`, `storage/s3` `64`), updated `README.md`, `outbox/README.md`, `notifications/README.md`, `AGENTS.md`, `SECURITY.md` (`0.25.x` Active / Current, `v0.25.0`), `docs/{ARCHITECTURE,FLOWS,VERSIONING,index.html,llms.txt}`, `llms.txt`, `.github/` governance manifests, and `skills/go-app-kit{,-outbox,-notifications}/SKILL.md` to `v0.25.0` (`go-libs v0.21.0`, `go-fintech-india v0.16.0`).
 
 ## [0.24.0] - 2026-12-23
 
