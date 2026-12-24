@@ -22,6 +22,7 @@ func WithMemoryLeaseDuration(d time.Duration) MemoryStoreOption {
 }
 
 // WithMemoryClock sets a deterministic clock source for MemoryStore timestamps and lease expiry checks.
+// When driving a MemoryStore with Relay under a custom or fake clock, pass the same clock function via RelayConfig.Now.
 func WithMemoryClock(nowFn func() time.Time) MemoryStoreOption {
 	return func(s *MemoryStore) {
 		if nowFn != nil {

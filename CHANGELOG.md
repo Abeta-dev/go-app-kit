@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - notifications: Added `SanitizePushAssetURL` validating push notification raster asset URLs (permitting application-relative `/` paths and absolute `https://` URLs with a valid non-empty host—rejecting trailing `:`, out-of-range/non-digit ports outside `1..65535`, IPv6 zone IDs, dot-only hostnames, and illegal authority characters—and non-root, non-whitespace-only paths while rejecting `.svg`/`.svgz` extensions across case, percent-decoding, trailing whitespace/slashes, dot segments, and final-segment `;...` matrix parameters, ASCII/C1 control characters, Unicode `Cf` format/BiDi/zero-width and line/paragraph separators, invalid UTF-8, backslashes, internal whitespace, protocol-relative prefixes, userinfo, opaque/non-HTTPS schemes, malformed query escapes or unsafe query/fragment runes, any surviving `%` from multi-level percent encodings in paths, and `..` path traversal) and enforced it centrally across `PushPayload.MarshalBounded`, `WebPushSender`, `FCMSender`, `APNSSender`, `PushDispatcher`, and `pushPayloadFromMessage`.
 
+### Fixed
+- outbox: Added optional `Now` (`func() time.Time`) clock source on `RelayConfig` (defaulting to `time.Now` when nil) and routed `Relay` lease-expiry checks, publish timeout bounding (using relative `context.WithTimeout` when `Now` is injected so past/future clocks do not prematurely expire or stall publish contexts), zero-timestamp deferral fallbacks, retry backoff scheduling, and graceful-shutdown lease releases through the injected clock, fixing false lease-expiry skips and stranded reschedules when pairing `Relay` with `MemoryStore` (`WithMemoryClock`) or custom clock providers.
+
 ## [0.24.0] - 2026-12-23
 
 ### Added
