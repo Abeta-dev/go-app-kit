@@ -1699,6 +1699,8 @@ func TestPushDeliveryPathsSanitizeDirectPushPayloadAssetURLs(t *testing.T) {
 	assert.Equal(t, "deal-42", fcmWPNotif["tag"])
 	fcmWPOpts, _ := fcmWPMap["fcm_options"].(map[string]any)
 	assert.Equal(t, "/deals/42", fcmWPOpts["link"])
+	fcmDataMap, _ := fcmMsgMap["data"].(map[string]any)
+	assert.Equal(t, string(PriorityNormal), fcmDataMap["priority"])
 
 	// 3. WebPushSender.SendToSubscription + APNSSender.SendToToken + PushDispatcher.Dispatch fan-out
 	pub, priv, err := GenerateVAPIDKeys()

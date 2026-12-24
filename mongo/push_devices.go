@@ -165,7 +165,7 @@ func fromWebPushDoc(doc *webPushSubscriptionDoc) *notifications.WebPushSubscript
 	return wp
 }
 
-func (d pushDeviceDoc) toPushDevice() notifications.PushDevice {
+func (d *pushDeviceDoc) toPushDevice() notifications.PushDevice {
 	dev := notifications.PushDevice{
 		ID:             d.ID,
 		TenantID:       d.TenantID,
@@ -247,6 +247,7 @@ func (s *PushDeviceStore) UpsertDevice(ctx context.Context, device notifications
 	var doc pushDeviceDoc
 	var found bool
 	err = retryDuplicateKey(ctx, defaultUpsertRetryAttempts, func() error {
+		doc = pushDeviceDoc{}
 		var uErr error
 		found, uErr = s.c.findOneAndUpsert(ctx, filter, update, &doc)
 		return uErr
@@ -312,8 +313,8 @@ func (s *PushDeviceStore) ListActiveDevices(ctx context.Context, tenantID, userI
 		return nil, fmt.Errorf("mongo: failed to list active push devices: %w", err)
 	}
 	out := make([]notifications.PushDevice, 0, len(docs))
-	for _, doc := range docs {
-		out = append(out, doc.toPushDevice())
+	for i := range docs {
+		out = append(out, docs[i].toPushDevice())
 	}
 	return out, nil
 }

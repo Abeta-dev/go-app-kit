@@ -206,12 +206,14 @@ func TestPushDeviceStoreUpsertErrorsAndRetry(t *testing.T) {
 		Token:     "tok-1",
 	}
 
-	// SERVER-14322 duplicate-key retry succeeds on second attempt (also exercises default wall clock when s.now == nil).
+	// SERVER-14322 duplicate-key retry resets partial decode state and succeeds on second attempt
+	// (also exercises default wall clock when s.now == nil).
 	attempts := 0
 	retryStore := newPushDeviceStore(&fakeColl{
 		fauUpsert: func(_, _ any, out any) (bool, error) {
 			attempts++
 			if attempts == 1 {
+				*(out.(*pushDeviceDoc)) = pushDeviceDoc{ConsentVersion: "stale-from-failed-attempt"}
 				return false, dupKeyErr()
 			}
 			*(out.(*pushDeviceDoc)) = pushDeviceDoc{
@@ -228,7 +230,7 @@ func TestPushDeviceStoreUpsertErrorsAndRetry(t *testing.T) {
 		},
 	})
 	got, err := retryStore.UpsertDevice(ctx, validDev)
-	if err != nil || attempts != 2 || got.ID != "explicit-id" {
+	if err != nil || attempts != 2 || got.ID != "explicit-id" || got.ConsentVersion != "" {
 		t.Fatalf("retry upsert: got=%+v attempts=%d err=%v", got, attempts, err)
 	}
 
@@ -251,10 +253,11 @@ func TestPushDeviceStoreUpsertErrorsAndRetry(t *testing.T) {
 	// Direct toPushDevice check for non-nil RevokedAt UTC normalization.
 	ist := time.FixedZone("IST", 5*3600+30*60)
 	rev := time.Date(2026, 12, 24, 15, 30, 0, 0, ist)
-	mapped := pushDeviceDoc{
+	revDoc := pushDeviceDoc{
 		ID:        "d-rev",
 		RevokedAt: &rev,
-	}.toPushDevice()
+	}
+	mapped := revDoc.toPushDevice()
 	if mapped.RevokedAt == nil || mapped.RevokedAt.Location() != time.UTC || !mapped.RevokedAt.Equal(rev.UTC()) {
 		t.Fatalf("expected UTC RevokedAt, got %+v", mapped.RevokedAt)
 	}

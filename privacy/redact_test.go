@@ -21,8 +21,10 @@ func TestRedactSecretStringValues(t *testing.T) {
 	ghToken := "ghp_" + strings.Repeat("a", 36)
 	glToken := "glpat-" + strings.Repeat("b", 22) + "-"
 	slackTok := "xoxb-1234567890-1234567890-" + strings.Repeat("c", 24)
+	slackUserTok := "xoxp-1234567890-1234567890-1234567890-" + strings.Repeat("c", 24)
 	slackHook := "https://hooks.slack.com/services/T12345678/B12345678/" + strings.Repeat("d", 24)
 	stripeKey := "sk_live_" + strings.Repeat("e", 24)
+	whsecKey := "whsec_" + strings.Repeat("w", 28)
 	rzpKey := "rzp_live_" + strings.Repeat("f", 14)
 	openaiKey := "sk-proj-" + strings.Repeat("g", 42)
 	anthKey := "sk-ant-api03-" + strings.Repeat("h", 42)
@@ -33,7 +35,14 @@ func TestRedactSecretStringValues(t *testing.T) {
 	bearerTok := "Bearer " + strings.Repeat("z", 24) + "=="
 	pemFull := "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtest\n-----END " + "RSA PRIVATE KEY-----"
 	pemTrunc := "-----BEGIN " + "PRIVATE KEY-----truncated-body"
+	pemTruncMultiline := "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecretline1\nABCD1234+/==\nhello world"
+	pemTruncCRLF := "-----BEGIN " + "EC PRIVATE KEY----- \r\nMHcCAQEEIsecretline2\r\nnext sentence"
+	pemTruncEncrypted := "-----BEGIN " + "RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\nMIIEowIBAAKCAQEAencbody\nhello world"
+	pemTruncInline := "-----BEGIN " + "PRIVATE KEY----- MIIEowIBAAKCAQEAinline== end"
+	pemTruncEscaped := "-----BEGIN " + "PRIVATE KEY-----\\nMIIEowIBAAKCAQEAenvkey\\nABCD==\\nhello world"
+	pemMalformedMultiline := "-----BEGIN RSA\nPRIVATE KEY-----"
 	pemCert := "-----BEGIN " + "CERTIFICATE-----\nMIIBIjANBgkqhkiG9w0BAQEF\n-----END " + "CERTIFICATE-----"
+	pemCertInline := "-----BEGIN " + "CERTIFICATE----- MIIBIjANBgkqhkiG9w0BAQEF -----END " + "CERTIFICATE-----"
 
 	cases := []struct {
 		name     string
@@ -49,8 +58,10 @@ func TestRedactSecretStringValues(t *testing.T) {
 		{name: "github pat", input: "token " + ghToken + " end", want: "token [REDACTED] end", mustHide: ghToken},
 		{name: "gitlab pat", input: "gl=" + glToken + "&x=1", want: "gl=[REDACTED]&x=1", mustHide: glToken},
 		{name: "slack token", input: slackTok, want: "[REDACTED]", mustHide: slackTok},
+		{name: "slack 3-segment user token", input: "tok=" + slackUserTok, want: "tok=[REDACTED]", mustHide: slackUserTok},
 		{name: "slack webhook", input: "hook " + slackHook, want: "hook [REDACTED]", mustHide: slackHook},
 		{name: "stripe live key", input: stripeKey, want: "[REDACTED]", mustHide: stripeKey},
+		{name: "webhook signing secret", input: "secret=" + whsecKey, want: "secret=[REDACTED]", mustHide: whsecKey},
 		{name: "razorpay live key", input: rzpKey, want: "[REDACTED]", mustHide: rzpKey},
 		{name: "openai key", input: openaiKey, want: "[REDACTED]", mustHide: openaiKey},
 		{name: "anthropic key", input: anthKey, want: "[REDACTED]", mustHide: anthKey},
@@ -60,7 +71,16 @@ func TestRedactSecretStringValues(t *testing.T) {
 		{name: "compact jwt", input: "jwt=" + jwtTok, want: "jwt=[REDACTED]", mustHide: jwtTok},
 		{name: "bearer header", input: "Authorization: " + bearerTok, want: "Authorization: [REDACTED]", mustHide: strings.Repeat("z", 24)},
 		{name: "full PEM private key block", input: "note: " + pemFull + " done", want: "note: [REDACTED] done", mustHide: "MIIEowIBAAKCAQEAtest"},
-		{name: "truncated PEM header", input: "pasted " + pemTrunc, want: "pasted [REDACTED]truncated-body", mustHide: "PRIVATE KEY"},
+		{name: "truncated PEM header with non-base64 text", input: "pasted " + pemTrunc, want: "pasted [REDACTED]truncated-body", mustHide: "PRIVATE KEY"},
+		{name: "truncated multiline PEM scrubs base64 body", input: "key:\n" + pemTruncMultiline, want: "key:\n[REDACTED]\nhello world", mustHide: "MIIEowIBAAKCAQEAsecretline1"},
+		{name: "truncated CRLF PEM scrubs base64 body", input: "key:\r\n" + pemTruncCRLF, want: "key:\r\n[REDACTED]\r\nnext sentence", mustHide: "MHcCAQEEIsecretline2"},
+		{name: "truncated encrypted PEM scrubs RFC1421 headers and body", input: "key:\n" + pemTruncEncrypted, want: "key:\n[REDACTED]\nhello world", mustHide: "0123456789ABCDEF"},
+		{name: "truncated inline PEM scrubs base64 token", input: "pasted " + pemTruncInline, want: "pasted [REDACTED] end", mustHide: "MIIEowIBAAKCAQEAinline"},
+		{name: "truncated env literal-newline PEM scrubs base64 body", input: "env=" + pemTruncEscaped, want: "env=[REDACTED]\\nhello world", mustHide: "MIIEowIBAAKCAQEAenvkey"},
+		{name: "cert followed by truncated PEM preserves cert", input: pemCert + "\n" + pemTruncMultiline, want: pemCert + "\n[REDACTED]\nhello world", mustHide: "MIIEowIBAAKCAQEAsecretline1"},
+		{name: "inline cert followed by full PEM preserves cert", input: pemCertInline + " " + pemFull, want: pemCertInline + " [REDACTED]", mustHide: "MIIEowIBAAKCAQEAtest"},
+		{name: "malformed multiline PEM header fallback", input: "weird " + pemMalformedMultiline + " tail", want: "weird [REDACTED] tail", mustHide: "PRIVATE KEY"},
+		{name: "truncated PEM at EOF with short non-base64 line", input: "-----BEGIN " + "PRIVATE KEY-----\nMIIEowIBAA\nok", want: "[REDACTED]\nok", mustHide: "MIIEowIBAA"},
 	}
 
 	for _, tc := range cases {
@@ -86,9 +106,10 @@ func TestExporterWithValueRedactor(t *testing.T) {
 
 	googleKey := "AIza" + strings.Repeat("Z", 35)
 	pemBlock := "-----BEGIN " + "PRIVATE KEY-----\nSECRET_PEM_BODY\n-----END " + "PRIVATE KEY-----"
+	pemTruncated := "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtruncatedsecret\nABCD1234=="
 	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
 
-	// 1. User-authored notes with embedded Google Maps API key & PEM block redact cleanly,
+	// 1. User-authored notes with embedded Google Maps API key, full & truncated PEM blocks redact cleanly,
 	// preserving all JSON scalar types (int64 > 2^53, bools, null, empty objects/arrays, nested arrays).
 	callCount := 0
 	exp, err := NewExporter(
@@ -103,7 +124,7 @@ func TestExporterWithValueRedactor(t *testing.T) {
 	}
 	_ = exp.Register(NewSectionFunc("messages", func(context.Context, Subject) (any, error) {
 		return map[string]any{
-			"notes":      []any{"See map key=" + googleKey, pemBlock, map[string]any{"inner": "clean"}, []string{"a", "b"}},
+			"notes":      []any{"See map key=" + googleKey, pemBlock, pemTruncated, map[string]any{"inner": "clean"}, []string{"a", "b"}},
 			"big_id":     int64(9007199254740993),
 			"flag_true":  true,
 			"flag_false": false,
@@ -129,7 +150,7 @@ func TestExporterWithValueRedactor(t *testing.T) {
 		t.Fatalf("expected Truncated=false")
 	}
 	raw := out.String()
-	if strings.Contains(raw, googleKey) || strings.Contains(raw, "SECRET_PEM_BODY") {
+	if strings.Contains(raw, googleKey) || strings.Contains(raw, "SECRET_PEM_BODY") || strings.Contains(raw, "MIIEowIBAAKCAQEAtruncatedsecret") {
 		t.Fatalf("redacted secret leaked into export: %s", raw)
 	}
 	if !strings.Contains(raw, "9007199254740993") {
@@ -142,11 +163,11 @@ func TestExporterWithValueRedactor(t *testing.T) {
 		t.Fatalf("top-level string value not redacted: %s", raw)
 	}
 	// Verify fn was called exactly once per string value (never on object keys).
-	// messages: 5 string values ("See map...", pemBlock, "clean", "a", "b")
+	// messages: 6 string values ("See map...", pemBlock, pemTruncated, "clean", "a", "b")
 	// clean_section: 2 string values ("Alice", "Bengaluru")
 	// top_string: 1 string value ("pasted ...")
-	if callCount != 8 {
-		t.Fatalf("expected value redactor invoked exactly 8 times (values only, once each), got %d", callCount)
+	if callCount != 9 {
+		t.Fatalf("expected value redactor invoked exactly 9 times (values only, once each), got %d", callCount)
 	}
 
 	// 2. Forbidden server-side secret KEYS MUST STILL fail closed even when WithValueRedactor is set

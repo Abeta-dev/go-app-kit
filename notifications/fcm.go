@@ -146,6 +146,9 @@ func buildFCMRequestBody(token string, p PushPayload) []byte {
 	if category == "" {
 		category = "system"
 	}
+	if p.Priority == "" {
+		p.Priority = PriorityNormal
+	}
 	data := map[string]string{
 		"v":              "1",
 		"notificationId": p.NotificationID,
