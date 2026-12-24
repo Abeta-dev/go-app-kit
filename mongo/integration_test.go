@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/abeta-dev/go-app-kit/audit"
+	"github.com/abeta-dev/go-app-kit/notifications"
 	"github.com/abeta-dev/go-app-kit/outbox"
 	"github.com/abeta-dev/go-libs/featureflag"
 	"github.com/abeta-dev/go-libs/idempotency"
@@ -1065,5 +1066,180 @@ func TestIntegrationCacheEpoch(t *testing.T) {
 	}
 	if g, u, err := store.ReadEpochs(ctx, ""); err != nil || g != 10 || u != 0 {
 		t.Fatalf("global-only ReadEpochs: g=%d u=%d err=%v", g, u, err)
+	}
+}
+
+func TestIntegrationPushDevices(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	coll := db.Collection(DefaultPushDeviceCollection)
+	if err := EnsurePushDeviceIndexes(ctx, coll); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	now := t0
+	var nowMu sync.Mutex
+	store, err := NewPushDeviceStore(coll, WithPushDeviceClock(func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnsureIndexes(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Register out-of-order devices for user-a across WebPush and FCM transports.
+	exp := int64(1799999999000)
+	wp := validTestWebPushSubscription(t, &exp)
+	devZ, err := store.UpsertDevice(ctx, notifications.PushDevice{
+		TenantID:       "tenant-1",
+		UserID:         "user-a",
+		DeviceID:       "dev-z",
+		Transport:      notifications.PushTransportWebVAPID,
+		Platform:       notifications.PushPlatformWebDesktop,
+		WebPush:        wp,
+		Locale:         "en-IN",
+		Timezone:       "Asia/Kolkata",
+		AppVersion:     "2.0.0",
+		ConsentVersion: "v1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	devA, err := store.UpsertDevice(ctx, notifications.PushDevice{
+		TenantID:  "tenant-1",
+		UserID:    "user-a",
+		DeviceID:  "dev-a",
+		Transport: notifications.PushTransportFCMAndroid,
+		Platform:  notifications.PushPlatformAndroid,
+		Token:     "fcm-token-a",
+		Timezone:  "UTC",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Device for another tenant with the same deviceId must remain isolated.
+	if _, err := store.UpsertDevice(ctx, notifications.PushDevice{
+		TenantID:  "tenant-2",
+		UserID:    "user-a",
+		DeviceID:  "dev-a",
+		Transport: notifications.PushTransportFCMIOS,
+		Platform:  notifications.PushPlatformIOS,
+		Token:     "fcm-token-t2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	active, err := store.ListActiveDevices(ctx, "tenant-1", "user-a")
+	if err != nil || len(active) != 2 || active[0].DeviceID != "dev-a" || active[1].DeviceID != "dev-z" {
+		t.Fatalf("ListActiveDevices ordering: got=%+v err=%v", active, err)
+	}
+	if active[1].WebPush == nil || active[1].WebPush.Endpoint != wp.Endpoint || active[1].WebPush.ExpirationTime == nil || *active[1].WebPush.ExpirationTime != exp {
+		t.Fatalf("WebPush round-trip mismatch: %+v", active[1].WebPush)
+	}
+
+	// Wrong user must not revoke user-a's device.
+	if err := store.RevokeDevice(ctx, "tenant-1", "user-b", "dev-z"); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := store.ListActiveDevices(ctx, "tenant-1", "user-a"); err != nil || len(list) != 2 {
+		t.Fatalf("cross-user revoke must not affect user-a: len=%d err=%v", len(list), err)
+	}
+
+	// Owner revokes dev-z; repeated revoke preserves original revoked_at.
+	nowMu.Lock()
+	now = t0.Add(time.Minute)
+	nowMu.Unlock()
+	if err := store.RevokeDevice(ctx, "tenant-1", "user-a", "dev-z"); err != nil {
+		t.Fatal(err)
+	}
+	nowMu.Lock()
+	now = t0.Add(2 * time.Minute)
+	nowMu.Unlock()
+	if err := store.RevokeDevice(ctx, "tenant-1", "user-a", "dev-z"); err != nil {
+		t.Fatal(err)
+	}
+	var revDoc pushDeviceDoc
+	if err := coll.FindOne(ctx, bson.D{{Key: "tenant_id", Value: "tenant-1"}, {Key: "device_id", Value: "dev-z"}}).Decode(&revDoc); err != nil {
+		t.Fatal(err)
+	}
+	if revDoc.RevokedAt == nil || !revDoc.RevokedAt.UTC().Equal(t0.Add(time.Minute)) {
+		t.Fatalf("repeated revoke must preserve original revoked_at, got %v", revDoc.RevokedAt)
+	}
+
+	// Atomic rebinding of revoked dev-z to user-b on FCM clears revoked_at, web_push, and consent_version,
+	// while preserving original _id and created_at.
+	nowMu.Lock()
+	now = t0.Add(5 * time.Minute)
+	nowMu.Unlock()
+	rebound, err := store.UpsertDevice(ctx, notifications.PushDevice{
+		TenantID:  "tenant-1",
+		UserID:    "user-b",
+		DeviceID:  "dev-z",
+		Transport: notifications.PushTransportFCMWeb,
+		Platform:  notifications.PushPlatformWebDesktop,
+		Token:     "fcm-token-b",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rebound.ID != devZ.ID || !rebound.CreatedAt.Equal(devZ.CreatedAt) {
+		t.Fatalf("rebind must preserve ID and CreatedAt: rebound=%+v orig=%+v", rebound, devZ)
+	}
+	if rebound.UserID != "user-b" || rebound.RevokedAt != nil || rebound.WebPush != nil || rebound.Token != "fcm-token-b" || rebound.ConsentVersion != "" {
+		t.Fatalf("rebind did not reset ownership/transport/consent: %+v", rebound)
+	}
+	if !rebound.UpdatedAt.Equal(t0.Add(5*time.Minute)) || !rebound.LastSeenAt.Equal(t0.Add(5*time.Minute)) {
+		t.Fatalf("rebind did not advance timestamps: %+v", rebound)
+	}
+
+	// Concurrent UpsertDevice contention on the same (tenant_id, device_id) yields exactly 1 document.
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, uErr := store.UpsertDevice(ctx, notifications.PushDevice{
+				TenantID:  "tenant-1",
+				UserID:    "user-c",
+				DeviceID:  "dev-race",
+				Transport: notifications.PushTransportFCMAndroid,
+				Token:     "tok-race",
+			}); uErr != nil {
+				t.Errorf("concurrent UpsertDevice: %v", uErr)
+			}
+		}()
+	}
+	wg.Wait()
+	if n, err := coll.CountDocuments(ctx, bson.D{{Key: "tenant_id", Value: "tenant-1"}, {Key: "device_id", Value: "dev-race"}}); err != nil || n != 1 {
+		t.Fatalf("expected 1 document after concurrent upsert, got n=%d err=%v", n, err)
+	}
+
+	// Revoke dev-a for user-a, add another active device, then DeleteUserDevices removes both active & revoked.
+	if err := store.RevokeDevice(ctx, "tenant-1", "user-a", devA.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertDevice(ctx, notifications.PushDevice{
+		TenantID:  "tenant-1",
+		UserID:    "user-a",
+		DeviceID:  "dev-active-2",
+		Transport: notifications.PushTransportFCMAndroid,
+		Token:     "tok-a2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := store.DeleteUserDevices(ctx, "tenant-1", "user-a")
+	if err != nil || deleted != 2 {
+		t.Fatalf("DeleteUserDevices: deleted=%d err=%v", deleted, err)
+	}
+	// Other users and other tenants remain untouched.
+	if list, err := store.ListActiveDevices(ctx, "tenant-1", "user-b"); err != nil || len(list) != 1 {
+		t.Fatalf("user-b devices affected: len=%d err=%v", len(list), err)
+	}
+	if list, err := store.ListActiveDevices(ctx, "tenant-2", "user-a"); err != nil || len(list) != 1 {
+		t.Fatalf("tenant-2 devices affected: len=%d err=%v", len(list), err)
 	}
 }

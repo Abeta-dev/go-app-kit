@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- mongo: Added MongoDB `PushDeviceStore` (`DefaultPushDeviceCollection`, `PushDeviceOption`, `WithPushDeviceClock`, `NewPushDeviceStore`, `EnsurePushDeviceIndexes`, `EnsureIndexes`, `UpsertDevice`, `RevokeDevice`, `ListActiveDevices`, `DeleteUserDevices`) satisfying `notifications.PushDeviceStore` with `notifications.NormalizePushDevice` validation, atomic unique `(tenant_id, device_id)` ownership rebinding (clearing `revoked_at` and stale opposite-transport credentials while preserving `_id` and `created_at` on update, with bounded `SERVER-14322` retry), owner-scoped idempotent `RevokeDevice`, ESR-indexed `device_id`-ordered `ListActiveDevices`, and DPDP/GDPR hard deletion via `DeleteUserDevices`.
+- privacy: Added opt-in pre-audit string-value redaction (`WithValueRedactor`, `RedactSecretStringValues`, `RedactedPlaceholder`) running copy-on-write on JSON string values before `auditJSONBytes` while leaving object keys untouched (so user-authored text containing API keys or pasted PEM blocks redacts cleanly to `[REDACTED]` while forbidden server-side secret field keys continue to fail closed with `ErrSecretLeakDetected`), and opt-in budget-truncation fallback (`BudgetTruncator`, `WithBudgetTruncation`, `ExportManifest.Truncated`) allowing callers to deterministically shed oversized collection slices when serialized output exceeds `MaxBytes` while still enforcing value redaction and fail-closed secret-leak auditing.
+
+### Fixed
+- notifications: Populated `webpush.notification` (`title`, `body`, sanitized `icon`, `badge`, `image`, and `tag`) alongside `webpush.fcm_options.link` (`ClickPath`), `notification`, and `data` in `FCMSender` (`buildFCMRequestBody`) so Web FCM notifications render sanitized raster assets and open the validated `clickPath` cleanly across browsers.
+
 ## [0.25.0] - 2026-12-24
 
 ### Added

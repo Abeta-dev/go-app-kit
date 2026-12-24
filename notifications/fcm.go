@@ -146,6 +146,9 @@ func buildFCMRequestBody(token string, p PushPayload) []byte {
 	if category == "" {
 		category = "system"
 	}
+	if p.Priority == "" {
+		p.Priority = PriorityNormal
+	}
 	data := map[string]string{
 		"v":              "1",
 		"notificationId": p.NotificationID,
@@ -200,6 +203,7 @@ func buildFCMRequestBody(token string, p PushPayload) []byte {
 				"headers": map[string]string{
 					"Urgency": pushUrgencyHeader(p.Priority),
 				},
+				"notification": buildFCMWebPushNotification(p),
 				"fcm_options": map[string]string{
 					"link": clickPath,
 				},
@@ -208,6 +212,26 @@ func buildFCMRequestBody(token string, p PushPayload) []byte {
 	}
 	raw, _ := json.Marshal(envelope)
 	return raw
+}
+
+func buildFCMWebPushNotification(p PushPayload) map[string]any {
+	n := map[string]any{
+		"title": p.Title,
+		"body":  p.Body,
+	}
+	if p.IconURL != "" {
+		n["icon"] = p.IconURL
+	}
+	if p.BadgeURL != "" {
+		n["badge"] = p.BadgeURL
+	}
+	if p.ImageURL != "" {
+		n["image"] = p.ImageURL
+	}
+	if p.Tag != "" {
+		n["tag"] = p.Tag
+	}
+	return n
 }
 
 func isFCMUnregisteredResponse(statusCode int, body string) bool {
