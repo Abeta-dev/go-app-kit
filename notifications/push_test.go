@@ -1252,6 +1252,12 @@ func TestPushDispatcher_TimezonePrecedenceAndPerCallQuietHours(t *testing.T) {
 
 func TestSanitizePushAssetURL(t *testing.T) {
 	const fallback = "/icons/default-192.png"
+	label63 := strings.Repeat("a", 63)
+	label64 := strings.Repeat("a", 64)
+	host253 := label63 + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61)
+	host254 := label63 + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 62)
+	require.Len(t, host253, 253)
+	require.Len(t, host254, 254)
 
 	tests := []struct {
 		name string
@@ -1263,7 +1269,9 @@ func TestSanitizePushAssetURL(t *testing.T) {
 		{name: "relative png with query", raw: "/app/icons/badge-72.png?v=2", want: "/app/icons/badge-72.png?v=2"},
 		{name: "relative webp with query and fragment trimmed", raw: "  /app/icons/hero.webp?v=2#top  ", want: "/app/icons/hero.webp?v=2#top"},
 		{name: "relative jpeg with percent-encoded space", raw: "/icons/brand%20badge.jpeg", want: "/icons/brand%20badge.jpeg"},
+		{name: "relative png with percent-encoded slash inside filename", raw: "/icons/brand%2fbadge.png", want: "/icons/brand%2fbadge.png"},
 		{name: "relative png with matrix param on parent dir", raw: "/icons/dir;v=1/icon.png", want: "/icons/dir;v=1/icon.png"},
+		{name: "relative png with trailing dot matrix param", raw: "/icons/ok.png/.;v=1", want: "/icons/ok.png/.;v=1"},
 		{name: "relative png with valid query space and fragment space", raw: "/icons/icon.png?q=hello%20world&v=2#section%201", want: "/icons/icon.png?q=hello%20world&v=2#section%201"},
 		{name: "relative svg stem with png ext", raw: "/icons/logo.svg.png", want: "/icons/logo.svg.png"},
 		{name: "relative png with svg in query", raw: "/icons/icon.png?ref=logo.svg", want: "/icons/icon.png?ref=logo.svg"},
@@ -1271,10 +1279,17 @@ func TestSanitizePushAssetURL(t *testing.T) {
 
 		// Valid absolute HTTPS URLs
 		{name: "https png", raw: "https://cdn.example.com/icon.png", want: "https://cdn.example.com/icon.png"},
+		{name: "https uppercase host", raw: "https://CDN-1.Example.COM/icon.png", want: "https://CDN-1.Example.COM/icon.png"},
+		{name: "https punycode host", raw: "https://xn--bcher-kva.example.com/icon.png", want: "https://xn--bcher-kva.example.com/icon.png"},
+		{name: "https max 63-char dns label", raw: "https://" + label63 + ".example.com/icon.png", want: "https://" + label63 + ".example.com/icon.png"},
+		{name: "https max 253-char hostname", raw: "https://" + host253 + "/icon.png", want: "https://" + host253 + "/icon.png"},
 		{name: "https png with single percent-encoded space", raw: "https://cdn.example.com/my%20icon.png", want: "https://cdn.example.com/my%20icon.png"},
 		{name: "https uppercase scheme webp", raw: "HTTPS://cdn.example.com/assets/hero.webp?w=600", want: "HTTPS://cdn.example.com/assets/hero.webp?w=600"},
 		{name: "https explicit port jpeg", raw: "https://cdn.example.com:443/images/photo.jpeg", want: "https://cdn.example.com:443/images/photo.jpeg"},
 		{name: "https max valid port", raw: "https://cdn.example.com:65535/icon.png", want: "https://cdn.example.com:65535/icon.png"},
+		{name: "https ipv4 host", raw: "https://203.0.113.10/icon.png", want: "https://203.0.113.10/icon.png"},
+		{name: "https ipv4 host with port", raw: "https://203.0.113.10:8443/icon.png", want: "https://203.0.113.10:8443/icon.png"},
+		{name: "https ipv6 host", raw: "https://[2001:db8::1]/icon.png", want: "https://[2001:db8::1]/icon.png"},
 		{name: "https ipv6 host with port", raw: "https://[2001:db8::1]:443/icon.png", want: "https://[2001:db8::1]:443/icon.png"},
 		{name: "https signed query preserving valid escape", raw: "https://cdn.example.com/icon.png?sig=abc%252B#top", want: "https://cdn.example.com/icon.png?sig=abc%252B#top"},
 
@@ -1307,6 +1322,23 @@ func TestSanitizePushAssetURL(t *testing.T) {
 		{name: "svg layered dot encoded space dot", raw: "/icons/logo.svg/.%20/.", want: fallback},
 		{name: "svg layered matrix params and dot segments", raw: "/icons/logo.svg;a=1/.;b=2/.", want: fallback},
 		{name: "svg layered slash matrix param chain", raw: "/icons/logo.svg/;a=1/;b=2/;c=3", want: fallback},
+		{name: "svg literal semicolon filename", raw: "/icons/a;b.svg", want: fallback},
+		{name: "svg literal semicolon filename with extra matrix param", raw: "/icons/a;b.svg;v=1", want: fallback},
+		{name: "svg matrix param suffix on png filename", raw: "/icons/ok.png;a=logo.svg", want: fallback},
+		{name: "svg literal semicolon before dot matrix segment", raw: "/icons/a;b.svg/.;v=1", want: fallback},
+		{name: "svg literal semicolon space before dot matrix segment", raw: "/icons/a;b.svg%20/.;v=1", want: fallback},
+		{name: "svgz literal semicolon before dot matrix segment", raw: "/icons/a;b.SVGZ/.;v=1", want: fallback},
+		{name: "svg empty base leading semicolon", raw: "/icons/;logo.svg", want: fallback},
+		{name: "svg empty base leading semicolon before dot matrix segment", raw: "/icons/;logo.svg/.;v=1", want: fallback},
+		{name: "svg empty base leading semicolon with trailing param", raw: "/icons/;logo.svg;v=1", want: fallback},
+		{name: "svg dot base matrix param segment", raw: "/icons/ok.png/.;logo.svg", want: fallback},
+		{name: "svg trailing dot", raw: "/icons/logo.svg.", want: fallback},
+		{name: "svg trailing encoded space and dot", raw: "/icons/logo.svg%20.", want: fallback},
+		{name: "svgz trailing dots", raw: "/icons/logo.svgz..", want: fallback},
+		{name: "svg matrix param with encoded slash smuggling", raw: "/icons/logo.svg;v=1%2f2", want: fallback},
+		{name: "svg matrix param with encoded slash png suffix", raw: "/icons/logo.svg;a%2fb.png", want: fallback},
+		{name: "svg percent-encoded g and encoded slash matrix param", raw: "/icons/a.sv%67;x=1%2fb.png", want: fallback},
+		{name: "svg encoded space and encoded slash matrix param", raw: "/icons/a.svg%20;x=1%2fb.png", want: fallback},
 		{name: "svgz relative", raw: "/icons/logo.svgz", want: fallback},
 		{name: "svgz uppercase", raw: "https://cdn.example.com/icons/logo.SVGZ", want: fallback},
 		{name: "svgz trailing encoded space", raw: "/icons/logo.svgz%20", want: fallback},
@@ -1338,6 +1370,7 @@ func TestSanitizePushAssetURL(t *testing.T) {
 		{name: "root dot encoded space", raw: "/.%20", want: fallback},
 		{name: "root matrix param", raw: "/;v=1", want: fallback},
 		{name: "root layered matrix dot", raw: "/.;v=1/.", want: fallback},
+		{name: "root repeated dot matrix params", raw: "/.;v=1/.;v=2", want: fallback},
 		{name: "root layered dot encoded space dot", raw: "/.%20/.", want: fallback},
 		{name: "root layered slash matrix chain", raw: "/;a=1/;b=2/;c=3", want: fallback},
 		{name: "root slash with query", raw: "/?v=1", want: fallback},
@@ -1346,6 +1379,9 @@ func TestSanitizePushAssetURL(t *testing.T) {
 		{name: "root dot slash", raw: "/./", want: fallback},
 		{name: "encoded double slash root", raw: "/%2f", want: fallback},
 		{name: "encoded protocol-relative smuggling", raw: "/%2fevil.com/a.png", want: fallback},
+		{name: "relative mid-path double slash", raw: "/icons//icon.png", want: fallback},
+		{name: "relative mid-path encoded slash creating double slash", raw: "/icons/%2ficon.png", want: fallback},
+		{name: "relative adjacent encoded slashes", raw: "/icons/a%2f%2fb.png", want: fallback},
 		{name: "https empty path", raw: "https://cdn.example.com", want: fallback},
 		{name: "https root slash", raw: "https://cdn.example.com/", want: fallback},
 		{name: "https root encoded space", raw: "https://cdn.example.com/%20", want: fallback},
@@ -1353,6 +1389,10 @@ func TestSanitizePushAssetURL(t *testing.T) {
 		{name: "https root dot", raw: "https://cdn.example.com/.", want: fallback},
 		{name: "https encoded root slash", raw: "https://cdn.example.com/%2f", want: fallback},
 		{name: "https double-encoded root slash", raw: "https://cdn.example.com/%252f", want: fallback},
+		{name: "https leading double slash path", raw: "https://cdn.example.com//icons/alert.png", want: fallback},
+		{name: "https mid-path double slash", raw: "https://cdn.example.com/icons//alert.png", want: fallback},
+		{name: "https encoded slash creating leading double slash", raw: "https://cdn.example.com/%2f/icons/alert.png", want: fallback},
+		{name: "https mid-path encoded slash creating double slash", raw: "https://cdn.example.com/icons/%2falert.png", want: fallback},
 
 		// Scheme, host, port, IPv6 zone, authority chars, userinfo, opaque & protocol-relative rejections
 		{name: "https empty host", raw: "https://", want: fallback},
@@ -1367,9 +1407,24 @@ func TestSanitizePushAssetURL(t *testing.T) {
 		{name: "https signed port", raw: "https://cdn.example.com:+443/a.png", want: fallback},
 		{name: "https ipv6 zone id", raw: "https://[fe80::1%25eth0]/a.png", want: fallback},
 		{name: "https ipv6 zone id with port", raw: "https://[fe80::1%25en0]:443/a.png", want: fallback},
+		{name: "https ipv6 empty zone id", raw: "https://[fe80::1%25]/a.png", want: fallback},
+		{name: "https ipv4 in ipv6 brackets", raw: "https://[192.0.2.1]/icon.png", want: fallback},
+		{name: "https hostname in brackets", raw: "https://[cdn.example.com]/icon.png", want: fallback},
 		{name: "https dot hostname", raw: "https://./a.png", want: fallback},
 		{name: "https dotdot hostname", raw: "https://../a.png", want: fallback},
 		{name: "https multi-dot hostname", raw: "https://.../a.png", want: fallback},
+		{name: "https empty interior dns label", raw: "https://cdn..example.com/icon.png", want: fallback},
+		{name: "https leading dot hostname", raw: "https://.example.com/icon.png", want: fallback},
+		{name: "https trailing dot hostname", raw: "https://cdn.example.com./icon.png", want: fallback},
+		{name: "https bang in hostname", raw: "https://bad!host.example.com/x.png", want: fallback},
+		{name: "https leading hyphen label", raw: "https://-cdn.example.com/x.png", want: fallback},
+		{name: "https trailing hyphen label", raw: "https://cdn-.example.com/x.png", want: fallback},
+		{name: "https underscore in hostname", raw: "https://bad_host.example.com/x.png", want: fallback},
+		{name: "https 64-char dns label", raw: "https://" + label64 + ".example.com/x.png", want: fallback},
+		{name: "https 254-char hostname", raw: "https://" + host254 + "/x.png", want: fallback},
+		{name: "https invalid ipv4 numeric tld", raw: "https://999.999.999.999/icon.png", want: fallback},
+		{name: "https all-numeric host", raw: "https://2130706433/icon.png", want: fallback},
+		{name: "https raw non-ascii unicode host", raw: "https://bücher.example.com/x.png", want: fallback},
 		{name: "https quote in host", raw: `https://evil"com/a.png`, want: fallback},
 		{name: "https lt in host", raw: "https://evil<com/a.png", want: fallback},
 		{name: "https gt in host", raw: "https://evil>com/a.png", want: fallback},
@@ -1389,6 +1444,12 @@ func TestSanitizePushAssetURL(t *testing.T) {
 		{name: "relative parent without leading slash", raw: "../secret.png", want: fallback},
 		{name: "relative dotdot segment", raw: "/icons/../secret.png", want: fallback},
 		{name: "relative dotdot with matrix param", raw: "/icons/..;v=1/secret.png", want: fallback},
+		{name: "relative space-padded dotdot before matrix param", raw: "/icons/..%20;v=1/secret.png", want: fallback},
+		{name: "relative leading-space dotdot segment", raw: "/icons/%20../secret.png", want: fallback},
+		{name: "relative surrounding-space dotdot segment", raw: "/icons/%20..%20/secret.png", want: fallback},
+		{name: "relative nbsp-padded dotdot segment", raw: "/icons/%c2%a0../secret.png", want: fallback},
+		{name: "relative trailing-nbsp dotdot segment", raw: "/icons/..%c2%a0/secret.png", want: fallback},
+		{name: "relative space-padded trailing dotdot", raw: "/icons/..%20", want: fallback},
 		{name: "percent-encoded dotdot segment", raw: "/icons/%2e%2e/secret.png", want: fallback},
 		{name: "dotdot with encoded slash", raw: "/icons/..%2fsecret.png", want: fallback},
 		{name: "double-encoded dotdot segment", raw: "/icons/%252e%252e/secret.png", want: fallback},
@@ -1438,6 +1499,32 @@ func TestSanitizePushAssetURL(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, SanitizePushAssetURL(tc.raw, fallback))
+		})
+	}
+
+	// Fallback validation must fail closed to "" when fallback itself is unsafe.
+	fallbackTests := []struct {
+		name     string
+		raw      string
+		fallback string
+		want     string
+	}{
+		{name: "valid relative fallback trimmed", raw: "/icons/logo.svg", fallback: "  /icons/default-192.png  ", want: "/icons/default-192.png"},
+		{name: "valid https fallback trimmed", raw: "javascript:alert(1)", fallback: "  https://cdn.example.com/default.png  ", want: "https://cdn.example.com/default.png"},
+		{name: "empty fallback", raw: "/icons/logo.svg", fallback: "", want: ""},
+		{name: "unsafe svg fallback fails closed", raw: "javascript:alert(1)", fallback: "/evil.svg", want: ""},
+		{name: "unsafe semicolon svg fallback fails closed", raw: "", fallback: "/icons/a;b.svg", want: ""},
+		{name: "unsafe javascript fallback fails closed", raw: "", fallback: "javascript:alert(1)", want: ""},
+		{name: "unsafe root fallback fails closed", raw: "", fallback: "/", want: ""},
+		{name: "unsafe double-slash fallback fails closed", raw: "", fallback: "https://cdn.example.com//icons/x.png", want: ""},
+		{name: "unsafe malformed host fallback fails closed", raw: "", fallback: "https://cdn..example.com/x.png", want: ""},
+		{name: "unsafe http fallback fails closed", raw: "", fallback: "http://cdn.example.com/x.png", want: ""},
+		{name: "unsafe space-traversal fallback fails closed", raw: "", fallback: "/icons/%20../secret.png", want: ""},
+		{name: "valid raw ignores unsafe fallback", raw: "/icons/ok.png", fallback: "/evil.svg", want: "/icons/ok.png"},
+	}
+	for _, tc := range fallbackTests {
+		t.Run("fallback/"+tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, SanitizePushAssetURL(tc.raw, tc.fallback))
 		})
 	}
 }
