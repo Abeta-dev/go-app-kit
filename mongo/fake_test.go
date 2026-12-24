@@ -133,6 +133,9 @@ func TestNilCollectionRejected(t *testing.T) {
 	if _, err := NewCacheEpochStore(nil); !errors.Is(err, ErrNilCollection) {
 		t.Fatalf("cache epoch: %v", err)
 	}
+	if _, err := NewPushDeviceStore(nil); !errors.Is(err, ErrNilCollection) {
+		t.Fatalf("push devices: %v", err)
+	}
 	if _, err := NewIdempotencyStore(&mdb.Collection{}, WithIdempotencyLockTTL(-1)); !errors.Is(err, ErrInvalidTTL) {
 		t.Fatalf("idempotency negative lock ttl: %v", err)
 	}
@@ -167,15 +170,19 @@ func TestNilCollectionRejected(t *testing.T) {
 	if _, err := NewCacheEpochStore(coll); err != nil {
 		t.Fatalf("cache epoch non-nil: %v", err)
 	}
+	if _, err := NewPushDeviceStore(coll); err != nil {
+		t.Fatalf("push devices non-nil: %v", err)
+	}
 	ctx := context.Background()
 	for name, fn := range map[string]func() error{
-		"lease":       func() error { return EnsureLeaseIndexes(ctx, nil) },
-		"outbox":      func() error { return EnsureOutboxIndexes(ctx, nil) },
-		"audit":       func() error { return EnsureAuditIndexes(ctx, nil) },
-		"idempotency": func() error { return EnsureIdempotencyIndexes(ctx, nil) },
-		"flags":       func() error { return EnsureFeatureFlagIndexes(ctx, nil) },
-		"revocation":  func() error { return EnsureRevocationIndexes(ctx, nil) },
-		"oauthstate":  func() error { return EnsureOAuthStateIndexes(ctx, nil) },
+		"lease":        func() error { return EnsureLeaseIndexes(ctx, nil) },
+		"outbox":       func() error { return EnsureOutboxIndexes(ctx, nil) },
+		"audit":        func() error { return EnsureAuditIndexes(ctx, nil) },
+		"idempotency":  func() error { return EnsureIdempotencyIndexes(ctx, nil) },
+		"flags":        func() error { return EnsureFeatureFlagIndexes(ctx, nil) },
+		"revocation":   func() error { return EnsureRevocationIndexes(ctx, nil) },
+		"oauthstate":   func() error { return EnsureOAuthStateIndexes(ctx, nil) },
+		"push_devices": func() error { return EnsurePushDeviceIndexes(ctx, nil) },
 	} {
 		if err := fn(); !errors.Is(err, ErrNilCollection) {
 			t.Fatalf("%s indexes: %v", name, err)

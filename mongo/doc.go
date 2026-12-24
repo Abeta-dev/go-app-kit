@@ -6,6 +6,7 @@
 //   - scheduler.LeaseStore + scheduler.LeaseRenewer via LeaseStore
 //   - outbox.RelayStore + outbox.Enqueuer + outbox.Rescheduler via OutboxStore
 //   - audit.Store (plus AppendWithRetry and ListFiltered) via AuditStore
+//   - notifications.PushDeviceStore (plus DPDP/GDPR DeleteUserDevices) via PushDeviceStore
 //   - featureflag.Store (go-libs) via FeatureFlagStore
 //   - idempotency.Store (go-libs) via IdempotencyStore
 //   - revocation.Backend + revocation.SubjectRevocationStore (go-libs) via RevocationStore

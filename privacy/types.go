@@ -201,6 +201,7 @@ type ExportManifest struct {
 	Digests    []SectionDigest `json:"digests,omitempty"`
 	Bytes      int64           `json:"bytes"`
 	SHA256     string          `json:"sha256"`
+	Truncated  bool            `json:"truncated,omitempty"`
 }
 
 // StepResult captures the outcome of executing one ErasureStep.

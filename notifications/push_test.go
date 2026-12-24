@@ -563,7 +563,11 @@ func TestFCMSenderAndServiceAccountTokenProvider(t *testing.T) {
 		NotificationID: "n-fcm-1",
 		Title:          "Order Dispatched",
 		Body:           "Your order is on the way.",
+		ClickPath:      "/orders/ord-1",
 		Tag:            "ord-1",
+		IconURL:        "https://cdn.abeta.dev/icon-192.png",
+		BadgeURL:       "/icons/badge-72.png",
+		ImageURL:       "https://cdn.abeta.dev/order-hero.png",
 		BadgeCount:     &badge,
 		Priority:       PriorityHigh,
 		ReceiptToken:   "rcpt-1",
@@ -571,6 +575,19 @@ func TestFCMSenderAndServiceAccountTokenProvider(t *testing.T) {
 	assert.Contains(t, string(capturedFCMReq), `"channel_id":"system"`)
 	assert.Contains(t, string(capturedFCMReq), `"priority":"HIGH"`)
 	assert.Contains(t, string(capturedFCMReq), `"badge":5`)
+	var parsedFCM map[string]any
+	require.NoError(t, json.Unmarshal(capturedFCMReq, &parsedFCM))
+	msgObj := parsedFCM["message"].(map[string]any)
+	webpushObj := msgObj["webpush"].(map[string]any)
+	fcmOpts := webpushObj["fcm_options"].(map[string]any)
+	assert.Equal(t, "/orders/ord-1", fcmOpts["link"])
+	wpNotif := webpushObj["notification"].(map[string]any)
+	assert.Equal(t, "Order Dispatched", wpNotif["title"])
+	assert.Equal(t, "Your order is on the way.", wpNotif["body"])
+	assert.Equal(t, "https://cdn.abeta.dev/icon-192.png", wpNotif["icon"])
+	assert.Equal(t, "/icons/badge-72.png", wpNotif["badge"])
+	assert.Equal(t, "https://cdn.abeta.dev/order-hero.png", wpNotif["image"])
+	assert.Equal(t, "ord-1", wpNotif["tag"])
 
 	// Broker.Send path
 	require.NoError(t, fcmSender.Send(context.Background(), Message{
@@ -1649,15 +1666,39 @@ func TestPushDeliveryPathsSanitizeDirectPushPayloadAssetURLs(t *testing.T) {
 		msgMap, _ := capturedFCM["message"].(map[string]any)
 		notifMap, _ := msgMap["notification"].(map[string]any)
 		assert.Equal(t, "", notifMap["image"], "FCM image must be stripped for %q", unsafeURL)
+		wpMap, _ := msgMap["webpush"].(map[string]any)
+		wpNotifMap, _ := wpMap["notification"].(map[string]any)
+		assert.Equal(t, "FCM Unsafe", wpNotifMap["title"])
+		assert.Equal(t, "Body", wpNotifMap["body"])
+		assert.NotContains(t, wpNotifMap, "icon", "FCM webpush.notification.icon must be omitted for %q", unsafeURL)
+		assert.NotContains(t, wpNotifMap, "badge", "FCM webpush.notification.badge must be omitted for %q", unsafeURL)
+		assert.NotContains(t, wpNotifMap, "image", "FCM webpush.notification.image must be omitted for %q", unsafeURL)
+		assert.NotContains(t, wpNotifMap, "tag")
+		wpOpts, _ := wpMap["fcm_options"].(map[string]any)
+		assert.Equal(t, "/", wpOpts["link"])
 	}
 	require.NoError(t, fcmSender.SendToToken(context.Background(), "fcm-tok-1", PushPayload{
-		Title:    "FCM Valid",
-		Body:     "Body",
-		ImageURL: "  https://cdn.abeta.dev/banner.png  ",
+		Title:     "FCM Valid",
+		Body:      "Body",
+		ClickPath: "/deals/42",
+		Tag:       "deal-42",
+		IconURL:   "  /icons/app-192.png  ",
+		BadgeURL:  "  https://cdn.abeta.dev/badge.png  ",
+		ImageURL:  "  https://cdn.abeta.dev/banner.png  ",
 	}))
 	fcmMsgMap, _ := capturedFCM["message"].(map[string]any)
 	fcmNotifMap, _ := fcmMsgMap["notification"].(map[string]any)
 	assert.Equal(t, "https://cdn.abeta.dev/banner.png", fcmNotifMap["image"])
+	fcmWPMap, _ := fcmMsgMap["webpush"].(map[string]any)
+	fcmWPNotif, _ := fcmWPMap["notification"].(map[string]any)
+	assert.Equal(t, "FCM Valid", fcmWPNotif["title"])
+	assert.Equal(t, "Body", fcmWPNotif["body"])
+	assert.Equal(t, "/icons/app-192.png", fcmWPNotif["icon"])
+	assert.Equal(t, "https://cdn.abeta.dev/badge.png", fcmWPNotif["badge"])
+	assert.Equal(t, "https://cdn.abeta.dev/banner.png", fcmWPNotif["image"])
+	assert.Equal(t, "deal-42", fcmWPNotif["tag"])
+	fcmWPOpts, _ := fcmWPMap["fcm_options"].(map[string]any)
+	assert.Equal(t, "/deals/42", fcmWPOpts["link"])
 
 	// 3. WebPushSender.SendToSubscription + APNSSender.SendToToken + PushDispatcher.Dispatch fan-out
 	pub, priv, err := GenerateVAPIDKeys()

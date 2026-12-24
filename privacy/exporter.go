@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -19,6 +20,8 @@ import (
 	"sync"
 	"time"
 )
+
+const maxBudgetTruncationAttempts = 8
 
 // SectionCollector gathers one named domain section for a subject's portability export.
 type SectionCollector interface {
@@ -50,16 +53,29 @@ func (f SectionFunc) Collect(ctx context.Context, subject Subject) (any, error) 
 	return f.Fn(ctx, subject)
 }
 
+// BudgetTruncator deterministically sheds data from collected export sections when
+// the serialized export would exceed the Exporter's MaxBytes cap.
+//
+// sections maps each registered section name to its collected Go payload, and maxBytes
+// is the Exporter's hard byte budget. When changed is true, Exporter re-serializes,
+// re-redacts (when WithValueRedactor is set), and re-audits the updated sections
+// against forbidden keys, marking ExportManifest.Truncated = true on success.
+// Returning changed == false, a non-nil error, or a bundle that still exceeds maxBytes
+// after bounded attempts fails closed.
+type BudgetTruncator func(ctx context.Context, subject Subject, sections map[string]any, maxBytes int64) (map[string]any, bool, error)
+
 // ExporterOption configures an Exporter created by NewExporter.
 type ExporterOption func(*exporterConfig)
 
 type exporterConfig struct {
-	maxBytes      int64
-	extraKeys     []string
-	clock         func() time.Time
-	format        ExportFormat
-	requireTenant bool
-	invalidOption error
+	maxBytes        int64
+	extraKeys       []string
+	clock           func() time.Time
+	format          ExportFormat
+	requireTenant   bool
+	valueRedactor   func(string) string
+	budgetTruncator BudgetTruncator
+	invalidOption   error
 }
 
 // WithMaxBytes sets the hard maximum export size in bytes (defaults to DefaultMaxExportBytes).
@@ -111,6 +127,37 @@ func WithFormat(format ExportFormat) ExporterOption {
 	}
 }
 
+// WithValueRedactor configures an optional pre-audit string-value redaction function
+// (such as RedactSecretStringValues) executed copy-on-write on JSON string values
+// before the secret-leak audit guard runs. JSON object keys are never passed to fn,
+// so forbidden server-side secret field keys continue to fail closed with
+// ErrSecretLeakDetected. Passing a nil function fails closed with ErrInvalidConfig.
+func WithValueRedactor(fn func(string) string) ExporterOption {
+	return func(c *exporterConfig) {
+		if fn == nil {
+			c.invalidOption = fmt.Errorf("%w: value redactor function must not be nil", ErrInvalidConfig)
+			return
+		}
+		c.valueRedactor = fn
+	}
+}
+
+// WithBudgetTruncation configures an optional BudgetTruncator invoked whenever the
+// serialized export exceeds MaxBytes so callers can deterministically shed oversized
+// collection slices and emit a valid truncated export (ExportManifest.Truncated = true)
+// instead of failing with ErrExportTooLarge. Truncated payloads always run through
+// value redaction (if configured) and the fail-closed secret-leak audit guard.
+// Passing a nil truncator fails closed with ErrInvalidConfig.
+func WithBudgetTruncation(fn BudgetTruncator) ExporterOption {
+	return func(c *exporterConfig) {
+		if fn == nil {
+			c.invalidOption = fmt.Errorf("%w: budget truncator function must not be nil", ErrInvalidConfig)
+			return
+		}
+		c.budgetTruncator = fn
+	}
+}
+
 type registeredSection struct {
 	name      string
 	collector SectionCollector
@@ -120,11 +167,13 @@ type registeredSection struct {
 // serialized payloads for secret-key leaks, enforces MaxBytes, and emits a
 // deterministic JSON bundle or ZIP archive.
 type Exporter struct {
-	maxBytes      int64
-	forbiddenKeys map[string]struct{}
-	clock         func() time.Time
-	format        ExportFormat
-	requireTenant bool
+	maxBytes        int64
+	forbiddenKeys   map[string]struct{}
+	clock           func() time.Time
+	format          ExportFormat
+	requireTenant   bool
+	valueRedactor   func(string) string
+	budgetTruncator BudgetTruncator
 
 	mu         sync.RWMutex
 	collectors []registeredSection
@@ -147,12 +196,14 @@ func NewExporter(opts ...ExporterOption) (*Exporter, error) {
 		return nil, cfg.invalidOption
 	}
 	return &Exporter{
-		maxBytes:      cfg.maxBytes,
-		forbiddenKeys: buildForbiddenKeySet(cfg.extraKeys),
-		clock:         cfg.clock,
-		format:        cfg.format,
-		requireTenant: cfg.requireTenant,
-		seenNames:     make(map[string]struct{}),
+		maxBytes:        cfg.maxBytes,
+		forbiddenKeys:   buildForbiddenKeySet(cfg.extraKeys),
+		clock:           cfg.clock,
+		format:          cfg.format,
+		requireTenant:   cfg.requireTenant,
+		valueRedactor:   cfg.valueRedactor,
+		budgetTruncator: cfg.budgetTruncator,
+		seenNames:       make(map[string]struct{}),
 	}, nil
 }
 
@@ -204,30 +255,36 @@ func (e *Exporter) Export(ctx context.Context, subject Subject, w io.Writer) (Ex
 		return ExportManifest{}, fmt.Errorf("%w: no export sections registered", ErrEmptyPipeline)
 	}
 
-	collected, err := e.collectAndAudit(ctx, normSubject, collectors)
-	if err != nil {
-		return ExportManifest{}, err
-	}
-
 	exportedAt := e.clock().UTC()
-	sectionNames, digests := summarizeSections(collected)
-	out, err := e.encodeBundle(normSubject, exportedAt, sectionNames, digests, collected)
+	var bundle encodedBundle
+	if e.budgetTruncator == nil {
+		var collected []collectedSection
+		collected, err = e.collectAndAudit(ctx, normSubject, collectors)
+		if err != nil {
+			return ExportManifest{}, err
+		}
+		bundle.sections, bundle.digests = summarizeSections(collected)
+		bundle.out, err = e.encodeBundle(normSubject, exportedAt, bundle.sections, bundle.digests, collected, false)
+	} else {
+		bundle, err = e.exportWithBudgetTruncation(ctx, normSubject, exportedAt, collectors)
+	}
 	if err != nil {
 		return ExportManifest{}, err
 	}
-	if _, err := w.Write(out); err != nil {
+	if _, err := w.Write(bundle.out); err != nil {
 		return ExportManifest{}, fmt.Errorf("privacy: write export: %w", err)
 	}
 
-	sum := sha256.Sum256(out)
+	sum := sha256.Sum256(bundle.out)
 	return ExportManifest{
 		Format:     e.format,
 		Subject:    normSubject,
 		ExportedAt: exportedAt,
-		Sections:   sectionNames,
-		Digests:    digests,
-		Bytes:      int64(len(out)),
+		Sections:   bundle.sections,
+		Digests:    bundle.digests,
+		Bytes:      int64(len(bundle.out)),
 		SHA256:     hex.EncodeToString(sum[:]),
+		Truncated:  bundle.truncated,
 	}, nil
 }
 
@@ -244,28 +301,140 @@ func (e *Exporter) collectAndAudit(ctx context.Context, subject Subject, collect
 		if err != nil {
 			return nil, fmt.Errorf("privacy: collect section %q: %w", name, err)
 		}
-		raw, err := marshalBoundedSection(name, payload, e.maxBytes-totalRaw, e.maxBytes)
+		sec, err := e.prepareSection(name, payload, e.maxBytes-totalRaw)
 		if err != nil {
 			return nil, err
 		}
-		totalRaw += int64(len(raw))
-
-		if err := auditJSONBytes(name, raw, e.forbiddenKeys); err != nil {
-			return nil, err
-		}
-
-		sum := sha256.Sum256(raw)
-		collected = append(collected, collectedSection{
-			name: name,
-			raw:  raw,
-			digest: SectionDigest{
-				Name:   name,
-				Bytes:  int64(len(raw)),
-				SHA256: hex.EncodeToString(sum[:]),
-			},
-		})
+		totalRaw += int64(len(sec.raw))
+		collected = append(collected, sec)
 	}
 	return collected, nil
+}
+
+func (e *Exporter) prepareSection(name string, payload any, remaining int64) (collectedSection, error) {
+	raw, err := marshalBoundedSection(name, payload, remaining, e.maxBytes)
+	if err != nil {
+		return collectedSection{}, err
+	}
+	if e.valueRedactor != nil {
+		raw, err = redactJSONStringValues(name, raw, e.valueRedactor, remaining, e.maxBytes)
+		if err != nil {
+			return collectedSection{}, err
+		}
+	}
+	if err := auditJSONBytes(name, raw, e.forbiddenKeys); err != nil {
+		return collectedSection{}, err
+	}
+	sum := sha256.Sum256(raw)
+	return collectedSection{
+		name: name,
+		raw:  raw,
+		digest: SectionDigest{
+			Name:   name,
+			Bytes:  int64(len(raw)),
+			SHA256: hex.EncodeToString(sum[:]),
+		},
+	}, nil
+}
+
+type encodedBundle struct {
+	out       []byte
+	sections  []string
+	digests   []SectionDigest
+	truncated bool
+}
+
+func (e *Exporter) exportWithBudgetTruncation(
+	ctx context.Context,
+	subject Subject,
+	exportedAt time.Time,
+	collectors []registeredSection,
+) (encodedBundle, error) {
+	payloads, err := collectRawPayloads(ctx, subject, collectors)
+	if err != nil {
+		return encodedBundle{}, err
+	}
+	bundle, err := e.buildBundleFromPayloads(ctx, subject, exportedAt, collectors, payloads, false)
+	if err == nil || !errors.Is(err, ErrExportTooLarge) {
+		return bundle, err
+	}
+
+	lastErr := err
+	for range maxBudgetTruncationAttempts {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return encodedBundle{}, ctxErr
+		}
+		updated, changed, tErr := e.budgetTruncator(ctx, subject, maps.Clone(payloads), e.maxBytes)
+		if tErr != nil {
+			return encodedBundle{}, fmt.Errorf("privacy: budget truncation: %w", tErr)
+		}
+		if !changed || updated == nil {
+			return encodedBundle{}, lastErr
+		}
+		next := make(map[string]any, len(collectors))
+		for _, reg := range collectors {
+			next[reg.name] = updated[reg.name]
+		}
+		payloads = next
+		bundle, err = e.buildBundleFromPayloads(ctx, subject, exportedAt, collectors, payloads, true)
+		if err == nil {
+			return bundle, nil
+		}
+		if !errors.Is(err, ErrExportTooLarge) {
+			return encodedBundle{}, err
+		}
+		lastErr = err
+	}
+	return encodedBundle{}, lastErr
+}
+
+func collectRawPayloads(ctx context.Context, subject Subject, collectors []registeredSection) (map[string]any, error) {
+	payloads := make(map[string]any, len(collectors))
+	for _, reg := range collectors {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		payload, err := reg.collector.Collect(ctx, subject)
+		if err != nil {
+			return nil, fmt.Errorf("privacy: collect section %q: %w", reg.name, err)
+		}
+		payloads[reg.name] = payload
+	}
+	return payloads, nil
+}
+
+func (e *Exporter) buildBundleFromPayloads(
+	ctx context.Context,
+	subject Subject,
+	exportedAt time.Time,
+	collectors []registeredSection,
+	payloads map[string]any,
+	truncated bool,
+) (encodedBundle, error) {
+	collected := make([]collectedSection, 0, len(collectors))
+	var totalRaw int64
+	for _, reg := range collectors {
+		if err := ctx.Err(); err != nil {
+			return encodedBundle{}, err
+		}
+		sec, err := e.prepareSection(reg.name, payloads[reg.name], e.maxBytes-totalRaw)
+		if err != nil {
+			return encodedBundle{}, err
+		}
+		totalRaw += int64(len(sec.raw))
+		collected = append(collected, sec)
+	}
+	names, digests := summarizeSections(collected)
+	out, err := e.encodeBundle(subject, exportedAt, names, digests, collected, truncated)
+	if err != nil {
+		return encodedBundle{}, err
+	}
+	return encodedBundle{
+		out:       out,
+		sections:  names,
+		digests:   digests,
+		truncated: truncated,
+	}, nil
 }
 
 func marshalBoundedSection(name string, payload any, remaining, maxTotal int64) ([]byte, error) {
@@ -296,23 +465,26 @@ func (e *Exporter) encodeBundle(
 	sectionNames []string,
 	digests []SectionDigest,
 	collected []collectedSection,
+	truncated bool,
 ) ([]byte, error) {
 	if e.format == FormatZIP {
-		return e.encodeZIPBundle(subject, exportedAt, sectionNames, digests, collected)
+		return e.encodeZIPBundle(subject, exportedAt, sectionNames, digests, collected, truncated)
 	}
-	return e.encodeJSONBundle(subject, exportedAt, digests, collected)
+	return e.encodeJSONBundle(subject, exportedAt, digests, collected, truncated)
 }
 
-func (e *Exporter) encodeJSONBundle(subject Subject, exportedAt time.Time, digests []SectionDigest, collected []collectedSection) ([]byte, error) {
+func (e *Exporter) encodeJSONBundle(subject Subject, exportedAt time.Time, digests []SectionDigest, collected []collectedSection, truncated bool) ([]byte, error) {
 	hdr, err := json.Marshal(struct {
 		Format     ExportFormat    `json:"format"`
 		ExportedAt time.Time       `json:"exported_at"`
 		Subject    Subject         `json:"subject"`
+		Truncated  bool            `json:"truncated,omitempty"`
 		Digests    []SectionDigest `json:"digests"`
 	}{
 		Format:     FormatJSON,
 		ExportedAt: exportedAt,
 		Subject:    subject,
+		Truncated:  truncated,
 		Digests:    digests,
 	})
 	if err != nil {
@@ -354,6 +526,7 @@ type zipManifestPayload struct {
 	Format     ExportFormat    `json:"format"`
 	ExportedAt time.Time       `json:"exported_at"`
 	Subject    Subject         `json:"subject"`
+	Truncated  bool            `json:"truncated,omitempty"`
 	Sections   []string        `json:"sections"`
 	Digests    []SectionDigest `json:"digests"`
 }
@@ -369,11 +542,13 @@ func (e *Exporter) encodeZIPBundle(
 	sectionNames []string,
 	digests []SectionDigest,
 	collected []collectedSection,
+	truncated bool,
 ) ([]byte, error) {
 	manifestBytes, err := json.Marshal(zipManifestPayload{
 		Format:     FormatZIP,
 		ExportedAt: exportedAt,
 		Subject:    subject,
+		Truncated:  truncated,
 		Sections:   sectionNames,
 		Digests:    digests,
 	})
