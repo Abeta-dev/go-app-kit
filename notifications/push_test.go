@@ -1263,28 +1263,51 @@ func TestSanitizePushAssetURL(t *testing.T) {
 		{name: "relative png with query", raw: "/app/icons/badge-72.png?v=2", want: "/app/icons/badge-72.png?v=2"},
 		{name: "relative webp with query and fragment trimmed", raw: "  /app/icons/hero.webp?v=2#top  ", want: "/app/icons/hero.webp?v=2#top"},
 		{name: "relative jpeg with percent-encoded space", raw: "/icons/brand%20badge.jpeg", want: "/icons/brand%20badge.jpeg"},
+		{name: "relative png with matrix param on parent dir", raw: "/icons/dir;v=1/icon.png", want: "/icons/dir;v=1/icon.png"},
+		{name: "relative png with valid query space and fragment space", raw: "/icons/icon.png?q=hello%20world&v=2#section%201", want: "/icons/icon.png?q=hello%20world&v=2#section%201"},
 		{name: "relative svg stem with png ext", raw: "/icons/logo.svg.png", want: "/icons/logo.svg.png"},
 		{name: "relative png with svg in query", raw: "/icons/icon.png?ref=logo.svg", want: "/icons/icon.png?ref=logo.svg"},
 		{name: "relative short path", raw: "/a", want: "/a"},
 
 		// Valid absolute HTTPS URLs
 		{name: "https png", raw: "https://cdn.example.com/icon.png", want: "https://cdn.example.com/icon.png"},
+		{name: "https png with single percent-encoded space", raw: "https://cdn.example.com/my%20icon.png", want: "https://cdn.example.com/my%20icon.png"},
 		{name: "https uppercase scheme webp", raw: "HTTPS://cdn.example.com/assets/hero.webp?w=600", want: "HTTPS://cdn.example.com/assets/hero.webp?w=600"},
 		{name: "https explicit port jpeg", raw: "https://cdn.example.com:443/images/photo.jpeg", want: "https://cdn.example.com:443/images/photo.jpeg"},
+		{name: "https max valid port", raw: "https://cdn.example.com:65535/icon.png", want: "https://cdn.example.com:65535/icon.png"},
+		{name: "https ipv6 host with port", raw: "https://[2001:db8::1]:443/icon.png", want: "https://[2001:db8::1]:443/icon.png"},
+		{name: "https signed query preserving valid escape", raw: "https://cdn.example.com/icon.png?sig=abc%252B#top", want: "https://cdn.example.com/icon.png?sig=abc%252B#top"},
 
 		// Empty / whitespace
 		{name: "empty", raw: "", want: fallback},
 		{name: "whitespace only", raw: "   \t\n  ", want: fallback},
 
-		// Blocked SVG / SVGZ variants
+		// Blocked SVG / SVGZ variants (trailing slash, dot, encoded space, NBSP, matrix param, Cf)
 		{name: "svg relative", raw: "/icons/logo.svg", want: fallback},
 		{name: "svg uppercase with query", raw: "/icons/logo.SVG?v=1", want: fallback},
 		{name: "svg with fragment", raw: "/icons/logo.svg#frag", want: fallback},
 		{name: "svg trailing slash", raw: "/icons/logo.svg/", want: fallback},
 		{name: "svg multiple trailing slashes", raw: "/icons/logo.svg///", want: fallback},
 		{name: "svg trailing dot segment", raw: "/icons/logo.svg/.", want: fallback},
+		{name: "svg trailing encoded space", raw: "/icons/logo.svg%20", want: fallback},
+		{name: "svg trailing encoded space then slash", raw: "/icons/logo.svg%20/", want: fallback},
+		{name: "svg trailing slash then encoded space", raw: "/icons/logo.svg/%20", want: fallback},
+		{name: "svg trailing encoded space before dot segment", raw: "/icons/logo.svg%20/.", want: fallback},
+		{name: "svg trailing encoded NBSP", raw: "/icons/logo.svg%C2%A0", want: fallback},
+		{name: "svg raw ZWSP", raw: "/icons/logo.svg\u200b", want: fallback},
+		{name: "svg encoded ZWSP", raw: "/icons/logo.svg%e2%80%8b", want: fallback},
+		{name: "svg raw BOM", raw: "/icons/logo.svg\ufeff", want: fallback},
+		{name: "svg encoded BOM", raw: "/icons/logo.svg%ef%bb%bf", want: fallback},
+		{name: "svg matrix param", raw: "/icons/logo.svg;v=1", want: fallback},
+		{name: "svg matrix param trailing slash", raw: "/icons/logo.svg;v=1/", want: fallback},
+		{name: "svg matrix param before dot segment", raw: "/icons/logo.svg;v=1/.", want: fallback},
+		{name: "svg encoded space before matrix param", raw: "/icons/logo.svg%20;v=1", want: fallback},
+		{name: "svg slash before matrix param", raw: "/icons/logo.svg/;v=1", want: fallback},
+		{name: "svg encoded semicolon matrix param", raw: "/icons/logo.svg%3bv=1", want: fallback},
 		{name: "svgz relative", raw: "/icons/logo.svgz", want: fallback},
 		{name: "svgz uppercase", raw: "https://cdn.example.com/icons/logo.SVGZ", want: fallback},
+		{name: "svgz trailing encoded space", raw: "/icons/logo.svgz%20", want: fallback},
+		{name: "svgz matrix param", raw: "/icons/logo.svgz;v=1", want: fallback},
 		{name: "svg percent-encoded g", raw: "/icons/logo.sv%67", want: fallback},
 		{name: "svg percent-encoded uppercase", raw: "/icons/logo.%53%56%47", want: fallback},
 		{name: "svgz percent-encoded z", raw: "/icons/logo.svg%7a", want: fallback},
@@ -1292,13 +1315,25 @@ func TestSanitizePushAssetURL(t *testing.T) {
 		{name: "svg double-encoded g", raw: "/icons/logo.sv%2567", want: fallback},
 		{name: "svg double-encoded trailing slash", raw: "/icons/logo.svg%252f", want: fallback},
 
-		// Malformed & multi-level percent encodings
+		// Malformed & multi-level percent encodings (any surviving "%" after url.Parse decode)
 		{name: "malformed percent escape", raw: "/icons/%E0%A4%A", want: fallback},
 		{name: "double-encoded malformed percent escape", raw: "/icons/%25E0%25A4%25A", want: fallback},
+		{name: "double-encoded question mark", raw: "/icons/a%253f.png", want: fallback},
+		{name: "double-encoded hash", raw: "/icons/a%2523.png", want: fallback},
+		{name: "double-encoded slash", raw: "/icons/a%252f.png", want: fallback},
+		{name: "double-encoded space", raw: "/icons/a%2520.png", want: fallback},
+		{name: "double-encoded letter", raw: "/icons/a%2561.png", want: fallback},
+		{name: "literal encoded percent", raw: "/icons/100%25.png", want: fallback},
+		{name: "https double-encoded question mark", raw: "https://cdn.example.com/a%253f.png", want: fallback},
 		{name: "triple-encoded traversal", raw: "/icons/%25252e%25252e/secret.png", want: fallback},
 
-		// Root-only & empty paths
+		// Root-only, whitespace-only & empty paths
 		{name: "root slash", raw: "/", want: fallback},
+		{name: "root encoded space", raw: "/%20", want: fallback},
+		{name: "root encoded NBSP", raw: "/%C2%A0", want: fallback},
+		{name: "root encoded space dot", raw: "/%20/.", want: fallback},
+		{name: "root dot encoded space", raw: "/.%20", want: fallback},
+		{name: "root matrix param", raw: "/;v=1", want: fallback},
 		{name: "root slash with query", raw: "/?v=1", want: fallback},
 		{name: "root slash with fragment", raw: "/#frag", want: fallback},
 		{name: "root dot", raw: "/.", want: fallback},
@@ -1307,14 +1342,36 @@ func TestSanitizePushAssetURL(t *testing.T) {
 		{name: "encoded protocol-relative smuggling", raw: "/%2fevil.com/a.png", want: fallback},
 		{name: "https empty path", raw: "https://cdn.example.com", want: fallback},
 		{name: "https root slash", raw: "https://cdn.example.com/", want: fallback},
+		{name: "https root encoded space", raw: "https://cdn.example.com/%20", want: fallback},
 		{name: "https root slash with query", raw: "https://cdn.example.com/?v=1", want: fallback},
 		{name: "https root dot", raw: "https://cdn.example.com/.", want: fallback},
 		{name: "https encoded root slash", raw: "https://cdn.example.com/%2f", want: fallback},
 		{name: "https double-encoded root slash", raw: "https://cdn.example.com/%252f", want: fallback},
 
-		// Scheme, host, userinfo, opaque & protocol-relative rejections
+		// Scheme, host, port, IPv6 zone, authority chars, userinfo, opaque & protocol-relative rejections
 		{name: "https empty host", raw: "https://", want: fallback},
+		{name: "https empty brackets host", raw: "https://[]/a.png", want: fallback},
 		{name: "https port only without hostname", raw: "https://:443/a.png", want: fallback},
+		{name: "https trailing colon empty port", raw: "https://cdn.example.com:/a.png", want: fallback},
+		{name: "https ipv6 trailing colon empty port", raw: "https://[::1]:/a.png", want: fallback},
+		{name: "https port zero", raw: "https://cdn.example.com:0/a.png", want: fallback},
+		{name: "https port 65536", raw: "https://cdn.example.com:65536/a.png", want: fallback},
+		{name: "https port overflow", raw: "https://cdn.example.com:999999999999999999999/a.png", want: fallback},
+		{name: "https non-digit port", raw: "https://cdn.example.com:abc/a.png", want: fallback},
+		{name: "https signed port", raw: "https://cdn.example.com:+443/a.png", want: fallback},
+		{name: "https ipv6 zone id", raw: "https://[fe80::1%25eth0]/a.png", want: fallback},
+		{name: "https ipv6 zone id with port", raw: "https://[fe80::1%25en0]:443/a.png", want: fallback},
+		{name: "https dot hostname", raw: "https://./a.png", want: fallback},
+		{name: "https dotdot hostname", raw: "https://../a.png", want: fallback},
+		{name: "https multi-dot hostname", raw: "https://.../a.png", want: fallback},
+		{name: "https quote in host", raw: `https://evil"com/a.png`, want: fallback},
+		{name: "https lt in host", raw: "https://evil<com/a.png", want: fallback},
+		{name: "https gt in host", raw: "https://evil>com/a.png", want: fallback},
+		{name: "https backtick in host", raw: "https://evil`com/a.png", want: fallback},
+		{name: "https lbrace in host", raw: "https://evil{com/a.png", want: fallback},
+		{name: "https rbrace in host", raw: "https://evil}com/a.png", want: fallback},
+		{name: "https pipe in host", raw: "https://evil|com/a.png", want: fallback},
+		{name: "https caret in host", raw: "https://evil^com/a.png", want: fallback},
 		{name: "https with userinfo", raw: "https://user:pass@cdn.example.com/a.png", want: fallback},
 		{name: "https opaque without slashes", raw: "https:cdn.example.com/a.png", want: fallback},
 		{name: "http insecure scheme", raw: "http://cdn.example.com/a.png", want: fallback},
@@ -1325,16 +1382,40 @@ func TestSanitizePushAssetURL(t *testing.T) {
 		// Path traversal
 		{name: "relative parent without leading slash", raw: "../secret.png", want: fallback},
 		{name: "relative dotdot segment", raw: "/icons/../secret.png", want: fallback},
+		{name: "relative dotdot with matrix param", raw: "/icons/..;v=1/secret.png", want: fallback},
 		{name: "percent-encoded dotdot segment", raw: "/icons/%2e%2e/secret.png", want: fallback},
 		{name: "dotdot with encoded slash", raw: "/icons/..%2fsecret.png", want: fallback},
 		{name: "double-encoded dotdot segment", raw: "/icons/%252e%252e/secret.png", want: fallback},
 		{name: "https percent-encoded dotdot segment", raw: "https://cdn.example.com/icons/%2e%2e/secret.png", want: fallback},
 
-		// Control characters, invalid UTF-8, backslashes & internal whitespace
+		// Query & fragment percent-escape and unsafe-rune rejections
+		{name: "query truncated percent escape", raw: "/icons/icon.png?v=%2", want: fallback},
+		{name: "query trailing percent", raw: "/icons/icon.png?v=%", want: fallback},
+		{name: "query invalid hex escape", raw: "https://cdn.example.com/icon.png?v=%ZZ", want: fallback},
+		{name: "query encoded null byte", raw: "/icons/icon.png?v=%00", want: fallback},
+		{name: "query encoded LF", raw: "/icons/icon.png?v=%0a", want: fallback},
+		{name: "query encoded backslash", raw: "/icons/icon.png?v=%5c", want: fallback},
+		{name: "query encoded invalid UTF-8", raw: "/icons/icon.png?v=%ff", want: fallback},
+		{name: "query encoded ZWSP", raw: "/icons/icon.png?v=%e2%80%8b", want: fallback},
+		{name: "query encoded BiDi RLO", raw: "https://cdn.example.com/icon.png?v=%e2%80%ae", want: fallback},
+		{name: "fragment encoded null byte", raw: "/icons/icon.png#%00", want: fallback},
+		{name: "fragment encoded LF", raw: "/icons/icon.png#%0a", want: fallback},
+		{name: "fragment encoded backslash", raw: "/icons/icon.png#%5c", want: fallback},
+		{name: "fragment encoded invalid UTF-8", raw: "/icons/icon.png#%ff", want: fallback},
+		{name: "fragment raw BiDi RLO", raw: "/icons/icon.png#\u202e", want: fallback},
+		{name: "fragment encoded BiDi RLO", raw: "/icons/icon.png#%e2%80%ae", want: fallback},
+		{name: "fragment truncated percent escape", raw: "https://cdn.example.com/icon.png#%2", want: fallback},
+
+		// Control characters, unicode.Cf, line/paragraph separators, invalid UTF-8, backslashes & internal whitespace
 		{name: "raw null byte", raw: "/icons/a\x00.png", want: fallback},
 		{name: "raw DEL char", raw: "/icons/a\x7f.png", want: fallback},
 		{name: "raw C1 control char", raw: "/icons/a\u0085.png", want: fallback},
 		{name: "raw C1 upper bound control char", raw: "/icons/a\u009f.png", want: fallback},
+		{name: "raw BiDi RLO spoofing", raw: "/icons/icon\u202egnp.png", want: fallback},
+		{name: "encoded BiDi RLO spoofing", raw: "/icons/icon%e2%80%aegnp.png", want: fallback},
+		{name: "raw line separator", raw: "/icons/a\u2028.png", want: fallback},
+		{name: "encoded line separator", raw: "/icons/a%e2%80%a8.png", want: fallback},
+		{name: "encoded paragraph separator", raw: "/icons/a%e2%80%a9.png", want: fallback},
 		{name: "decoded null byte", raw: "/icons/a%00.png", want: fallback},
 		{name: "decoded LF", raw: "/icons/a%0a.png", want: fallback},
 		{name: "decoded DEL", raw: "/icons/a%7f.png", want: fallback},
@@ -1402,4 +1483,206 @@ func TestPushPayloadFromMessageSanitizesAssetURLs(t *testing.T) {
 	assert.Empty(t, emptyMetaPayload.IconURL)
 	assert.Empty(t, emptyMetaPayload.BadgeURL)
 	assert.Empty(t, emptyMetaPayload.ImageURL)
+}
+
+func TestPushDeliveryPathsSanitizeDirectPushPayloadAssetURLs(t *testing.T) {
+	unsafeVectors := []string{
+		"/icons/logo.svg",
+		"https://cdn.abeta.dev/logo.svgz",
+		"javascript:alert(1)",
+		"data:image/png;base64,iVBORw0KGgo=",
+		"http://cdn.abeta.dev/insecure.png",
+		"//evil.com/icon.png",
+	}
+
+	// 1. PushPayload.MarshalBounded strips unsafe asset URLs and preserves valid HTTPS raster URLs
+	for _, unsafeURL := range unsafeVectors {
+		t.Run("MarshalBounded/strip/"+unsafeURL, func(t *testing.T) {
+			raw, err := (PushPayload{
+				Title:    "Direct Payload",
+				Body:     "Body",
+				IconURL:  unsafeURL,
+				BadgeURL: unsafeURL,
+				ImageURL: unsafeURL,
+			}).MarshalBounded()
+			require.NoError(t, err)
+			var decoded PushPayload
+			require.NoError(t, json.Unmarshal(raw, &decoded))
+			assert.Empty(t, decoded.IconURL)
+			assert.Empty(t, decoded.BadgeURL)
+			assert.Empty(t, decoded.ImageURL)
+		})
+	}
+	validRaw, err := (PushPayload{
+		Title:    "Direct Valid",
+		Body:     "Body",
+		IconURL:  "  https://cdn.abeta.dev/icon.png  ",
+		BadgeURL: "https://cdn.abeta.dev/badge.png",
+		ImageURL: "https://cdn.abeta.dev/image.png",
+	}).MarshalBounded()
+	require.NoError(t, err)
+	var validDecoded PushPayload
+	require.NoError(t, json.Unmarshal(validRaw, &validDecoded))
+	assert.Equal(t, "https://cdn.abeta.dev/icon.png", validDecoded.IconURL)
+	assert.Equal(t, "https://cdn.abeta.dev/badge.png", validDecoded.BadgeURL)
+	assert.Equal(t, "https://cdn.abeta.dev/image.png", validDecoded.ImageURL)
+
+	// 2. FCMSender.SendToToken strips unsafe ImageURL and preserves valid HTTPS raster ImageURL
+	var capturedFCM map[string]any
+	fcmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		capturedFCM = nil
+		_ = json.Unmarshal(raw, &capturedFCM)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"name":"ok"}`))
+	}))
+	defer fcmSrv.Close()
+
+	fcmSender, err := NewFCMSender(FCMConfig{
+		ProjectID:     "abeta-prod",
+		BaseURL:       fcmSrv.URL,
+		TokenProvider: func(context.Context) (string, error) { return "ya29.tok", nil },
+	})
+	require.NoError(t, err)
+
+	for _, unsafeURL := range unsafeVectors {
+		require.NoError(t, fcmSender.SendToToken(context.Background(), "fcm-tok-1", PushPayload{
+			Title:    "FCM Unsafe",
+			Body:     "Body",
+			IconURL:  unsafeURL,
+			BadgeURL: unsafeURL,
+			ImageURL: unsafeURL,
+		}))
+		msgMap, _ := capturedFCM["message"].(map[string]any)
+		notifMap, _ := msgMap["notification"].(map[string]any)
+		assert.Equal(t, "", notifMap["image"], "FCM image must be stripped for %q", unsafeURL)
+	}
+	require.NoError(t, fcmSender.SendToToken(context.Background(), "fcm-tok-1", PushPayload{
+		Title:    "FCM Valid",
+		Body:     "Body",
+		ImageURL: "  https://cdn.abeta.dev/banner.png  ",
+	}))
+	fcmMsgMap, _ := capturedFCM["message"].(map[string]any)
+	fcmNotifMap, _ := fcmMsgMap["notification"].(map[string]any)
+	assert.Equal(t, "https://cdn.abeta.dev/banner.png", fcmNotifMap["image"])
+
+	// 3. WebPushSender.SendToSubscription + APNSSender.SendToToken + PushDispatcher.Dispatch fan-out
+	pub, priv, err := GenerateVAPIDKeys()
+	require.NoError(t, err)
+	var capturedWP []byte
+	wpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedWP, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer wpSrv.Close()
+
+	wpSender, err := NewWebPushSender(WebPushConfig{
+		Subject:         "mailto:push@abeta.dev",
+		PublicKey:       pub,
+		PrivateKey:      priv,
+		AllowedHosts:    []string{"*"},
+		URLGuardOptions: []urlguard.Option{urlguard.WithAllowHTTP(), urlguard.WithAllowPrivateIPs()},
+	})
+	require.NoError(t, err)
+
+	_, p8PEM := generateTestP8Key(t)
+	var capturedAPNS map[string]any
+	apnsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		capturedAPNS = nil
+		_ = json.Unmarshal(raw, &capturedAPNS)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer apnsSrv.Close()
+
+	apnsSender, err := NewAPNSSender(APNSConfig{
+		TeamID:        "TEAM123456",
+		KeyID:         "KEY1234567",
+		BundleID:      "dev.abeta.kmp",
+		PrivateKeyPEM: p8PEM,
+		BaseURL:       apnsSrv.URL,
+		HTTPClient:    apnsSrv.Client(),
+	})
+	require.NoError(t, err)
+
+	sub, uaPriv, authSecret := makeTestSubscription(t, wpSrv.URL+"/push/1")
+	store := NewMemoryPushDeviceStore()
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID:  "t1",
+		UserID:    "u-assets",
+		DeviceID:  "dev-wp",
+		Transport: PushTransportWebVAPID,
+		WebPush:   &sub,
+	})
+	require.NoError(t, err)
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID:  "t1",
+		UserID:    "u-assets",
+		DeviceID:  "dev-fcm",
+		Transport: PushTransportFCMAndroid,
+		Token:     "fcm-tok-dispatch",
+	})
+	require.NoError(t, err)
+	_, err = store.UpsertDevice(context.Background(), PushDevice{
+		TenantID:  "t1",
+		UserID:    "u-assets",
+		DeviceID:  "dev-apns",
+		Transport: PushTransportAPNSIOS,
+		Token:     strings.Repeat("ab", 32),
+	})
+	require.NoError(t, err)
+
+	dispatcher := NewPushDispatcher(store, wpSender, fcmSender, WithPushAPNS(apnsSender))
+
+	// Dispatch unsafe asset URLs across all 3 transports
+	for _, unsafeURL := range unsafeVectors {
+		res, err := dispatcher.Dispatch(context.Background(), "t1", "u-assets", PushPayload{
+			Title:    "Dispatch Unsafe",
+			Body:     "Body",
+			IconURL:  unsafeURL,
+			BadgeURL: unsafeURL,
+			ImageURL: unsafeURL,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 3, res.Sent)
+
+		var wpPayload PushPayload
+		require.NoError(t, json.Unmarshal(decryptRFC8291(t, capturedWP, uaPriv, authSecret), &wpPayload))
+		assert.Empty(t, wpPayload.IconURL, "WebPush iconUrl stripped for %q", unsafeURL)
+		assert.Empty(t, wpPayload.BadgeURL, "WebPush badgeUrl stripped for %q", unsafeURL)
+		assert.Empty(t, wpPayload.ImageURL, "WebPush imageUrl stripped for %q", unsafeURL)
+
+		dm, _ := capturedFCM["message"].(map[string]any)
+		dn, _ := dm["notification"].(map[string]any)
+		assert.Equal(t, "", dn["image"], "Dispatcher FCM image stripped for %q", unsafeURL)
+
+		_, hasIcon := capturedAPNS["iconUrl"]
+		_, hasImage := capturedAPNS["imageUrl"]
+		assert.False(t, hasIcon, "Dispatcher APNs iconUrl stripped for %q", unsafeURL)
+		assert.False(t, hasImage, "Dispatcher APNs imageUrl stripped for %q", unsafeURL)
+	}
+
+	// Dispatch valid HTTPS raster URLs across all 3 transports
+	res, err := dispatcher.Dispatch(context.Background(), "t1", "u-assets", PushPayload{
+		Title:    "Dispatch Valid",
+		Body:     "Body",
+		IconURL:  "https://cdn.abeta.dev/icon.png",
+		BadgeURL: "https://cdn.abeta.dev/badge.png",
+		ImageURL: "https://cdn.abeta.dev/hero.png",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 3, res.Sent)
+
+	var wpValid PushPayload
+	require.NoError(t, json.Unmarshal(decryptRFC8291(t, capturedWP, uaPriv, authSecret), &wpValid))
+	assert.Equal(t, "https://cdn.abeta.dev/icon.png", wpValid.IconURL)
+	assert.Equal(t, "https://cdn.abeta.dev/badge.png", wpValid.BadgeURL)
+	assert.Equal(t, "https://cdn.abeta.dev/hero.png", wpValid.ImageURL)
+
+	dm, _ := capturedFCM["message"].(map[string]any)
+	dn, _ := dm["notification"].(map[string]any)
+	assert.Equal(t, "https://cdn.abeta.dev/hero.png", dn["image"])
+
+	assert.Equal(t, "https://cdn.abeta.dev/icon.png", capturedAPNS["iconUrl"])
+	assert.Equal(t, "https://cdn.abeta.dev/hero.png", capturedAPNS["imageUrl"])
 }

@@ -258,6 +258,7 @@ func validateAPNSDeviceToken(raw string) (string, error) {
 }
 
 func buildAPNSRequestBody(p PushPayload) []byte {
+	p = normalizePushPayload(p)
 	clickPath := p.ClickPath
 	if clickPath == "" {
 		clickPath = "/"

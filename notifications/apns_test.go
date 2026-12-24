@@ -452,3 +452,72 @@ type roundTripperFunc func(*http.Request) (*http.Response, error)
 func (f roundTripperFunc) Do(req *http.Request) (*http.Response, error) {
 	return f(req)
 }
+
+func TestAPNSSender_SendToToken_SanitizesPushPayloadAssetURLs(t *testing.T) {
+	_, p8PEM := generateTestP8Key(t)
+	validToken := strings.Repeat("a1b2c3d4", 8)
+
+	var seenBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		seenBody = nil
+		_ = json.Unmarshal(raw, &seenBody)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	sender, err := NewAPNSSender(APNSConfig{
+		TeamID:        "TEAM123456",
+		KeyID:         "KEY1234567",
+		BundleID:      "dev.abeta.kmp",
+		PrivateKeyPEM: p8PEM,
+		BaseURL:       srv.URL,
+		HTTPClient:    srv.Client(),
+	})
+	if err != nil {
+		t.Fatalf("NewAPNSSender: %v", err)
+	}
+
+	unsafeVectors := []string{
+		"/icons/logo.svg",
+		"https://cdn.abeta.dev/logo.svgz",
+		"javascript:alert(1)",
+		"data:image/png;base64,iVBORw0KGgo=",
+		"http://cdn.abeta.dev/insecure.png",
+		"//evil.com/icon.png",
+	}
+	for _, unsafeURL := range unsafeVectors {
+		err := sender.SendToToken(context.Background(), validToken, PushPayload{
+			Title:    "Unsafe Asset",
+			Body:     "Must be stripped",
+			IconURL:  unsafeURL,
+			BadgeURL: unsafeURL,
+			ImageURL: unsafeURL,
+		}, 0)
+		if err != nil {
+			t.Fatalf("SendToToken(%q) unexpected error: %v", unsafeURL, err)
+		}
+		if _, exists := seenBody["iconUrl"]; exists {
+			t.Fatalf("expected unsafe iconUrl %q to be stripped, got %#v", unsafeURL, seenBody["iconUrl"])
+		}
+		if _, exists := seenBody["imageUrl"]; exists {
+			t.Fatalf("expected unsafe imageUrl %q to be stripped, got %#v", unsafeURL, seenBody["imageUrl"])
+		}
+	}
+
+	err = sender.SendToToken(context.Background(), validToken, PushPayload{
+		Title:    "Valid Asset",
+		Body:     "Must pass through",
+		IconURL:  "  https://cdn.abeta.dev/icon.png  ",
+		ImageURL: "https://cdn.abeta.dev/image.png",
+	}, 0)
+	if err != nil {
+		t.Fatalf("SendToToken valid unexpected error: %v", err)
+	}
+	if seenBody["iconUrl"] != "https://cdn.abeta.dev/icon.png" {
+		t.Fatalf("expected trimmed valid iconUrl, got %#v", seenBody["iconUrl"])
+	}
+	if seenBody["imageUrl"] != "https://cdn.abeta.dev/image.png" {
+		t.Fatalf("expected valid imageUrl, got %#v", seenBody["imageUrl"])
+	}
+}

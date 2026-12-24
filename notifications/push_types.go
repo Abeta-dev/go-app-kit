@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -165,14 +166,24 @@ func ValidateClickPath(clickPath string) error {
 // (icon, badge, or image) for W3C Web Push, FCM, and APNs payloads, returning the
 // trimmed URL when safe or fallback otherwise.
 //
+// The fallback argument is caller-trusted and returned verbatim without additional
+// sanitization when raw is rejected; callers should pass a known-safe static asset
+// URL or "".
+//
 // It permits only application-relative paths starting with "/" (excluding root-only
-// paths such as "/", "/?v=1", or "/#frag") and absolute "https://" URLs with a
-// non-empty host and non-root path. It rejects ASCII/Unicode C1 control characters,
-// internal whitespace, backslashes, protocol-relative URLs ("//..."), embedded
-// userinfo, opaque/non-HTTPS schemes (such as "http:", "javascript:", or "data:"),
-// malformed or multi-level percent encodings, path traversal segments (".."), and
-// vector asset extensions (".svg" and ".svgz", case-insensitive and across
-// percent-decoding and trailing slashes) that OS notification trays fail to render.
+// or whitespace-only paths such as "/", "/%20", "/?v=1", or "/#frag") and absolute
+// "https://" URLs with a valid non-empty host (no trailing ":", no IPv6 zone IDs,
+// no dot-only hostnames, no illegal authority characters, and optional port in
+// 1..65535) and non-root path. It rejects ASCII/Unicode C1 control characters,
+// Unicode format/BiDi/zero-width characters (unicode.Cf) and line/paragraph
+// separators, invalid UTF-8, internal whitespace, backslashes, protocol-relative
+// URLs ("//..."), embedded userinfo, opaque/non-HTTPS schemes (such as "http:",
+// "javascript:", or "data:"), malformed query escapes or unsafe query/fragment
+// runes, any surviving "%" from multi-level percent encodings in paths, path
+// traversal segments (".."), and vector asset extensions (".svg" and ".svgz",
+// case-insensitive across percent-decoding, trailing whitespace/slashes, dot
+// segments, and final-segment ";..." matrix parameters) that OS notification trays
+// fail to render.
 func SanitizePushAssetURL(raw, fallback string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.HasPrefix(trimmed, "//") || hasUnsafePushAssetRune(trimmed, true) {
@@ -186,11 +197,10 @@ func SanitizePushAssetURL(raw, fallback string) string {
 	if !isAllowedPushAssetURLStructure(u, isRelative) {
 		return fallback
 	}
-	decodedPath, err := url.PathUnescape(u.Path)
-	if err != nil || strings.Contains(decodedPath, "%") {
+	if strings.Contains(u.Path, "%") || !isSafePushAssetPath(u.Path, isRelative) {
 		return fallback
 	}
-	if !isSafePushAssetPath(u.Path, isRelative) || !isSafePushAssetPath(decodedPath, isRelative) {
+	if !isSafePushAssetQueryAndFragment(u) {
 		return fallback
 	}
 	return trimmed
@@ -201,7 +211,9 @@ func hasUnsafePushAssetRune(s string, rejectSpace bool) bool {
 		return true
 	}
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == '\\' || (rejectSpace && unicode.IsSpace(r)) {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || r == '\\' ||
+			unicode.Is(unicode.Cf, r) || r == '\u2028' || r == '\u2029' ||
+			(rejectSpace && unicode.IsSpace(r)) {
 			return true
 		}
 	}
@@ -215,7 +227,37 @@ func isAllowedPushAssetURLStructure(u *url.URL, relative bool) bool {
 	if relative {
 		return u.Scheme == "" && u.Host == ""
 	}
-	return strings.EqualFold(u.Scheme, "https") && u.Hostname() != ""
+	if !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	return isValidPushAssetHost(u)
+}
+
+func isValidPushAssetHost(u *url.URL) bool {
+	host := u.Hostname()
+	if host == "" || strings.HasSuffix(u.Host, ":") ||
+		strings.Contains(host, "%") ||
+		strings.Trim(host, ".") == "" ||
+		strings.ContainsAny(u.Host, "\"<>`{}|^") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		p, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || p == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafePushAssetQueryAndFragment(u *url.URL) bool {
+	if u.RawQuery != "" {
+		decodedQuery, err := url.QueryUnescape(u.RawQuery)
+		if err != nil || hasUnsafePushAssetRune(decodedQuery, false) {
+			return false
+		}
+	}
+	return !hasUnsafePushAssetRune(u.Fragment, false)
 }
 
 func isSafePushAssetPath(p string, relative bool) bool {
@@ -225,26 +267,47 @@ func isSafePushAssetPath(p string, relative bool) bool {
 	if relative && strings.HasPrefix(p, "//") {
 		return false
 	}
-	trimmed := strings.TrimRight(p, "/")
-	if trimmed == "" {
-		return false
-	}
 	for seg := range strings.SplitSeq(p, "/") {
-		if seg == ".." {
+		segName, _, _ := strings.Cut(seg, ";")
+		if segName == ".." {
 			return false
 		}
 	}
-	cleaned := path.Clean(p)
-	if cleaned == "/" {
+	trimmed := trimPushAssetExtTarget(p)
+	if trimmed == "" {
+		return false
+	}
+	cleaned := trimPushAssetExtTarget(path.Clean(trimmed))
+	if cleaned == "" {
 		return false
 	}
 	return !hasDisallowedPushAssetExt(trimmed) && !hasDisallowedPushAssetExt(cleaned)
+}
+
+func isTrailingPushPathRune(r rune) bool {
+	return r == '/' || unicode.IsSpace(r)
+}
+
+func trimPushAssetExtTarget(p string) string {
+	s := strings.TrimRightFunc(p, isTrailingPushPathRune)
+	lastSlash := strings.LastIndexByte(s, '/')
+	if semi := strings.IndexByte(s[lastSlash+1:], ';'); semi >= 0 {
+		s = strings.TrimRightFunc(s[:lastSlash+1+semi], isTrailingPushPathRune)
+	}
+	return s
 }
 
 func hasDisallowedPushAssetExt(p string) bool {
 	n := len(p)
 	return (n >= 4 && strings.EqualFold(p[n-4:], ".svg")) ||
 		(n >= 5 && strings.EqualFold(p[n-5:], ".svgz"))
+}
+
+func normalizePushPayload(p PushPayload) PushPayload {
+	p.IconURL = SanitizePushAssetURL(p.IconURL, "")
+	p.BadgeURL = SanitizePushAssetURL(p.BadgeURL, "")
+	p.ImageURL = SanitizePushAssetURL(p.ImageURL, "")
+	return p
 }
 
 // ValidateWebPushEndpoint validates a client-supplied Web Push endpoint URL against
@@ -291,10 +354,11 @@ func matchesAllowedHost(host string, allowed []string) bool {
 	return false
 }
 
-// MarshalBounded normalizes defaults, validates ClickPath and Actions, marshals the
-// canonical PushPayload to JSON, and enforces the 4,096-byte cross-platform ceiling.
+// MarshalBounded normalizes defaults, sanitizes IconURL/BadgeURL/ImageURL via
+// SanitizePushAssetURL, validates ClickPath and Actions, marshals the canonical
+// PushPayload to JSON, and enforces the 4,096-byte cross-platform ceiling.
 func (p PushPayload) MarshalBounded() ([]byte, error) {
-	normalized := p
+	normalized := normalizePushPayload(p)
 	if normalized.Version <= 0 {
 		normalized.Version = 1
 	}
@@ -337,7 +401,7 @@ func pushUrgencyHeader(p Priority) string {
 }
 
 func pushPayloadFromMessage(msg Message) PushPayload {
-	return PushPayload{
+	return normalizePushPayload(PushPayload{
 		Version:        1,
 		NotificationID: msg.ID,
 		Category:       msg.Metadata["category"],
@@ -345,12 +409,12 @@ func pushPayloadFromMessage(msg Message) PushPayload {
 		Body:           msg.Body,
 		ClickPath:      msg.Metadata["click_path"],
 		Tag:            msg.Metadata["tag"],
-		IconURL:        SanitizePushAssetURL(msg.Metadata["icon_url"], ""),
-		BadgeURL:       SanitizePushAssetURL(msg.Metadata["badge_url"], ""),
-		ImageURL:       SanitizePushAssetURL(msg.Metadata["image_url"], ""),
+		IconURL:        msg.Metadata["icon_url"],
+		BadgeURL:       msg.Metadata["badge_url"],
+		ImageURL:       msg.Metadata["image_url"],
 		Priority:       msg.Priority,
 		ReceiptToken:   msg.Metadata["receipt_token"],
-	}
+	})
 }
 
 func dispatchPushMessage(ctx context.Context, msg Message, deliver func(ctx context.Context, recipient string, payload PushPayload) error) error {
