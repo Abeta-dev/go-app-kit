@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- consent: Added `HMACIP(ip, key)` (HMAC-SHA256 with a secret key) for receipt IP digests.
+
+### Deprecated
+- consent: `HashIP` is deprecated (remove in >= v0.29.0) in favour of `HMACIP`: a salted SHA-256 of an IPv4 address can be reversed by trying all ~4 billion addresses once the salt is known, which is easy if it is stored next to the receipts.
+
 ## [0.26.0] - 2026-12-24
 
 ### Added

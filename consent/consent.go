@@ -5,6 +5,7 @@
 package consent
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -141,6 +142,8 @@ func NewReceipt(tenantID, subjectID, actorID, resourceID string, decision Decisi
 
 // HashIP returns a deterministic SHA-256 hex digest of ip combined with salt.
 // Returns an empty string when ip is empty or whitespace.
+//
+// Deprecated: Since v0.27.0 (remove in >= v0.29.0). Use HMACIP instead.
 func HashIP(ip, salt string) string {
 	trimmed := strings.TrimSpace(ip)
 	if trimmed == "" {
@@ -148,6 +151,21 @@ func HashIP(ip, salt string) string {
 	}
 	sum := sha256.Sum256([]byte(salt + ":" + trimmed))
 	return hex.EncodeToString(sum[:])
+}
+
+// HMACIP returns the lowercase hex HMAC-SHA256 of the trimmed ip under key for
+// consent receipts. Unlike HashIP's salted SHA-256, which anyone holding the salt
+// can reverse by trying all ~4 billion IPv4 addresses, the digest stays private
+// as long as key does: keep it secret, outside the database, and at least 32
+// random bytes. Returns "" when ip is blank or key is empty.
+func HMACIP(ip string, key []byte) string {
+	trimmed := strings.TrimSpace(ip)
+	if trimmed == "" || len(key) == 0 {
+		return ""
+	}
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(trimmed))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // Summary aggregates decision counts and response rate across a set of receipts.

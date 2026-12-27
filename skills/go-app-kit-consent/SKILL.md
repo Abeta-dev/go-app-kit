@@ -7,12 +7,12 @@ description: "Record broadcast acknowledgements and DPDP/GDPR digital consent re
 
 Use this zero-dependency package to construct validated consent/acknowledgement receipts without storing raw client IP addresses.
 
-## 1. Core API (`NewReceipt`, `HashIP`, `Summarize`, `Decision`)
+## 1. Core API (`NewReceipt`, `HMACIP`, `Summarize`, `Decision`)
 
 ```go
 import "github.com/abeta-dev/go-app-kit/consent"
 
-ipHash := consent.HashIP("203.0.113.10", tenantSecretSalt)
+ipHash := consent.HMACIP("203.0.113.10", ipHMACKey) // 32+ secret random bytes kept outside the DB
 receipt, err := consent.NewReceipt(
 	"org-123",
 	"subj-456",
