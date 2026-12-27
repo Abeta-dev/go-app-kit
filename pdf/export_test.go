@@ -2,6 +2,7 @@ package pdf
 
 import (
 	"context"
+	"net"
 	"strings"
 	"testing"
 
@@ -22,6 +23,13 @@ func SetGeneratorFactoryForTesting(fn func(opts Options) (pdfGenerator, error)) 
 		generatorFactory = orig
 		generatorFactoryMu.Unlock()
 	}
+}
+
+// SetWkhtmlListenLoopbackForTesting replaces the listener used for the wkhtmltopdf sandbox proxy.
+func SetWkhtmlListenLoopbackForTesting(fn func(context.Context) (net.Listener, error)) func() {
+	orig := wkhtmlListenLoopback
+	wkhtmlListenLoopback = fn
+	return func() { wkhtmlListenLoopback = orig }
 }
 
 // MockPDFGenerator is an in-memory generator mock for testing WkhtmlRenderer.
