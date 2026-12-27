@@ -53,9 +53,9 @@ npx skills add abeta-dev/go-app-kit
   - `Renderer`, `ChromiumRenderer`, `NewChromiumRenderer(opts ...ChromiumOption) *ChromiumRenderer`, `FindChromiumBinary() (string, error)`
   - `PureGoRenderer`, `NewPureGoRenderer(opts ...PureGoOption) *PureGoRenderer`, `WithPureGoFontSize`, `WithPureGoLineHeight`, `WithPureGoPageNumbers`, `(*PureGoRenderer).RenderLines(lines []string, opts Options) ([]byte, error)`, `ErrPureGoLimitExceeded` (zero external binaries, PDF 1.4, linear `O(N)` tag-boundary HTML stripping, currency transliteration `₹`/`€`/`£`, `"Page N of M"` footers, 10 MiB / 1000-page DoS limits)
   - `WkhtmlRenderer`, `NewWkhtmlRenderer(maxConcurrent ...int) *WkhtmlRenderer` *(Deprecated since `v0.8.0`, remove in `>= v0.10.0`)*
-  - `Options`, `Option`, `WithPageSize`, `WithOrientation`, `WithMargins`, `WithDPI`, `WithTitle`, `WithRenderer`
+  - `Options`, `Option`, `WithPageSize`, `WithOrientation`, `WithMargins`, `WithDPI`, `WithTitle`, `WithLocalFileAccess`, `WithNetworkAccess`, `WithJavaScript`, `WithRenderer`
   - `GSTInvoiceTemplate`, `ReceiptTemplate`
-- **Summary**: Compiles HTML/Go templates into PDF buffers via modern headless Chromium (ephemeral loopback HTTP SSRF isolation, CSS `@page` rules, bounded concurrency) or zero-dependency pure-Go PDF 1.4, alongside embedded Indian GST B2B tax invoice and payment receipt templates.
+- **Summary**: Compiles HTML/Go templates into PDF buffers via modern headless Chromium (ephemeral loopback HTTP SSRF isolation, fail-closed loopback sandbox proxy & CSP blocking remote fetches/JS by default, CSS `@page` rules, bounded concurrency) or zero-dependency pure-Go PDF 1.4, alongside embedded Indian GST B2B tax invoice and payment receipt templates.
 
 ### 3. `notifications` & `notifications/pgstore` — Multi-Channel Notification Dispatcher & PostgreSQL Push Device Store
 - **Import Paths**: `github.com/abeta-dev/go-app-kit/notifications`, `github.com/abeta-dev/go-app-kit/notifications/pgstore`

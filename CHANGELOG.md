@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- pdf: The Chromium and wkhtmltopdf renderers no longer fetch remote resources or run JavaScript from the HTML they render by default. Every request goes through a package-owned loopback proxy that refuses anything but the page itself (Chromium also gets `--proxy-bypass-list=<-loopback>`, so IP literals such as `169.254.169.254` and other loopback ports are refused), Chromium pages carry a `Content-Security-Policy` that only allows inline styles and `data:` URIs, and scripts are disabled (`--blink-settings=scriptEnabled=false`, `--disable-javascript`). Previously HTML such as `<iframe src="http://169.254.169.254/...">` was fetched and printed into the PDF. Remote images, stylesheets and fonts no longer load unless you opt in.
+
 ### Added
+- pdf: Added `Options.EnableNetworkAccess` / `WithNetworkAccess` and `Options.EnableJavaScript` / `WithJavaScript` to opt back in for trusted HTML.
 - avscan: Added `Result.FailedOpen`, set when `WithFailOpen(true)` lets content through without a scan (daemon unreachable or internal daemon error), so callers can log, quarantine or rescan those files instead of treating `Clean: true` as a verified result. A real clean scan leaves it false.
 
 ## [0.26.0] - 2026-12-24
