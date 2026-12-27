@@ -78,10 +78,10 @@ func TestChromiumRenderer_DefaultBlocksNetworkAndJavaScript(t *testing.T) {
 	t.Parallel()
 
 	var (
-		pageStatus, metadataStatus, otherPathStatus, spoofedHostStatus int
-		pageCSP, pageBody                                              string
-		connectErr                                                     error
-		postStatus                                                     int
+		pageStatus, metadataStatus, otherPathStatus, spoofedHostStatus, queryStatus int
+		pageCSP, pageBody                                                           string
+		connectErr                                                                  error
+		postStatus                                                                  int
 	)
 	r, args := fakeChromium(t, func(target, proxyAddr string) {
 		if proxyAddr == "" {
@@ -104,6 +104,7 @@ func TestChromiumRenderer_DefaultBlocksNetworkAndJavaScript(t *testing.T) {
 		otherPathStatus, _ = proxiedGet(t, proxyAddr, "http://"+proxyAddr+"/other.html")
 		tokenPath := target[strings.LastIndex(target, "/"):]
 		spoofedHostStatus, _ = proxiedGet(t, proxyAddr, "http://internal.example"+tokenPath)
+		queryStatus, _ = proxiedGet(t, proxyAddr, target+"?exfil=1")
 		_, connectErr = proxiedGet(t, proxyAddr, "https://169.254.169.254/")
 
 		postResp, err := http.Post(target, "text/plain", strings.NewReader("x")) //nolint:noctx,gosec // loopback test URL
@@ -125,7 +126,7 @@ func TestChromiumRenderer_DefaultBlocksNetworkAndJavaScript(t *testing.T) {
 		t.Fatalf("expected a blocking CSP, got %q", pageCSP)
 	}
 	for name, status := range map[string]int{
-		"metadata": metadataStatus, "other path": otherPathStatus, "spoofed host": spoofedHostStatus, "POST": postStatus,
+		"metadata": metadataStatus, "other path": otherPathStatus, "spoofed host": spoofedHostStatus, "query": queryStatus, "POST": postStatus,
 	} {
 		if status != http.StatusForbidden {
 			t.Errorf("%s request: expected 403, got %d", name, status)

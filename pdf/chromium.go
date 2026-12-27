@@ -257,7 +257,7 @@ func (r *ChromiumRenderer) prepareTarget(ctx context.Context, tmpDir, styledHTML
 		}
 		target := chromiumTarget{url: "file://" + filepath.ToSlash(inputPath)}
 		if !opts.EnableNetworkAccess {
-			srv, err := startSandboxServer(ctx, r.listenLoopback, "", "")
+			srv, err := startSandboxServer(ctx, r.listenLoopback, false, "", "")
 			if err != nil {
 				return chromiumTarget{}, fmt.Errorf("pdf: failed to start loopback sandbox proxy: %w", err)
 			}
@@ -270,7 +270,7 @@ func (r *ChromiumRenderer) prepareTarget(ctx context.Context, tmpDir, styledHTML
 	if !opts.EnableNetworkAccess {
 		csp = sandboxCSP(opts.EnableJavaScript)
 	}
-	srv, err := startSandboxServer(ctx, r.listenLoopback, styledHTML, csp)
+	srv, err := startSandboxServer(ctx, r.listenLoopback, true, styledHTML, csp)
 	if err != nil {
 		return chromiumTarget{}, fmt.Errorf("pdf: failed to start loopback html server: %w", err)
 	}
@@ -339,19 +339,22 @@ type sandboxServer struct {
 	stop    func()
 }
 
-func startSandboxServer(ctx context.Context, listen func(context.Context) (net.Listener, error), payload, csp string) (sandboxServer, error) {
+func startSandboxServer(ctx context.Context, listen func(context.Context) (net.Listener, error), servePage bool, payload, csp string) (sandboxServer, error) {
 	ln, err := listen(ctx)
 	if err != nil {
 		return sandboxServer{}, err
 	}
 	addr := ln.Addr().String()
 
-	var tokenBytes [16]byte
-	_, _ = rand.Read(tokenBytes[:])
-	tokenPath := "/" + hex.EncodeToString(tokenBytes[:]) + ".html"
+	var tokenPath string
+	if servePage {
+		var tokenBytes [16]byte
+		_, _ = rand.Read(tokenBytes[:])
+		tokenPath = "/" + hex.EncodeToString(tokenBytes[:]) + ".html"
+	}
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if (req.Method != http.MethodGet && req.Method != http.MethodHead) || req.Host != addr || req.URL.Path != tokenPath {
+		if !servePage || (req.Method != http.MethodGet && req.Method != http.MethodHead) || req.Host != addr || req.URL.Path != tokenPath || req.URL.RawQuery != "" {
 			http.Error(w, "blocked by go-app-kit pdf sandbox", http.StatusForbidden)
 			return
 		}

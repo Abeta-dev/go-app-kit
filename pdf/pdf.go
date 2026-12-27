@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"net"
 	"strings"
 	"sync"
 
@@ -107,6 +108,7 @@ var (
 	generatorFactory   = defaultGenerator
 
 	// wkhtmlListenLoopback opens the loopback listener for the wkhtmltopdf sandbox proxy.
+	// Guarded by generatorFactoryMu.
 	wkhtmlListenLoopback = listenLoopback
 )
 
@@ -114,6 +116,12 @@ func getGeneratorFactory() func(opts Options) (pdfGenerator, error) {
 	generatorFactoryMu.RLock()
 	defer generatorFactoryMu.RUnlock()
 	return generatorFactory
+}
+
+func getWkhtmlListenLoopback() func(context.Context) (net.Listener, error) {
+	generatorFactoryMu.RLock()
+	defer generatorFactoryMu.RUnlock()
+	return wkhtmlListenLoopback
 }
 
 // Render compiles HTML into PDF bytes using wkhtmltopdf with concurrency bounding and context cancellation.
@@ -149,7 +157,7 @@ func (w *WkhtmlRenderer) Render(html string, opts Options) ([]byte, error) {
 		page.DisableJavascript.Set(true)
 	}
 	if !opts.EnableNetworkAccess {
-		proxy, proxyErr := startSandboxServer(ctx, wkhtmlListenLoopback, "", "")
+		proxy, proxyErr := startSandboxServer(ctx, getWkhtmlListenLoopback(), false, "", "")
 		if proxyErr != nil {
 			return nil, fmt.Errorf("pdf: failed to start loopback sandbox proxy: %w", proxyErr)
 		}
