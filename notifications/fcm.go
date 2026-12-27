@@ -312,12 +312,18 @@ func NewServiceAccountTokenProvider(cfg ServiceAccountTokenConfig) (FCMTokenProv
 }
 
 func exchangeOAuthToken(ctx context.Context, cfg ServiceAccountTokenConfig, privKey *rsa.PrivateKey, now time.Time) (string, time.Duration, error) {
-	assertion := signRS256JWT(cfg.ClientEmail, cfg.Scope, cfg.TokenURL, privKey, now)
+	assertion, err := signRS256JWT(cfg.ClientEmail, cfg.Scope, cfg.TokenURL, privKey, now)
+	if err != nil {
+		return "", 0, err
+	}
 	form := url.Values{
 		"grant_type": {"urn:ietf:params:oauth:grant-type:jwt-bearer"},
 		"assertion":  {assertion},
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, cfg.TokenURL, strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", 0, fmt.Errorf("fcm: build oauth token request: %w", err)
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := cfg.HTTPClient.Do(req)
 	if err != nil {
@@ -363,7 +369,7 @@ func parseRSAPrivateKeyPEM(pemStr string) (*rsa.PrivateKey, error) {
 	return rsaKey, nil
 }
 
-func signRS256JWT(clientEmail, scope, audience string, priv *rsa.PrivateKey, now time.Time) string {
+func signRS256JWT(clientEmail, scope, audience string, priv *rsa.PrivateKey, now time.Time) (string, error) {
 	header := `{"alg":"RS256","typ":"JWT"}`
 	claims, _ := json.Marshal(struct {
 		Iss   string `json:"iss"`
@@ -381,6 +387,11 @@ func signRS256JWT(clientEmail, scope, audience string, priv *rsa.PrivateKey, now
 	signingInput := base64.RawURLEncoding.EncodeToString([]byte(header)) + "." +
 		base64.RawURLEncoding.EncodeToString(claims)
 	digest := sha256.Sum256([]byte(signingInput))
-	sig, _ := rsa.SignPKCS1v15(nil, priv, crypto.SHA256, digest[:])
-	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig)
+	sig, err := rsa.SignPKCS1v15(nil, priv, crypto.SHA256, digest[:])
+	if err != nil {
+		// Without this check a failed signature sent "<jwt>." to the token
+		// endpoint and surfaced as a confusing OAuth error.
+		return "", fmt.Errorf("fcm: sign service-account assertion: %w", err)
+	}
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
 }

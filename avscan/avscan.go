@@ -51,7 +51,12 @@ type Scanner interface {
 
 // Result captures the structured outcome of a malware scan operation.
 type Result struct {
-	Clean        bool          `json:"clean"`
+	Clean bool `json:"clean"`
+	// FailedOpen is true when the content was NOT scanned (daemon unreachable or
+	// returned an internal error) and WithFailOpen(true) let it through with
+	// Clean set. Callers should log, quarantine or rescan these files rather
+	// than treat them as verified.
+	FailedOpen   bool          `json:"failed_open,omitempty"`
 	Signature    string        `json:"signature,omitempty"`
 	RawResponse  string        `json:"raw_response,omitempty"`
 	BytesScanned int64         `json:"bytes_scanned"`
@@ -127,7 +132,8 @@ func WithDialer(fn DialFunc) Option {
 // WithFailOpen controls behavior when the ClamAV daemon is unreachable or returns
 // an internal daemon error during Scan. Defaults to false (fail-closed).
 // Detected malware (ErrInfected), oversized streams (ErrMaxSizeExceeded), and
-// caller context cancellation never fail open.
+// caller context cancellation never fail open. A result let through this way has
+// Result.FailedOpen set, so it can be told apart from a real clean scan.
 func WithFailOpen(enabled bool) Option {
 	return func(c *clamAVConfig) {
 		c.failOpen = enabled
