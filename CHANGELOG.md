@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - pdf: Added `Options.EnableNetworkAccess` / `WithNetworkAccess` and `Options.EnableJavaScript` / `WithJavaScript` to opt back in for trusted HTML.
 - avscan: Added `Result.FailedOpen`, set when `WithFailOpen(true)` lets content through without a scan (daemon unreachable or internal daemon error), so callers can log, quarantine or rescan those files instead of treating `Clean: true` as a verified result. A real clean scan leaves it false.
 
+### Fixed
+- notifications: The FCM service-account token exchange now returns an error when signing the JWT assertion fails (previously ignored, which sent an unsigned assertion and surfaced as a confusing OAuth error from Google) or when the token request cannot be built (previously a nil request caused a panic).
+
 ## [0.26.0] - 2026-12-24
 
 ### Added
