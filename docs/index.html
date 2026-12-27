@@ -1736,7 +1736,7 @@
           </p>
           <ul class="feat-highlights">
             <li><strong>Validated Decisions:</strong> Enforces <code>DecisionAcknowledged</code>, <code>DecisionConsented</code>, and <code>DecisionDeclined</code> via <code>ValidateDecision</code>.</li>
-            <li><strong>Privacy-Safe IP Hashing:</strong> Stores salted SHA-256 digests via <code>HashIP</code> instead of raw IP addresses.</li>
+            <li><strong>Privacy-Safe IP Hashing:</strong> Stores keyed HMAC-SHA256 digests via <code>HMACIP</code> (salted <code>HashIP</code> is deprecated) instead of raw IP addresses.</li>
             <li><strong>Append-Only Ledger Folding:</strong> Folds purpose-scoped <code>LedgerEntry</code> transitions (<code>LedgerGranted</code>, <code>LedgerWithdrawn</code>, <code>LedgerRefused</code>) via <code>FoldLedger</code> and <code>IsPurposeAllowed</code> with <code>StaleNotice</code> detection.</li>
           </ul>
         </div>

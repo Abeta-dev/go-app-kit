@@ -19,7 +19,8 @@ In-memory HTML-to-PDF document compilation with responsive layout options, templ
    - **`NewPureGoRenderer`**: Zero external binary, zero CGO, pure-Go PDF 1.4 compiler supporting HTML blocks (`Render`) and plain-text lines (`RenderLines`), currency/punctuation transliteration (`₹` → `INR `, `€` → `EUR `, `£` → `GBP `, em/en dashes, curly quotes), optional `"Page N of M"` footers (`WithPureGoPageNumbers`), word-wrapping, multi-page pagination, and document title metadata.
    - **Legacy `NewWkhtmlRenderer`**: Retained for backward compatibility and deprecated since `v0.8.0` (remove in `>= v0.10.0`) under the strict `N + 2` deprecation contract.
 2. **Embedded Production Templates (`go:embed`)**: Bundles standard GST tax invoice and payment receipt templates directly into the compiled Go binary so downstream services don't need external HTML asset deployment.
-3. **Functional Option Pattern**: Uses composable options (`WithPageSize`, `WithOrientation`, `WithMargins`, `WithDPI`, `WithTitle`, `WithRenderer`) with safe production defaults (A4 Portrait, 10mm margins, 300 DPI).
+3. **Functional Option Pattern**: Uses composable options (`WithPageSize`, `WithOrientation`, `WithMargins`, `WithDPI`, `WithTitle`, `WithRenderer`, `WithNetworkAccess`, `WithJavaScript`) with safe production defaults (A4 Portrait, 10mm margins, 300 DPI, no network, no JavaScript).
+4. **Network and JavaScript Sandbox by Default**: HTML is often built from user-supplied data, so `<img src="http://169.254.169.254/...">` or `<iframe src="http://internal-service/">` in a template must not make the server fetch it. With `EnableNetworkAccess` false (the default), the Chromium and wkhtmltopdf renderers send every request through a package-owned loopback proxy that answers `403` to anything except the page itself, Chromium additionally gets a `Content-Security-Policy` that only allows inline styles and `data:` URIs, and scripts are disabled unless `WithJavaScript(true)`. Embed logos and fonts as `data:` URIs, or call `WithNetworkAccess(true)` only for HTML you fully control.
 
 ---
 
@@ -36,7 +37,7 @@ In-memory HTML-to-PDF document compilation with responsive layout options, templ
 | Alternative | Pros | Cons | Why We Chose `go-app-kit/pdf` |
 |---|---|---|---|
 | **Low-Level Go PDF Libraries (`gofpdf`)** | Zero external binary requirements | Imperative coordinate layout; impossible to use standard HTML/CSS templates | `go-app-kit/pdf` uses standard HTML/CSS templates designers can edit. |
-| **Headless Chrome (Playwright/CDP)** | Full modern CSS/Flexbox support | High memory footprint (>500MB/instance), heavy container images | `go-app-kit/pdf` uses lightweight `wkhtmltopdf` with fast sub-second in-memory compilation. |
+| **Headless Chrome (Playwright/CDP)** | Full modern CSS/Flexbox support | High memory footprint (>500MB/instance), heavy container images | `go-app-kit/pdf` drives the local Chromium CLI per render (no CDP session to manage) or the zero-binary pure-Go renderer; the legacy `wkhtmltopdf` backend is deprecated. |
 | **SaaS Document APIs** | Zero infrastructure management | Per-call API fees, data privacy risks with PII, network failure point | `go-app-kit/pdf` runs fully self-hosted and zero-cost within your VPC. |
 
 ---
@@ -81,4 +82,5 @@ func main() {
 
 - **Chromium Backend**: `NewChromiumRenderer()` requires a local Chrome or Chromium binary (`CHROMIUM_PATH`, `CHROME_PATH`, or `$PATH`); if missing, `ErrNoRendererAvailable` wrapping `ErrChromiumNotFound` is returned.
 - **Pure-Go Backend**: `NewPureGoRenderer()` requires zero external binaries and outputs valid PDF 1.4 text/table documents using standard Type1 Helvetica fonts, without executing JavaScript or CSS Flexbox layouts.
-- **Legacy `wkhtmltopdf`**: Deprecated since `v0.8.0` (remove in `>= v0.10.0`). Migrate to `NewChromiumRenderer()` or `NewPureGoRenderer()`.
+- **Legacy `wkhtmltopdf`**: Deprecated since `v0.8.0` (remove in `>= v0.10.0`). Migrate to `NewChromiumRenderer()` or `NewPureGoRenderer()`. `Generate` without `WithRenderer` still uses it, now with the network and JavaScript sandbox above.
+- **Remote assets**: With the default sandbox, remote `<img>`, `<link rel="stylesheet">` and web-font URLs do not load. Inline them as `data:` URIs, or opt in with `WithNetworkAccess(true)` for trusted HTML.

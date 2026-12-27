@@ -291,6 +291,7 @@ func (s *ClamAVScanner) parseInstreamError(res Result, msg string) (Result, erro
 	}
 	if s.cfg.failOpen {
 		res.Clean = true
+		res.FailedOpen = true
 		return res, nil
 	}
 	return res, fmt.Errorf("%w: clamd error: %s", ErrScannerUnavailable, trimmed)
@@ -303,6 +304,7 @@ func (s *ClamAVScanner) handleUnavailable(ctx context.Context, scanned int64, du
 	if s.cfg.failOpen {
 		return Result{
 			Clean:        true,
+			FailedOpen:   true,
 			RawResponse:  "fail-open: scanner unavailable",
 			BytesScanned: scanned,
 			Duration:     dur,

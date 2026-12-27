@@ -79,6 +79,12 @@ func WithChromiumCommandRunner(runner ChromiumCommandRunner) ChromiumOption {
 // When Options.EnableLocalFileAccess is false (the default), HTML is served over an ephemeral
 // loopback HTTP endpoint rather than a file:// URL so Chromium's browser origin sandbox blocks
 // local filesystem exfiltration (e.g. file:///etc/passwd).
+//
+// When Options.EnableNetworkAccess is false (the default), every request Chromium makes is sent
+// through a package-owned loopback proxy that answers 403 to anything but the page itself, and
+// the page is served with a Content-Security-Policy that forbids remote subresources, so HTML
+// such as <img src="http://169.254.169.254/..."> or <iframe src="http://internal/"> cannot reach
+// the network. JavaScript is disabled unless Options.EnableJavaScript is true.
 type ChromiumRenderer struct {
 	binaryPath     string
 	extraArgs      []string
@@ -98,10 +104,7 @@ func NewChromiumRenderer(opts ...ChromiumOption) *ChromiumRenderer {
 		runner:         defaultChromiumRunner,
 		findBinary:     FindChromiumBinary,
 		mkdirTemp:      os.MkdirTemp,
-		listenLoopback: func(ctx context.Context) (net.Listener, error) {
-			var lc net.ListenConfig
-			return lc.Listen(ctx, "tcp", "127.0.0.1:0")
-		},
+		listenLoopback: listenLoopback,
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -197,16 +200,16 @@ func (r *ChromiumRenderer) Render(rawHTML string, opts Options) ([]byte, error) 
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	styledHTML := injectChromiumPageCSS(rawHTML, opts)
-	targetURL, cleanupServer, err := r.prepareTargetURL(ctx, tmpDir, styledHTML, opts.EnableLocalFileAccess)
+	target, err := r.prepareTarget(ctx, tmpDir, styledHTML, opts)
 	if err != nil {
 		return nil, err
 	}
-	if cleanupServer != nil {
-		defer cleanupServer()
+	if target.cleanup != nil {
+		defer target.cleanup()
 	}
 
 	outPath := filepath.Join(tmpDir, "output.pdf")
-	args := r.buildChromiumArgs(outPath, targetURL, opts.EnableLocalFileAccess)
+	args := r.buildChromiumArgs(outPath, target, opts)
 	return r.runAndReadPDF(ctx, binary, args, outPath)
 }
 
@@ -239,22 +242,46 @@ func (r *ChromiumRenderer) resolveBinary() (string, error) {
 	return found, nil
 }
 
-func (r *ChromiumRenderer) prepareTargetURL(ctx context.Context, tmpDir, styledHTML string, enableLocalFileAccess bool) (targetURL string, cleanup func(), err error) {
-	if enableLocalFileAccess {
-		inputPath := filepath.Join(tmpDir, "index.html")
-		if writeErr := os.WriteFile(inputPath, []byte(styledHTML), 0o600); writeErr != nil {
-			return "", nil, fmt.Errorf("pdf: failed to write html input: %w", writeErr)
-		}
-		return "file://" + filepath.ToSlash(inputPath), nil, nil
-	}
-	targetURL, cleanup, err = startEphemeralHTMLServer(ctx, r.listenLoopback, styledHTML)
-	if err != nil {
-		return "", nil, fmt.Errorf("pdf: failed to start loopback html server: %w", err)
-	}
-	return targetURL, cleanup, nil
+// chromiumTarget is the URL Chromium prints plus the optional sandbox proxy it must use.
+type chromiumTarget struct {
+	url       string
+	proxyAddr string // host:port of the blocking loopback proxy; empty when network access is allowed
+	cleanup   func()
 }
 
-func (r *ChromiumRenderer) buildChromiumArgs(outPath, targetURL string, enableLocalFileAccess bool) []string {
+func (r *ChromiumRenderer) prepareTarget(ctx context.Context, tmpDir, styledHTML string, opts Options) (chromiumTarget, error) {
+	if opts.EnableLocalFileAccess {
+		inputPath := filepath.Join(tmpDir, "index.html")
+		if writeErr := os.WriteFile(inputPath, []byte(styledHTML), 0o600); writeErr != nil {
+			return chromiumTarget{}, fmt.Errorf("pdf: failed to write html input: %w", writeErr)
+		}
+		target := chromiumTarget{url: "file://" + filepath.ToSlash(inputPath)}
+		if !opts.EnableNetworkAccess {
+			srv, err := startSandboxServer(ctx, r.listenLoopback, false, "", "")
+			if err != nil {
+				return chromiumTarget{}, fmt.Errorf("pdf: failed to start loopback sandbox proxy: %w", err)
+			}
+			target.proxyAddr, target.cleanup = srv.addr, srv.stop
+		}
+		return target, nil
+	}
+
+	csp := ""
+	if !opts.EnableNetworkAccess {
+		csp = sandboxCSP(opts.EnableJavaScript)
+	}
+	srv, err := startSandboxServer(ctx, r.listenLoopback, true, styledHTML, csp)
+	if err != nil {
+		return chromiumTarget{}, fmt.Errorf("pdf: failed to start loopback html server: %w", err)
+	}
+	target := chromiumTarget{url: srv.pageURL, cleanup: srv.stop}
+	if !opts.EnableNetworkAccess {
+		target.proxyAddr = srv.addr
+	}
+	return target, nil
+}
+
+func (r *ChromiumRenderer) buildChromiumArgs(outPath string, target chromiumTarget, opts Options) []string {
 	args := []string{
 		"--headless=new",
 		"--disable-gpu",
@@ -268,44 +295,94 @@ func (r *ChromiumRenderer) buildChromiumArgs(outPath, targetURL string, enableLo
 	if r.noSandbox {
 		args = append(args, "--no-sandbox")
 	}
-	if enableLocalFileAccess {
+	if opts.EnableLocalFileAccess {
 		args = append(args, "--allow-file-access-from-files")
 	}
+	if target.proxyAddr != "" {
+		// "<-loopback>" removes Chromium's implicit proxy bypass for localhost, so even
+		// loopback and IP-literal requests (e.g. 169.254.169.254) go to the blocking proxy.
+		args = append(args,
+			"--proxy-server=http://"+target.proxyAddr,
+			"--proxy-bypass-list=<-loopback>",
+		)
+	}
+	if !opts.EnableJavaScript {
+		args = append(args, "--blink-settings=scriptEnabled=false")
+	}
 	args = append(args, r.extraArgs...)
-	return append(args, "--print-to-pdf="+outPath, targetURL)
+	return append(args, "--print-to-pdf="+outPath, target.url)
 }
 
-func startEphemeralHTMLServer(ctx context.Context, listen func(context.Context) (net.Listener, error), payload string) (targetURL string, stop func(), err error) {
+// sandboxCSP returns the Content-Security-Policy served with the page when network access is
+// disabled: only inline styles and data: URIs load; scripts run only when JavaScript is enabled.
+func sandboxCSP(enableJavaScript bool) string {
+	script := "script-src 'none'"
+	if enableJavaScript {
+		script = "script-src 'unsafe-inline'"
+	}
+	return "default-src 'none'; " + script + "; style-src 'unsafe-inline' data:; img-src data: blob:; " +
+		"font-src data:; media-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; " +
+		"base-uri 'none'; form-action 'none'"
+}
+
+func listenLoopback(ctx context.Context) (net.Listener, error) {
+	var lc net.ListenConfig
+	return lc.Listen(ctx, "tcp", "127.0.0.1:0")
+}
+
+// sandboxServer serves one HTML document on a random loopback path and doubles as a blocking
+// forward proxy: every other request, including proxied absolute-form and CONNECT requests for
+// other hosts, gets 403.
+type sandboxServer struct {
+	addr    string
+	pageURL string
+	stop    func()
+}
+
+func startSandboxServer(ctx context.Context, listen func(context.Context) (net.Listener, error), servePage bool, payload, csp string) (sandboxServer, error) {
 	ln, err := listen(ctx)
 	if err != nil {
-		return "", nil, err
+		return sandboxServer{}, err
+	}
+	addr := ln.Addr().String()
+
+	var tokenPath string
+	if servePage {
+		var tokenBytes [16]byte
+		_, _ = rand.Read(tokenBytes[:])
+		tokenPath = "/" + hex.EncodeToString(tokenBytes[:]) + ".html"
 	}
 
-	var tokenBytes [16]byte
-	_, _ = rand.Read(tokenBytes[:])
-	tokenPath := "/" + hex.EncodeToString(tokenBytes[:]) + ".html"
-
-	mux := http.NewServeMux()
-	mux.HandleFunc(tokenPath, func(w http.ResponseWriter, _ *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !servePage || (req.Method != http.MethodGet && req.Method != http.MethodHead) || req.Host != addr || req.URL.Path != tokenPath || req.URL.RawQuery != "" {
+			http.Error(w, "blocked by go-app-kit pdf sandbox", http.StatusForbidden)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cache-Control", "no-store")
+		if csp != "" {
+			w.Header().Set("Content-Security-Policy", csp)
+		}
 		_, _ = w.Write([]byte(payload))
 	})
 
 	srv := &http.Server{
-		Handler:           mux,
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
 		_ = srv.Serve(ln)
 	}()
 
-	stop = func() {
-		_ = srv.Close()
-		_ = ln.Close()
-	}
-	return "http://" + ln.Addr().String() + tokenPath, stop, nil
+	return sandboxServer{
+		addr:    addr,
+		pageURL: "http://" + addr + tokenPath,
+		stop: func() {
+			_ = srv.Close()
+			_ = ln.Close()
+		},
+	}, nil
 }
 
 func injectChromiumPageCSS(rawHTML string, opts Options) string {

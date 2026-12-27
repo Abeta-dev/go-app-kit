@@ -53,9 +53,9 @@ npx skills add abeta-dev/go-app-kit
   - `Renderer`, `ChromiumRenderer`, `NewChromiumRenderer(opts ...ChromiumOption) *ChromiumRenderer`, `FindChromiumBinary() (string, error)`
   - `PureGoRenderer`, `NewPureGoRenderer(opts ...PureGoOption) *PureGoRenderer`, `WithPureGoFontSize`, `WithPureGoLineHeight`, `WithPureGoPageNumbers`, `(*PureGoRenderer).RenderLines(lines []string, opts Options) ([]byte, error)`, `ErrPureGoLimitExceeded` (zero external binaries, PDF 1.4, linear `O(N)` tag-boundary HTML stripping, currency transliteration `₹`/`€`/`£`, `"Page N of M"` footers, 10 MiB / 1000-page DoS limits)
   - `WkhtmlRenderer`, `NewWkhtmlRenderer(maxConcurrent ...int) *WkhtmlRenderer` *(Deprecated since `v0.8.0`, remove in `>= v0.10.0`)*
-  - `Options`, `Option`, `WithPageSize`, `WithOrientation`, `WithMargins`, `WithDPI`, `WithTitle`, `WithRenderer`
+  - `Options`, `Option`, `WithPageSize`, `WithOrientation`, `WithMargins`, `WithDPI`, `WithTitle`, `WithLocalFileAccess`, `WithNetworkAccess`, `WithJavaScript`, `WithRenderer`
   - `GSTInvoiceTemplate`, `ReceiptTemplate`
-- **Summary**: Compiles HTML/Go templates into PDF buffers via modern headless Chromium (ephemeral loopback HTTP SSRF isolation, CSS `@page` rules, bounded concurrency) or zero-dependency pure-Go PDF 1.4, alongside embedded Indian GST B2B tax invoice and payment receipt templates.
+- **Summary**: Compiles HTML/Go templates into PDF buffers via modern headless Chromium (ephemeral loopback HTTP SSRF isolation, fail-closed loopback sandbox proxy & CSP blocking remote fetches/JS by default, CSS `@page` rules, bounded concurrency) or zero-dependency pure-Go PDF 1.4, alongside embedded Indian GST B2B tax invoice and payment receipt templates.
 
 ### 3. `notifications` & `notifications/pgstore` — Multi-Channel Notification Dispatcher & PostgreSQL Push Device Store
 - **Import Paths**: `github.com/abeta-dev/go-app-kit/notifications`, `github.com/abeta-dev/go-app-kit/notifications/pgstore`
@@ -153,7 +153,7 @@ npx skills add abeta-dev/go-app-kit
   - `Decision` (`DecisionAcknowledged`, `DecisionConsented`, `DecisionDeclined`), `ValidateDecision(raw string) error`
   - `Receipt`, `Option`, `WithID`, `WithRemarks`, `WithIPHash`, `WithRecordedAt`
   - `NewReceipt(tenantID, subjectID, actorID, resourceID string, decision Decision, opts ...Option) (Receipt, error)`
-  - `HashIP(ip, salt string) string`, `Summarize(receipts []Receipt, totalAudience int) Summary`
+  - `HMACIP(ip string, key []byte) string` (keyed; preferred), `HashIP(ip, salt string) string` (deprecated: salted SHA-256 is reversible for IPv4 once the salt leaks), `Summarize(receipts []Receipt, totalAudience int) Summary`
   - `LedgerDecision` (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`), `LedgerEntry`, `PurposePolicy`, `EffectivePurpose`, `FoldLedger(policies []PurposePolicy, entries []LedgerEntry, currentNoticeVersion string) []EffectivePurpose`, `IsPurposeAllowed(policy PurposePolicy, entries []LedgerEntry) bool`
 - **Summary**: Records immutable acknowledgement and consent receipts with salted SHA-256 IP digests, computes audience response rates, and folds append-only purpose-scoped consent ledgers with notice-version staleness detection.
 

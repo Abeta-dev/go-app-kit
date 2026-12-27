@@ -353,8 +353,8 @@ func TestClamAVScannerErrorsAndFailOpen(t *testing.T) {
 	}
 	openScanner, _ := NewClamAVScanner("127.0.0.1:3310", WithDialer(failDial), WithFailOpen(true))
 	res, err := openScanner.Scan(context.Background(), strings.NewReader("abc"))
-	if err != nil || !res.Clean {
-		t.Fatalf("expected fail-open clean result, got res=%+v err=%v", res, err)
+	if err != nil || !res.Clean || !res.FailedOpen {
+		t.Fatalf("expected fail-open clean result with FailedOpen set, got res=%+v err=%v", res, err)
 	}
 
 	// Max bytes exceeded (must never fail open)
@@ -398,8 +398,8 @@ func TestClamAVScannerErrorsAndFailOpen(t *testing.T) {
 			sc, _ := NewClamAVScanner(mockAddr, WithFailOpen(tc.failOpen))
 			got, err := sc.Scan(context.Background(), strings.NewReader("hello"))
 			if tc.wantOK {
-				if err != nil || !got.Clean {
-					t.Fatalf("expected clean fail-open result, got res=%+v err=%v", got, err)
+				if err != nil || !got.Clean || !got.FailedOpen {
+					t.Fatalf("expected clean fail-open result with FailedOpen set, got res=%+v err=%v", got, err)
 				}
 				return
 			}
@@ -1242,4 +1242,16 @@ type dataAndErrReader struct {
 func (r *dataAndErrReader) Read(p []byte) (int, error) {
 	n := copy(p, r.data)
 	return n, r.err
+}
+
+func TestRealCleanScanIsNotFailedOpen(t *testing.T) {
+	addr := startMockClamd(t, standardMockClamd)
+	sc, err := NewClamAVScanner(addr, WithFailOpen(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := sc.Scan(context.Background(), strings.NewReader("hello"))
+	if err != nil || !res.Clean || res.FailedOpen {
+		t.Fatalf("a real clean scan must not be marked FailedOpen: res=%+v err=%v", res, err)
+	}
 }

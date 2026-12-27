@@ -318,16 +318,16 @@ report := expirywatch.Evaluate(items, time.Now().UTC(), 30*24*time.Hour)
 ---
 
 ### 9. `consent` - Broadcast Acknowledgement & Digital Consent Ledger
-Privacy-preserving acknowledgement receipts, salted IP hashing, audience response summaries, and append-only purpose-scoped consent ledger folding:
+Privacy-preserving acknowledgement receipts, keyed HMAC-SHA256 IP hashing, audience response summaries, and append-only purpose-scoped consent ledger folding:
 - **Decisions (`Decision`)**: `DecisionAcknowledged`, `DecisionConsented`, `DecisionDeclined`, validated via `ValidateDecision`.
-- **Receipts & Summaries (`NewReceipt`, `HashIP`, `Summarize`)**: Captures `Receipt` records with salted SHA-256 `IPHash` digests and aggregates `AcknowledgedCount`, `ConsentedCount`, `DeclinedCount`, and `ResponseRatePct`.
+- **Receipts & Summaries (`NewReceipt`, `HMACIP`, `Summarize`)**: Captures `Receipt` records with keyed HMAC-SHA256 `IPHash` digests (`HashIP` is deprecated) and aggregates `AcknowledgedCount`, `ConsentedCount`, `DeclinedCount`, and `ResponseRatePct`.
 - **Append-Only Ledger Folding (`FoldLedger`, `IsPurposeAllowed`)**: Folds `LedgerEntry` transitions (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`) against `PurposePolicy` definitions into `EffectivePurpose` authorization states with notice-version staleness detection (`StaleNotice`).
 
 ```go
 import "github.com/abeta-dev/go-app-kit/consent"
 
 receipt, _ := consent.NewReceipt("org-1", "subj-1", "actor-1", "ann-1", consent.DecisionConsented,
-    consent.WithIPHash(consent.HashIP("203.0.113.10", "salt")))
+    consent.WithIPHash(consent.HMACIP("203.0.113.10", ipKey)))
 summary := consent.Summarize([]consent.Receipt{receipt}, 10)
 ```
 
