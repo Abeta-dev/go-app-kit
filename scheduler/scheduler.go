@@ -50,6 +50,16 @@ type LeaseStore interface {
 	Release(ctx context.Context, jobName, nodeID string) error
 }
 
+// ServerClockLeaseStore is an optional capability interface for LeaseStore
+// backends shared by several nodes that can judge lease expiry with their own
+// (database server) clock. When UsesServerClock reports true, Scheduler passes
+// a zero now to TryAcquire so the store uses that clock instead of the calling
+// node's. Otherwise a node whose clock runs ahead sees a live lease as expired,
+// takes it over and runs the job a second time.
+type ServerClockLeaseStore interface {
+	UsesServerClock() bool
+}
+
 // LeaseRenewer is an optional capability interface implemented by LeaseStore backends
 // that support periodically extending an active lease while a long-running job executes.
 // If Renew returns (false, nil), Scheduler cancels the running job's context to prevent split-brain.
@@ -435,7 +445,11 @@ func (s *Scheduler) RunOnce(ctx context.Context, jobName string) (bool, error) {
 	}
 
 	acquiredAt := s.now().UTC()
-	acquired, err := s.store.TryAcquire(ctx, cfg.Name, s.nodeID, acquiredAt, cfg.LeaseTTL)
+	leaseNow := acquiredAt
+	if sc, ok := s.store.(ServerClockLeaseStore); ok && sc.UsesServerClock() {
+		leaseNow = time.Time{}
+	}
+	acquired, err := s.store.TryAcquire(ctx, cfg.Name, s.nodeID, leaseNow, cfg.LeaseTTL)
 	if err != nil {
 		s.reportError(cfg.Name, err)
 		return false, err

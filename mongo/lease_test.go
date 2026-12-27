@@ -199,3 +199,12 @@ func TestLeaseRenewAndRelease(t *testing.T) {
 		t.Fatalf("release err: %v", err)
 	}
 }
+
+func TestLeaseUsesServerClock(t *testing.T) {
+	if !newLeaseStore(&fakeColl{}).UsesServerClock() {
+		t.Fatal("store without WithLeaseClock must report server-clock leases")
+	}
+	if newLeaseStore(&fakeColl{}, WithLeaseClock(time.Now)).UsesServerClock() {
+		t.Fatal("store with an explicit clock must not report server-clock leases")
+	}
+}

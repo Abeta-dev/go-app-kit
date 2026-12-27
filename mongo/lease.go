@@ -81,6 +81,13 @@ func validate(ctx context.Context, job, node string, ttl time.Duration, needTTL 
 	return name, holder, nil
 }
 
+// UsesServerClock reports whether lease expiry is judged by MongoDB server time
+// ($$NOW), which is the case unless WithLeaseClock was set. The go-app-kit
+// scheduler checks this (scheduler.ServerClockLeaseStore) and then passes a zero
+// now to TryAcquire, so a node whose clock runs ahead cannot take over a lease
+// that is still live by the server's clock.
+func (s *LeaseStore) UsesServerClock() bool { return s.now == nil }
+
 // TryAcquire acquires or re-acquires the job lease for nodeID until now+ttl.
 // Positive sub-millisecond TTLs are rounded up to 1ms so BSON Date millisecond
 // truncation never yields expires_at <= now. When now is zero, a configured clock
