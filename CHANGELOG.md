@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- notifications: The FCM service-account token exchange now returns an error when signing the JWT assertion fails (previously ignored, which sent an unsigned assertion and surfaced as a confusing OAuth error from Google) or when the token request cannot be built (previously a nil request caused a panic).
+
 ## [0.26.0] - 2026-12-24
 
 ### Added
