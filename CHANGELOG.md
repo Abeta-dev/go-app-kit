@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- avscan: Added `Result.FailedOpen`, set when `WithFailOpen(true)` lets content through without a scan (daemon unreachable or internal daemon error), so callers can log, quarantine or rescan those files instead of treating `Clean: true` as a verified result. A real clean scan leaves it false.
+
 ## [0.26.0] - 2026-12-24
 
 ### Added
