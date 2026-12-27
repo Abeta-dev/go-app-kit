@@ -35,8 +35,7 @@ func TestExchangeOAuthToken_BadRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := ServiceAccountTokenConfig{ClientEmail: "svc@example.iam", Scope: "s", TokenURL: "http://[::1]:bad"}
-	//nolint:staticcheck // SA1012: nil context exercises the request-build error path
-	if _, _, err := exchangeOAuthToken(nil, cfg, key, time.Unix(0, 0)); err == nil || !strings.Contains(err.Error(), "build oauth token request") {
+	if _, _, err := exchangeOAuthToken(context.Background(), cfg, key, time.Unix(0, 0)); err == nil || !strings.Contains(err.Error(), "build oauth token request") {
 		t.Fatalf("err = %v", err)
 	}
 }
