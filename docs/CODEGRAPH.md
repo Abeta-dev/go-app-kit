@@ -10,7 +10,7 @@ This deterministic AST index maps every production package, internal/external de
 | :--- | :--- |
 | **Module** | `github.com/abeta-dev/go-app-kit` (`v0.26.0`) |
 | **Indexed Go Packages** | `20` (`15` Depth-0 internal leaf packages + `4` adapter/contract subpackages + `examples/invoice_service`) |
-| **Exported AST Symbols** | `995` (types, interfaces, structs, functions, methods, consts, vars) |
+| **Exported AST Symbols** | `996` (types, interfaces, structs, functions, methods, consts, vars) |
 | **Distinct External Packages Imported** | `12` |
 | **Local Semantic Graph (Optional)** | `graphify-out/GRAPH_REPORT.md` & `graphify-out/graph.json` (gitignored local cache) |
 
@@ -21,7 +21,7 @@ This deterministic AST index maps every production package, internal/external de
 | `audit` | 0 | 2 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/workerpool`, `github.com/google/uuid` | 62 |
 | `audit/pgstore` | 1 | 0 | `audit` | `github.com/google/uuid`, `github.com/jackc/pgx/v5`, `github.com/jackc/pgx/v5/pgconn` | 16 |
 | `avscan` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 33 |
-| `consent` | 0 | 0 | _none (pure leaf)_ | `github.com/google/uuid` | 26 |
+| `consent` | 0 | 0 | _none (pure leaf)_ | `github.com/google/uuid` | 27 |
 | `dataport` | 0 | 0 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/csvimport`, `github.com/abeta-dev/go-libs/fsm`, `github.com/google/uuid` | 42 |
 | `examples/invoice_service` | 2 | 0 | `audit`, `export`, `notifications`, `outbox`, `outbox/pgstore`, `pdf` | `github.com/abeta-dev/go-fintech-india` | 7 |
 | `expirywatch` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 10 |
@@ -71,11 +71,11 @@ Use these exact `file:line` coordinates in **Step 6** to verify signatures and e
 - **Functions / Methods**: `WithDialTimeout` (`avscan/avscan.go:92`), `WithIOTimeout` (`avscan/avscan.go:99`), `WithChunkSize` (`avscan/avscan.go:107`), `WithMaxBytes` (`avscan/avscan.go:118`), `WithDialer` (`avscan/avscan.go:126`), `WithFailOpen` (`avscan/avscan.go:137`), `NewNoopScanner` (`avscan/avscan.go:151`), `*NoopScanner.Ping` (`avscan/avscan.go:163`), `*NoopScanner.Scan` (`avscan/avscan.go:169`), `*FuncScanner.Scan` (`avscan/avscan.go:211`), `*FuncScanner.Ping` (`avscan/avscan.go:219`), `NewClamAVScanner` (`avscan/clamav.go:39`), `*ClamAVScanner.Ping` (`avscan/clamav.go:108`), `*ClamAVScanner.Scan` (`avscan/clamav.go:137`)
 - **Constants / Vars**: `DefaultDialTimeout` (`avscan/avscan.go:14`), `DefaultIOTimeout` (`avscan/avscan.go:16`), `DefaultChunkSize` (`avscan/avscan.go:18`), `MinChunkSize` (`avscan/avscan.go:20`), `MaxChunkSize` (`avscan/avscan.go:22`), `DefaultMaxBytes` (`avscan/avscan.go:24`), `MaxResponseBytes` (`avscan/avscan.go:26`), `ErrInfected` (`avscan/avscan.go:31`), `ErrScannerUnavailable` (`avscan/avscan.go:33`), `ErrMaxSizeExceeded` (`avscan/avscan.go:35`), `ErrInvalidResponse` (`avscan/avscan.go:37`), `ErrInvalidConfig` (`avscan/avscan.go:39`)
 
-### `consent` (26 symbols)
+### `consent` (27 symbols)
 
-- **Types / Interfaces / Structs**: `Decision` (`consent/consent.go:20`), `Receipt` (`consent/consent.go:38`), `Option` (`consent/consent.go:51`), `Summary` (`consent/consent.go:154`), `LedgerDecision` (`consent/consent.go:198`), `LedgerEntry` (`consent/consent.go:208`), `PurposePolicy` (`consent/consent.go:218`), `EffectivePurpose` (`consent/consent.go:224`)
-- **Functions / Methods**: `WithID` (`consent/consent.go:54`), `WithRemarks` (`consent/consent.go:63`), `WithIPHash` (`consent/consent.go:70`), `WithRecordedAt` (`consent/consent.go:77`), `ValidateDecision` (`consent/consent.go:87`), `NewReceipt` (`consent/consent.go:102`), `HashIP` (`consent/consent.go:144`), `Summarize` (`consent/consent.go:165`), `FoldLedger` (`consent/consent.go:280`), `IsPurposeAllowed` (`consent/consent.go:348`)
-- **Constants / Vars**: `DecisionAcknowledged` (`consent/consent.go:24`), `DecisionConsented` (`consent/consent.go:25`), `DecisionDeclined` (`consent/consent.go:26`), `ErrInvalidDecision` (`consent/consent.go:31`), `ErrMissingField` (`consent/consent.go:33`), `LedgerGranted` (`consent/consent.go:202`), `LedgerWithdrawn` (`consent/consent.go:203`), `LedgerRefused` (`consent/consent.go:204`)
+- **Types / Interfaces / Structs**: `Decision` (`consent/consent.go:21`), `Receipt` (`consent/consent.go:39`), `Option` (`consent/consent.go:52`), `Summary` (`consent/consent.go:172`), `LedgerDecision` (`consent/consent.go:216`), `LedgerEntry` (`consent/consent.go:226`), `PurposePolicy` (`consent/consent.go:236`), `EffectivePurpose` (`consent/consent.go:242`)
+- **Functions / Methods**: `WithID` (`consent/consent.go:55`), `WithRemarks` (`consent/consent.go:64`), `WithIPHash` (`consent/consent.go:71`), `WithRecordedAt` (`consent/consent.go:78`), `ValidateDecision` (`consent/consent.go:88`), `NewReceipt` (`consent/consent.go:103`), `HashIP` (`consent/consent.go:147`), `HMACIP` (`consent/consent.go:161`), `Summarize` (`consent/consent.go:183`), `FoldLedger` (`consent/consent.go:298`), `IsPurposeAllowed` (`consent/consent.go:366`)
+- **Constants / Vars**: `DecisionAcknowledged` (`consent/consent.go:25`), `DecisionConsented` (`consent/consent.go:26`), `DecisionDeclined` (`consent/consent.go:27`), `ErrInvalidDecision` (`consent/consent.go:32`), `ErrMissingField` (`consent/consent.go:34`), `LedgerGranted` (`consent/consent.go:220`), `LedgerWithdrawn` (`consent/consent.go:221`), `LedgerRefused` (`consent/consent.go:222`)
 
 ### `dataport` (42 symbols)
 

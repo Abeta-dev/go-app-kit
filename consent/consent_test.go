@@ -305,3 +305,20 @@ func TestFoldLedger_AdversarialEdgeCasesAndConcurrency(t *testing.T) {
 		<-done
 	}
 }
+
+func TestHMACIP(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	a := HMACIP(" 198.51.100.7 ", key)
+	if len(a) != 64 || a != HMACIP("198.51.100.7", key) {
+		t.Fatalf("digest not stable or not trimmed: %q", a)
+	}
+	if a == HMACIP("198.51.100.7", []byte("a-different-secret-key-32-bytes!")) {
+		t.Fatal("different keys must give different digests")
+	}
+	if a == HashIP("198.51.100.7", string(key)) {
+		t.Fatal("HMAC digest must differ from the salted hash")
+	}
+	if HMACIP("   ", key) != "" || HMACIP("198.51.100.7", nil) != "" {
+		t.Fatal("blank ip or empty key must return empty string")
+	}
+}

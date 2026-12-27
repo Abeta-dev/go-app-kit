@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - pdf: Added `Options.EnableNetworkAccess` / `WithNetworkAccess` and `Options.EnableJavaScript` / `WithJavaScript` to opt back in for trusted HTML.
 - avscan: Added `Result.FailedOpen`, set when `WithFailOpen(true)` lets content through without a scan (daemon unreachable or internal daemon error), so callers can log, quarantine or rescan those files instead of treating `Clean: true` as a verified result. A real clean scan leaves it false.
+- consent: Added `HMACIP(ip, key)` (HMAC-SHA256 with a secret key) for receipt IP digests.
+
+### Deprecated
+- consent: `HashIP` is deprecated (remove in >= v0.29.0) in favour of `HMACIP`: a salted SHA-256 of an IPv4 address can be reversed by trying all ~4 billion addresses once the salt is known, which is easy if it is stored next to the receipts.
 
 ### Fixed
 - notifications: The FCM service-account token exchange now returns an error when signing the JWT assertion fails (previously ignored, which sent an unsigned assertion and surfaced as a confusing OAuth error from Google) or when the token request cannot be built (previously a nil request caused a panic).

@@ -153,7 +153,7 @@ npx skills add abeta-dev/go-app-kit
   - `Decision` (`DecisionAcknowledged`, `DecisionConsented`, `DecisionDeclined`), `ValidateDecision(raw string) error`
   - `Receipt`, `Option`, `WithID`, `WithRemarks`, `WithIPHash`, `WithRecordedAt`
   - `NewReceipt(tenantID, subjectID, actorID, resourceID string, decision Decision, opts ...Option) (Receipt, error)`
-  - `HashIP(ip, salt string) string`, `Summarize(receipts []Receipt, totalAudience int) Summary`
+  - `HMACIP(ip string, key []byte) string` (keyed; preferred), `HashIP(ip, salt string) string` (deprecated: salted SHA-256 is reversible for IPv4 once the salt leaks), `Summarize(receipts []Receipt, totalAudience int) Summary`
   - `LedgerDecision` (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`), `LedgerEntry`, `PurposePolicy`, `EffectivePurpose`, `FoldLedger(policies []PurposePolicy, entries []LedgerEntry, currentNoticeVersion string) []EffectivePurpose`, `IsPurposeAllowed(policy PurposePolicy, entries []LedgerEntry) bool`
 - **Summary**: Records immutable acknowledgement and consent receipts with salted SHA-256 IP digests, computes audience response rates, and folds append-only purpose-scoped consent ledgers with notice-version staleness detection.
 
