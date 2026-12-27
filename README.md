@@ -318,7 +318,7 @@ report := expirywatch.Evaluate(items, time.Now().UTC(), 30*24*time.Hour)
 ---
 
 ### 9. `consent` - Broadcast Acknowledgement & Digital Consent Ledger
-Privacy-preserving acknowledgement receipts, salted IP hashing, audience response summaries, and append-only purpose-scoped consent ledger folding:
+Privacy-preserving acknowledgement receipts, keyed HMAC-SHA256 IP hashing, audience response summaries, and append-only purpose-scoped consent ledger folding:
 - **Decisions (`Decision`)**: `DecisionAcknowledged`, `DecisionConsented`, `DecisionDeclined`, validated via `ValidateDecision`.
 - **Receipts & Summaries (`NewReceipt`, `HMACIP`, `Summarize`)**: Captures `Receipt` records with keyed HMAC-SHA256 `IPHash` digests (`HashIP` is deprecated) and aggregates `AcknowledgedCount`, `ConsentedCount`, `DeclinedCount`, and `ResponseRatePct`.
 - **Append-Only Ledger Folding (`FoldLedger`, `IsPurposeAllowed`)**: Folds `LedgerEntry` transitions (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`) against `PurposePolicy` definitions into `EffectivePurpose` authorization states with notice-version staleness detection (`StaleNotice`).

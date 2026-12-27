@@ -8,7 +8,7 @@ Privacy-preserving broadcast acknowledgement and digital consent receipt primiti
 
 - **Policy & Announcement Acknowledgements**: Record immutable acknowledgement receipts (`DecisionAcknowledged`) for organization-wide announcements.
 - **Digital Consent Slips**: Capture explicit opt-in (`DecisionConsented`) or opt-out (`DecisionDeclined`) decisions with actor, subject, and resource attribution.
-- **Privacy-Safe Telemetry**: Store keyed HMAC-SHA256 IP digests (`HMACIP`, with a secret key of 32+ random bytes) instead of raw client IP addresses; the older salted `HashIP` is deprecated because its digests can be reversed by trying every IPv4 address and summarize engagement via `Summarize`.
+- **Privacy-Safe Telemetry**: Store keyed HMAC-SHA256 IP digests (`HMACIP`, with a secret key of 32+ random bytes) instead of raw client IP addresses (the older salted `HashIP` is deprecated because its digests can be reversed by trying every IPv4 address), and summarize engagement via `Summarize`.
 - **Append-Only Purpose-Scoped Consent Ledger Folding**: Fold `LedgerEntry` transitions (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`) against `PurposePolicy` definitions via `FoldLedger` and `IsPurposeAllowed` to compute `EffectivePurpose` authorization and `StaleNotice` status.
 
 ---
