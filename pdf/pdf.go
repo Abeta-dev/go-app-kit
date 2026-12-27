@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"net"
 	"strings"
 	"sync"
 
@@ -30,6 +31,8 @@ const DefaultMaxConcurrency = 10
 
 // WkhtmlRenderer is the legacy Renderer implementation backed by wkhtmltopdf.
 // Concurrency is bounded per renderer instance via an encapsulated semaphore channel.
+// Unless Options.EnableNetworkAccess is set, wkhtmltopdf is pointed at a loopback proxy that
+// refuses every request, and JavaScript is disabled unless Options.EnableJavaScript is set.
 //
 // Deprecated: Since v0.8.0 (remove in >= v0.10.0). Use ChromiumRenderer or PureGoRenderer instead.
 type WkhtmlRenderer struct {
@@ -103,12 +106,22 @@ func (w *wkhtmlGenerator) Bytes() []byte {
 var (
 	generatorFactoryMu sync.RWMutex
 	generatorFactory   = defaultGenerator
+
+	// wkhtmlListenLoopback opens the loopback listener for the wkhtmltopdf sandbox proxy.
+	// Guarded by generatorFactoryMu.
+	wkhtmlListenLoopback = listenLoopback
 )
 
 func getGeneratorFactory() func(opts Options) (pdfGenerator, error) {
 	generatorFactoryMu.RLock()
 	defer generatorFactoryMu.RUnlock()
 	return generatorFactory
+}
+
+func getWkhtmlListenLoopback() func(context.Context) (net.Listener, error) {
+	generatorFactoryMu.RLock()
+	defer generatorFactoryMu.RUnlock()
+	return wkhtmlListenLoopback
 }
 
 // Render compiles HTML into PDF bytes using wkhtmltopdf with concurrency bounding and context cancellation.
@@ -140,6 +153,17 @@ func (w *WkhtmlRenderer) Render(html string, opts Options) ([]byte, error) {
 	page := wkhtml.NewPageReader(bytes.NewBufferString(html))
 	page.EnableLocalFileAccess.Set(opts.EnableLocalFileAccess)
 	page.Encoding.Set("UTF-8")
+	if !opts.EnableJavaScript {
+		page.DisableJavascript.Set(true)
+	}
+	if !opts.EnableNetworkAccess {
+		proxy, proxyErr := startSandboxServer(ctx, getWkhtmlListenLoopback(), false, "", "")
+		if proxyErr != nil {
+			return nil, fmt.Errorf("pdf: failed to start loopback sandbox proxy: %w", proxyErr)
+		}
+		defer proxy.stop()
+		page.Proxy.Set("http://" + proxy.addr)
+	}
 
 	pdfg.AddPage(page)
 
@@ -170,6 +194,14 @@ type Options struct {
 	Context               context.Context
 	Semaphore             chan struct{}
 	renderer              Renderer
+
+	// EnableNetworkAccess lets the renderer fetch http(s) resources referenced by the HTML.
+	// Default: false. Fetches go to a loopback proxy that refuses them, so untrusted HTML
+	// cannot make the server request internal or cloud-metadata URLs (SSRF). Embed images and
+	// fonts as data: URIs, or opt in with WithNetworkAccess(true) for trusted HTML only.
+	EnableNetworkAccess bool
+	// EnableJavaScript runs scripts in the HTML. Default: false.
+	EnableJavaScript bool
 }
 
 // Option modifies Options.
@@ -251,6 +283,18 @@ func WithTitle(title string) Option {
 // By default, this is disabled (false) to prevent SSRF and arbitrary local file exfiltration (e.g. file:///etc/passwd).
 func WithLocalFileAccess(enable bool) Option {
 	return func(o *Options) { o.EnableLocalFileAccess = enable }
+}
+
+// WithNetworkAccess controls whether the renderer may fetch http(s) resources referenced by the
+// HTML (images, stylesheets, fonts, iframes). Disabled by default to prevent SSRF: enable it only
+// for HTML you fully control.
+func WithNetworkAccess(enable bool) Option {
+	return func(o *Options) { o.EnableNetworkAccess = enable }
+}
+
+// WithJavaScript controls whether scripts in the HTML run during rendering (default: false).
+func WithJavaScript(enable bool) Option {
+	return func(o *Options) { o.EnableJavaScript = enable }
 }
 
 // WithRenderer configures a custom PDF rendering engine (e.g. headless Chrome, Gotenberg, or mock).
