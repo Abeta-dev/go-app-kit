@@ -1705,9 +1705,9 @@
             Zero-dependency evaluator classifying certificates, vendor agreements, and licenses against configurable renewal warning windows.
           </p>
           <ul class="feat-highlights">
-            <li><strong>Deterministic Statuses:</strong> Classifies items into <code>StatusVerified</code>, <code>StatusExpiring</code>, <code>StatusExpired</code>, and <code>StatusPending</code>.</li>
-            <li><strong>Prioritized Renewal Alerts:</strong> Computes <code>DaysLeft</code> and sorts <code>Report.Alerts</code> soonest-first by expiration timestamp.</li>
-            <li><strong>Compliance Scoring:</strong> Calculates aggregate <code>CompliancePct</code> (0..100) with zero external dependencies.</li>
+            <li><strong>Per-Item &amp; Default Windows:</strong> Classifies items into <code>StatusVerified</code>, <code>StatusExpiring</code>, <code>StatusExpired</code>, and <code>StatusPending</code> with optional <code>Item.WarnWindow</code> overrides surfaced on <code>EffectiveWarnWindow</code>.</li>
+            <li><strong>Category Grouping &amp; Window Filtering:</strong> Partition reports via <code>EvaluateByCategory</code> (blank categories → <code>DefaultCategory</code>) and extract due-soon expiring slices with <code>UpcomingWithin</code>.</li>
+            <li><strong>Prioritized Alerts &amp; Compliance:</strong> Computes <code>DaysLeft</code>, sorts <code>Report.Alerts</code> soonest-first, and calculates <code>CompliancePct</code> (0..100) with zero external dependencies.</li>
           </ul>
         </div>
         <div class="feat-action">

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - pdf: The Chromium and wkhtmltopdf renderers no longer fetch remote resources or run JavaScript from the HTML they render by default. Every request goes through a package-owned loopback proxy that refuses anything but the page itself (Chromium also gets `--proxy-bypass-list=<-loopback>`, so IP literals such as `169.254.169.254` and other loopback ports are refused), Chromium pages carry a `Content-Security-Policy` that only allows inline styles and `data:` URIs, and scripts are disabled (`--blink-settings=scriptEnabled=false`, `--disable-javascript`). Previously HTML such as `<iframe src="http://169.254.169.254/...">` was fetched and printed into the PDF. Remote images, stylesheets and fonts no longer load unless you opt in.
 
 ### Added
+- expirywatch: Added per-item warning window overrides (`Item.WarnWindow`, `EvaluatedItem.EffectiveWarnWindow`), category-grouped evaluation (`EvaluateByCategory`, `DefaultCategory`), and windowed expiring-item filtering (`UpcomingWithin`).
 - pdf: Added `Options.EnableNetworkAccess` / `WithNetworkAccess` and `Options.EnableJavaScript` / `WithJavaScript` to opt back in for trusted HTML.
 - avscan: Added `Result.FailedOpen`, set when `WithFailOpen(true)` lets content through without a scan (daemon unreachable or internal daemon error), so callers can log, quarantine or rescan those files instead of treating `Clean: true` as a verified result. A real clean scan leaves it false.
 - consent: Added `HMACIP(ip, key)` (HMAC-SHA256 with a secret key) for receipt IP digests.
@@ -29,7 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - dependencies: Updated submodule root dependency pins in `mongo/go.mod` and `storage/s3/go.mod` from `github.com/abeta-dev/go-app-kit v0.25.0` to `v0.26.0` with zero `replace` directives.
 
 ### Documentation
-- docs: Verified AST-exact `docs/CODEGRAPH.md` (`997` exported root AST symbols across 20 root packages / 15 Depth-0 leaves + 4 adapter/contract subpackages; `pdf` `54`, `consent` `27`, `scheduler` `44`, `mongo` `190`, `storage/s3` `64`), updated `README.md`, `AGENTS.md`, `SECURITY.md` (`0.27.x` Active / Current, `v0.27.0`), `docs/{ARCHITECTURE,FLOWS,VERSIONING,index.html,llms.txt}`, `llms.txt`, `.github/` governance manifests, and `skills/go-app-kit/SKILL.md` to `v0.27.0` (`go-libs v0.21.0`, `go-fintech-india v0.16.0`).
+- docs: Verified AST-exact `docs/CODEGRAPH.md` (`1000` exported root AST symbols across 20 root packages / 15 Depth-0 leaves + 4 adapter/contract subpackages; `expirywatch` `13`, `pdf` `54`, `consent` `27`, `scheduler` `44`, `mongo` `190`, `storage/s3` `64`), updated `README.md`, `expirywatch/README.md`, `AGENTS.md`, `SECURITY.md` (`0.27.x` Active / Current, `v0.27.0`), `docs/{ARCHITECTURE,FLOWS,VERSIONING,index.html,llms.txt}`, `llms.txt`, `.github/` governance manifests, and `skills/go-app-kit{,-expirywatch}/SKILL.md` to `v0.27.0` (`go-libs v0.21.0`, `go-fintech-india v0.16.0`).
 
 ## [0.26.0] - 2026-12-24
 
