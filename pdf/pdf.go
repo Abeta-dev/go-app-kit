@@ -58,7 +58,7 @@ func defaultRendererFor(maxConcurrency int) Renderer {
 type Options struct {
 	PageSize              string // "A4", "Letter", etc. (Default: "A4")
 	Orientation           string // "Portrait", "Landscape" (Default: "Portrait")
-	DPI                   uint   // DPI resolution (Default: 300)
+	DPI                   uint   // DPI resolution (Default: 300). The default Chromium renderer ignores it: Chromium prints vector PDF at its own resolution
 	MarginTop             uint   // Margins in mm (Default: 10)
 	MarginBottom          uint   // Margins in mm (Default: 10)
 	MarginLeft            uint   // Margins in mm (Default: 10)
@@ -146,7 +146,8 @@ func WithMargins(top, bottom, left, right uint) Option {
 	}
 }
 
-// WithDPI sets rendering DPI.
+// WithDPI sets rendering DPI for renderers that use it. The default Chromium renderer
+// ignores it; set it only with WithRenderer and an engine that honours DPI.
 func WithDPI(dpi uint) Option {
 	return func(o *Options) { o.DPI = dpi }
 }
