@@ -129,7 +129,7 @@ Pluggable HTML-to-PDF compilation supporting **modern headless Chromium (`NewChr
 - **Modern Backends**:
   - `NewChromiumRenderer`: Drives headless Chrome/Chromium (`--headless=new --print-to-pdf=...`) with ephemeral loopback HTTP serving when `EnableLocalFileAccess` is `false` (blocking `file://` SSRF), CSS `@page` margin/orientation injection, and bounded concurrency.
   - `NewPureGoRenderer`: Zero external binaries, zero CGO, pure-Go PDF 1.4 compiler for HTML blocks or plain-text lines (`RenderLines`), linear `O(N)` tag-boundary HTML stripping, currency/punctuation transliteration (`₹` → `INR `, `€` → `EUR `, `£` → `GBP `), optional `"Page N of M"` footers (`WithPureGoPageNumbers`), input/page DoS bounds (`ErrPureGoLimitExceeded`), and multi-page pagination in scratch containers or desktop `.dmg` binaries.
-- **Options**: Margins (mm), PageSize (`A4`, `Letter`, `Legal`), Orientation (`Portrait`, `Landscape`), DPI, and Title metadata.
+- **Options**: Margins (mm), PageSize (`A4`, `Letter`, `Legal`), Orientation (`Portrait`, `Landscape`), and Title metadata. `WithDPI` is kept for custom renderers; neither built-in renderer uses it.
 - **Embedded Templates**:
   - `pdf.GSTInvoiceTemplate`: Indian GST-compliant B2B Tax Invoice with Supplier/Buyer GSTINs, HSN/SAC codes, CGST/SGST/IGST breakdown, Bank NEFT/RTGS details, and Authorized Signatory block.
   - `pdf.ReceiptTemplate`: Clean, modern payment receipt for SaaS and transaction settlements.
@@ -202,8 +202,9 @@ import "github.com/abeta-dev/go-app-kit/audit"
 event := audit.NewEvent(ctx, "INVOICE_UPDATE", "Invoice", "INV-100", beforeState, afterState)
 _ = recorder.RecordAsync(event)
 
-// Verify chronological audit rows across epochs or pages (direct struct fields or rehydrated metadata JSONB)
-result := audit.VerifyChainAcrossEpochsFrom(events, prevPageLastHash, prevPageFinalVersion)
+// Verify chronological audit rows across epochs or pages (direct struct fields or rehydrated metadata JSONB).
+// Recorders need audit.WithHashKey (keyed v3); pass every key still in use after a rotation.
+result := audit.VerifyChainAcrossEpochsWithKeys(events, prevPageLastHash, prevPageFinalVersion, hashKey)
 if !result.Valid {
     log.Printf("tamper detected at index %d (event %s): %v", result.FailedIndex, result.FailedEventID, result.Err)
 }

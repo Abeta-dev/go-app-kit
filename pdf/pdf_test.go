@@ -399,3 +399,9 @@ func TestGenerate_MaxConcurrencyBoundsSharedDefaultRenderer(t *testing.T) {
 	assert.LessOrEqual(t, observedMax, int32(2), "concurrent executions must never exceed WithMaxConcurrency(2)")
 	assert.Greater(t, observedMax, int32(0), "at least one task must have executed")
 }
+
+func TestGenerate_IgnoresNilOption(t *testing.T) {
+	mock := &mockRenderer{}
+	_, err := pdf.Generate("<html></html>", nil, pdf.WithRenderer(mock), nil)
+	require.NoError(t, err)
+}

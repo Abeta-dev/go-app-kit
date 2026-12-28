@@ -26,6 +26,10 @@ type Renderer interface {
 // DefaultMaxConcurrency is the default upper bound for simultaneous renders (headless Chromium processes).
 const DefaultMaxConcurrency = 10
 
+// maxDefaultConcurrency caps the concurrency of the shared default renderers,
+// and so the number of them Generate keeps (one per distinct value up to the cap).
+const maxDefaultConcurrency = 64
+
 var (
 	defaultRenderersMu sync.Mutex
 	// defaultRenderers holds one shared default renderer per Options.MaxConcurrency value,
@@ -44,6 +48,11 @@ func defaultRendererFor(maxConcurrency int) Renderer {
 	if maxConcurrency <= 0 {
 		maxConcurrency = DefaultMaxConcurrency
 	}
+	// Values above maxDefaultConcurrency share one pool, so the cache holds at
+	// most maxDefaultConcurrency renderers however many distinct values callers pass.
+	if maxConcurrency > maxDefaultConcurrency {
+		maxConcurrency = maxDefaultConcurrency
+	}
 	defaultRenderersMu.Lock()
 	defer defaultRenderersMu.Unlock()
 	r, ok := defaultRenderers[maxConcurrency]
@@ -58,7 +67,7 @@ func defaultRendererFor(maxConcurrency int) Renderer {
 type Options struct {
 	PageSize              string // "A4", "Letter", etc. (Default: "A4")
 	Orientation           string // "Portrait", "Landscape" (Default: "Portrait")
-	DPI                   uint   // DPI resolution (Default: 300). The default Chromium renderer ignores it: Chromium prints vector PDF at its own resolution
+	DPI                   uint   // DPI resolution (Default: 300). Neither built-in renderer uses it (Chromium prints vector PDF; the pure-Go renderer is vector too); only a custom WithRenderer engine may
 	MarginTop             uint   // Margins in mm (Default: 10)
 	MarginBottom          uint   // Margins in mm (Default: 10)
 	MarginLeft            uint   // Margins in mm (Default: 10)
@@ -109,8 +118,9 @@ func WithContext(ctx context.Context) Option {
 }
 
 // WithMaxConcurrency bounds the maximum number of simultaneous headless Chromium processes
-// started by the default renderer (default: 10). Generate keeps one shared default renderer
-// per distinct value, so the bound applies across calls. Ignored when WithRenderer is set.
+// started by the default renderer (default: 10, at most 64). Generate keeps one shared default
+// renderer, with its own pool, per distinct value, so the bound applies across calls with the
+// same value; values above 64 share the 64 pool. Ignored when WithRenderer is set.
 func WithMaxConcurrency(n int) Option {
 	return func(o *Options) {
 		if n > 0 {
@@ -146,8 +156,8 @@ func WithMargins(top, bottom, left, right uint) Option {
 	}
 }
 
-// WithDPI sets rendering DPI for renderers that use it. The default Chromium renderer
-// ignores it; set it only with WithRenderer and an engine that honours DPI.
+// WithDPI sets rendering DPI for renderers that use it. Neither built-in renderer
+// (ChromiumRenderer, PureGoRenderer) does; set it only with WithRenderer and an engine that honours DPI.
 func WithDPI(dpi uint) Option {
 	return func(o *Options) { o.DPI = dpi }
 }
@@ -192,7 +202,9 @@ func WithRenderer(r Renderer) Option {
 func Generate(html string, opts ...Option) (*bytes.Buffer, error) {
 	config := DefaultOptions()
 	for _, opt := range opts {
-		opt(&config)
+		if opt != nil {
+			opt(&config)
+		}
 	}
 
 	renderer := config.renderer

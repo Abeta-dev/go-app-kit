@@ -74,8 +74,9 @@ if err := recorder.RecordAsync(evt); err != nil {
 - Unkeyed v1/v2 hashes can be recomputed by anyone who can write to the audit table. When that matters, pass `audit.WithHashKey(audit.HashKey{ID, Secret})` (non-zero secret of at least `audit.MinHashKeySize` = 32 bytes, kept outside the database; eagerly cloned by `WithHashKey`, omitted from JSON via `json:"-"`, and redacted in `fmt`/`slog`) to `audit.NewRecorder` or `audit/pgstore.NewRecorder`; events are chained with keyed `audit.HashVersionV3` (HMAC-SHA256) and record `Metadata[audit.MetadataHashKeyIDKey]`. Verify with `audit.VerifyChainV3(events, prev, keys...)` or `audit.VerifyChainAcrossEpochsWithKeys(events, prev, prevVersion, keys...)`, passing every key still in use after a rotation and `audit.HashVersionV3` as `prevVersion` for segments written after the switch. Calling `VerifyChainV3`, `VerifyChainAcrossEpochsWithKeys(..., audit.HashVersionV3)` without keys, or unkeyed `VerifyChainAcrossEpochsFrom(..., audit.HashVersionV3)` fails closed upfront with `audit.ErrMissingHashKey` (`FailedIndex == -1`); keyed `HashVersionV3` digest mismatches intentionally leave `ChainVerification.ExpectedHash == ""` to prevent a chosen-message HMAC signing oracle. **Mixed `v2 -> v3` scan requirement**: when verifying a mixed chain starting at `initialVersion == 0`, callers MUST also assert `res.FinalVersion == audit.HashVersionV3` (and compare `res.LastHash` against an external tail anchor stored outside the audit database to detect truncation) so rewriting all v3 rows back to unkeyed v2 digests cannot silently pass.
 
 ```go
-// Rehydrated rows from audit_logs (ordered chronologically)
-res := audit.VerifyChainV2(events, "")
+// Rehydrated rows from audit_logs (ordered chronologically), chained with
+// audit.WithHashKey: verify with every key still in use after a rotation.
+res := audit.VerifyChainV3(events, "", hashKey)
 if !res.Valid {
 	// Inspect res.FailedIndex, res.FailedEventID, res.ExpectedHash, res.ActualHash, and res.Err
 	return fmt.Errorf("audit chain failed at index %d (%s): %w", res.FailedIndex, res.FailedEventID, res.Err)

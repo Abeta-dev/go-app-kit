@@ -47,7 +47,6 @@ func RenderGSTInvoice(ctx context.Context, sellerGSTIN, buyerGSTIN string, data 
 		pdf.WithPageSize("A4"),
 		pdf.WithOrientation("Portrait"),
 		pdf.WithMargins(10, 10, 10, 10),
-		pdf.WithDPI(300),
 	)
 }
 ```

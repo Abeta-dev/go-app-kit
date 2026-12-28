@@ -99,11 +99,12 @@ func main() {
     // 1. Initialize audit recorder with PostgreSQL adapter (or audit.NewRecorder(audit.NewMemoryStore(), ...)).
     // A hash key (or an explicit audit.WithHashVersion) is required: keep the secret
     // (>= 32 bytes) outside the audit database, for example in a secret manager.
+    hashKey := audit.HashKey{ID: "audit-2027-01", Secret: auditKey}
     recorder, err := auditpg.NewRecorder(auditpg.Config{
         DB:        pool,
         Workers:   2,
         QueueSize: 200,
-    }, audit.WithHashKey(audit.HashKey{ID: "audit-2027-01", Secret: auditKey}))
+    }, audit.WithHashKey(hashKey))
     if err != nil {
         panic(err)
     }
@@ -133,8 +134,11 @@ func main() {
         panic(err)
     }
 
-    // 6. Verify persisted v2 audit chain integrity (pass "" for genesis, or prior page's tail hash)
-    verification := audit.VerifyChainV2([]audit.Event{event}, "")
+    // 6. Later, verify the persisted keyed v3 chain: load the rows from audit_logs
+    // in chronological order (pass "" for genesis, or the prior page's tail hash)
+    // and pass every key still in use after a rotation.
+    persisted := loadAuditRows(ctx, pool) // your query, rehydrated with pgstore.DecodeJSONMap / DecodeDiff
+    verification := audit.VerifyChainV3(persisted, "", hashKey)
     if !verification.Valid {
         panic(verification.Err)
     }
