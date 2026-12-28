@@ -3,8 +3,12 @@ package pgstore_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,7 +46,7 @@ func rehydrateInserts(t *testing.T, db *mockDB) []audit.Event {
 }
 
 func TestNewRecorder_KeyedV3ChainRoundTrip(t *testing.T) {
-	key := audit.HashKey{ID: "kms-audit-1", Secret: bytes.Repeat([]byte{7}, 32)}
+	key := audit.HashKey{ID: "kms-audit-1", Secret: []byte("kms-audit-secret-key-material-32")}
 	db := &mockDB{tailErr: pgx.ErrNoRows}
 	rec, err := pgstore.NewRecorder(pgstore.Config{DB: db}, audit.WithHashKey(key))
 	if err != nil {
@@ -65,13 +69,36 @@ func TestNewRecorder_KeyedV3ChainRoundTrip(t *testing.T) {
 		}
 	}
 
+	secretRaw := string(key.Secret)
+	secretHex := hex.EncodeToString(key.Secret)
+	secretB64 := base64.StdEncoding.EncodeToString(key.Secret)
+
 	events := rehydrateInserts(t, db)
-	for _, ev := range events {
+	if len(events) != 3 || len(db.executedArgs) != 3 {
+		t.Fatalf("expected 3 inserted rows, got events=%d args=%d", len(events), len(db.executedArgs))
+	}
+	for i, ev := range events {
 		if ev.Metadata[audit.MetadataHashKeyIDKey] != key.ID || ev.Metadata[audit.MetadataHashVersionKey] != "v3" {
-			t.Fatalf("stored metadata lacks v3 key id: %v", ev.Metadata)
+			t.Fatalf("row %d: stored metadata lacks v3 key id: %v", i, ev.Metadata)
 		}
-		if bytes.Contains(db.executedArgs[0][13].([]byte), key.Secret) {
-			t.Fatal("the key secret must never be written to the database")
+		for col, arg := range db.executedArgs[i] {
+			var serialized string
+			switch v := arg.(type) {
+			case []byte:
+				if bytes.Contains(v, key.Secret) {
+					t.Fatalf("row %d col %d: raw secret bytes written to database", i, col)
+				}
+				serialized = string(v)
+			case string:
+				serialized = v
+			default:
+				serialized = fmt.Sprint(v)
+			}
+			for _, needle := range []string{secretRaw, secretHex, secretB64} {
+				if strings.Contains(serialized, needle) {
+					t.Fatalf("row %d col %d: secret leaked into database argument", i, col)
+				}
+			}
 		}
 	}
 	if res := audit.VerifyChainV3(events, "", key); !res.Valid || res.Checked != 3 {
@@ -79,8 +106,8 @@ func TestNewRecorder_KeyedV3ChainRoundTrip(t *testing.T) {
 	}
 
 	events[1].AfterState = map[string]any{"seq": 99}
-	if res := audit.VerifyChainV3(events, "", key); !errors.Is(res.Err, audit.ErrHashMismatch) || res.FailedIndex != 1 {
-		t.Fatalf("edited row must fail: %+v", res)
+	if res := audit.VerifyChainV3(events, "", key); !errors.Is(res.Err, audit.ErrHashMismatch) || res.FailedIndex != 1 || res.ExpectedHash != "" {
+		t.Fatalf("edited row must fail with empty ExpectedHash: %+v", res)
 	}
 
 	if _, err := pgstore.NewRecorder(pgstore.Config{DB: db, HashVersion: audit.HashVersionV3}); !errors.Is(err, audit.ErrMissingHashKey) {

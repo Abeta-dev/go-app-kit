@@ -19,10 +19,10 @@ import (
 const (
 	hashV2DomainSeparator = "audit-chain-v2\x00"
 
-	// MetadataHashVersionKey is the reserved metadata key recording the hash format ("v1" or "v2").
+	// MetadataHashVersionKey is the reserved metadata key recording the hash format ("v1", "v2", or "v3").
 	MetadataHashVersionKey = "hash_version"
 	// MetadataHashEpochKey is the reserved metadata key marking an epoch migration boundary.
-	// It is cryptographically authenticated inside ComputeHashV2 digests.
+	// It is cryptographically authenticated inside ComputeHashV2 and ComputeHashV3 digests.
 	MetadataHashEpochKey = "hash_epoch"
 	// HashEpochV1ToV2 marks the first HashVersionV2 event chained onto a legacy HashVersionV1 tail.
 	HashEpochV1ToV2 = "v1-to-v2"
@@ -39,7 +39,7 @@ const (
 )
 
 var (
-	// ErrEmptyHash is returned by VerifyChain, VerifyChainV2, VerifyChainAcrossEpochs, and VerifyChainAcrossEpochsFrom when an event lacks a recorded hash digest.
+	// ErrEmptyHash is returned by VerifyChain, VerifyChainV2, VerifyChainV3, VerifyChainAcrossEpochs, VerifyChainAcrossEpochsFrom, and VerifyChainAcrossEpochsWithKeys when an event lacks a recorded hash digest.
 	ErrEmptyHash = errors.New("audit: event missing hash")
 	// ErrPrevHashMismatch is returned when an event's previous hash does not link to the prior event or conflicts with metadata.
 	ErrPrevHashMismatch = errors.New("audit: previous hash link broken")
@@ -47,7 +47,7 @@ var (
 	ErrHashMismatch = errors.New("audit: event hash does not match computed digest")
 	// ErrUnsupportedHashVersion is returned when an event or option declares an unknown hash version.
 	ErrUnsupportedHashVersion = errors.New("audit: unsupported hash version")
-	// ErrHashVersionDowngrade is returned by VerifyChainAcrossEpochs and VerifyChainAcrossEpochsFrom when an event's HashVersion decreases below an earlier event's version.
+	// ErrHashVersionDowngrade is returned by VerifyChainV3, VerifyChainAcrossEpochs, VerifyChainAcrossEpochsFrom, and VerifyChainAcrossEpochsWithKeys when an event's HashVersion decreases below an earlier event's version or initialVersion floor.
 	ErrHashVersionDowngrade = errors.New("audit: hash version downgrade is forbidden")
 
 	hashV2DomainBytes = []byte(hashV2DomainSeparator)
@@ -123,21 +123,31 @@ func resolveHashCodec(event Event) (hashCodec, error) {
 }
 
 // ChainVerification summarizes the result of verifying a chronological sequence
-// of hash-chained audit events via VerifyChain, VerifyChainV2,
-// VerifyChainAcrossEpochs, or VerifyChainAcrossEpochsFrom.
+// of hash-chained audit events via VerifyChain, VerifyChainV2, VerifyChainV3,
+// VerifyChainAcrossEpochs, VerifyChainAcrossEpochsFrom, or
+// VerifyChainAcrossEpochsWithKeys.
 //
 // When Valid is true, LastHash and FinalVersion carry the continuation anchor
-// required to verify the next page via VerifyChainAcrossEpochsFrom.
+// required to verify the next page via VerifyChainAcrossEpochsFrom or
+// VerifyChainAcrossEpochsWithKeys.
+//
+// ExpectedHash holds the expected prev_hash on ErrPrevHashMismatch or the
+// recomputed digest on unkeyed (HashVersionV1 / HashVersionV2) ErrHashMismatch.
+// On keyed HashVersionV3 ErrHashMismatch, ExpectedHash is intentionally omitted
+// ("") to prevent a chosen-message HMAC signing oracle.
 type ChainVerification struct {
-	Valid         bool        `json:"valid"`
-	Checked       int         `json:"checked"`
-	FailedIndex   int         `json:"failed_index"`
-	FailedEventID uuid.UUID   `json:"failed_event_id,omitzero"`
-	ExpectedHash  string      `json:"expected_hash,omitempty"`
-	ActualHash    string      `json:"actual_hash,omitempty"`
-	FinalVersion  HashVersion `json:"final_version,omitempty"`
-	LastHash      string      `json:"last_hash,omitempty"`
-	Err           error       `json:"-"`
+	Valid         bool      `json:"valid"`
+	Checked       int       `json:"checked"`
+	FailedIndex   int       `json:"failed_index"`
+	FailedEventID uuid.UUID `json:"failed_event_id,omitzero"`
+	// ExpectedHash holds the expected prev_hash on ErrPrevHashMismatch or the
+	// computed digest on unkeyed ErrHashMismatch. Keyed HashVersionV3 mismatches
+	// omit ExpectedHash ("") to prevent a chosen-message HMAC signing oracle.
+	ExpectedHash string      `json:"expected_hash,omitempty"`
+	ActualHash   string      `json:"actual_hash,omitempty"`
+	FinalVersion HashVersion `json:"final_version,omitempty"`
+	LastHash     string      `json:"last_hash,omitempty"`
+	Err          error       `json:"-"`
 }
 
 func writeFramedString(w io.Writer, label, value string) {
@@ -314,7 +324,7 @@ func canonicalJSONMap[V any](m map[string]V, field string) ([]byte, error) {
 	}
 	raw, err := json.Marshal(m)
 	if err != nil {
-		return nil, fmt.Errorf("audit: failed to marshal %s for hash v2: %w", field, err)
+		return nil, fmt.Errorf("audit: failed to marshal %s for hash envelope: %w", field, err)
 	}
 	return canonicalizeJSONValue(raw)
 }
@@ -470,7 +480,11 @@ func verifyEventStep(
 		return "", 0, failVerification(i, ev.ID, "", hash, err)
 	}
 	if subtle.ConstantTimeCompare([]byte(hash), []byte(computed)) != 1 {
-		return "", 0, failVerification(i, ev.ID, computed, hash, ErrHashMismatch)
+		expected := computed
+		if codec.version == HashVersionV3 {
+			expected = ""
+		}
+		return "", 0, failVerification(i, ev.ID, expected, hash, ErrHashMismatch)
 	}
 
 	return hash, codec.version, nil
@@ -560,9 +574,14 @@ func VerifyChainAcrossEpochs(events []Event, initialPrevHash string) ChainVerifi
 // prior version, or the previous page's ChainVerification.FinalVersion).
 // Any invalid non-zero initialVersion fails with ErrUnsupportedHashVersion, and any
 // event whose resolved HashVersion decreases below the current monotonic watermark
-// fails with ErrHashVersionDowngrade. HashVersionV3 events fail with ErrMissingHashKey;
-// verify them with VerifyChainAcrossEpochsWithKeys.
+// fails with ErrHashVersionDowngrade. Passing initialVersion == HashVersionV3
+// (even for an empty events slice) or encountering HashVersionV3 events fails
+// closed with ErrMissingHashKey; verify keyed chains with VerifyChainV3 or
+// VerifyChainAcrossEpochsWithKeys.
 func VerifyChainAcrossEpochsFrom(events []Event, initialPrevHash string, initialVersion HashVersion) ChainVerification {
+	if initialVersion == HashVersionV3 {
+		return ChainVerification{Valid: false, FailedIndex: -1, Err: ErrMissingHashKey}
+	}
 	return verifyAcrossEpochs(events, initialPrevHash, initialVersion, resolveHashCodec)
 }
 

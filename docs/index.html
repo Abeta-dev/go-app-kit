@@ -1310,7 +1310,7 @@
               <span class="module-name">audit</span>
               <span class="module-cov">100.0%</span>
             </div>
-            <div class="module-summary">Driver-agnostic (Store, MemoryStore) &amp; partitioned PostgreSQL (audit/pgstore) compliance audit trails with SHA-256 v2 hash chaining (ComputeHashV2/VerifyChainV2), append-only triggers, and JSON diffing.</div>
+            <div class="module-summary">Driver-agnostic (Store, MemoryStore) &amp; partitioned PostgreSQL (audit/pgstore) compliance audit trails with SHA-256 v2 &amp; keyed HMAC-SHA256 v3 hash chaining (ComputeHashV2/ComputeHashV3/VerifyChainV3), append-only triggers, and JSON diffing.</div>
           </div>
           <div class="module-item">
             <div class="module-item-top">
@@ -1563,7 +1563,7 @@
       </div>
 
       <!-- 4. audit -->
-      <div class="feat-card" data-cat="persistence" data-keywords="audit compliance postgresql partition diff append-only trigger context">
+      <div class="feat-card" data-cat="persistence" data-keywords="audit compliance postgresql partition diff append-only trigger context hmac keyed hash chain v3">
         <div>
           <div class="feat-header">
             <div class="feat-title-group">
@@ -1582,7 +1582,7 @@
           </p>
           <ul class="feat-highlights">
             <li><strong>Driver-Agnostic &amp; PostgreSQL Adapter:</strong> Pluggable <code>audit.Store</code>, <code>NewMemoryStore</code>, <code>NewRecorder</code>, and dedicated range-partitioned <code>audit/pgstore.NewRecorder</code> with cold-start tail hydration and commit-after-persist safety.</li>
-            <li><strong>Collision-Free SHA-256 V2 Hash Chaining:</strong> <code>ComputeHashV2</code> and <code>VerifyChainV2</code> use domain-separated length-prefixed framing and canonical JSON over the full event integrity envelope alongside v1 compatibility.</li>
+            <li><strong>Collision-Free SHA-256 V2 &amp; Keyed HMAC-SHA256 V3 Hash Chaining:</strong> <code>ComputeHashV2</code>/<code>VerifyChainV2</code> and opt-in keyed <code>HashVersionV3</code> (<code>WithHashKey</code>, <code>ComputeHashV3</code>, <code>VerifyChainV3</code>, <code>VerifyChainAcrossEpochsWithKeys</code> with multi-key rotation) use domain-separated length-prefixed framing and canonical JSON alongside v1 compatibility.</li>
             <li><strong>JSON State Diffing &amp; Context Extraction:</strong> <code>ComputeDiff</code> captures before/after deltas while automatically extracting Actor identity, IP address, and comments from context.</li>
             <li><strong>Asynchronous Ingestion:</strong> Decoupled queue prevents slow audit queries from slowing down business transactions.</li>
           </ul>
@@ -2576,7 +2576,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>audit</code></strong></td>
-            <td>Driver-agnostic compliance audit engine (<code>Store</code>, <code>ChainLocker</code>, <code>MemoryStore</code>, <code>NewRecorder</code>) with UUIDv7 ordering, JSON diffing &amp; cross-epoch SHA-256 v2 hash-chain verification</td>
+            <td>Driver-agnostic compliance audit engine (<code>Store</code>, <code>ChainLocker</code>, <code>MemoryStore</code>, <code>NewRecorder</code>) with UUIDv7 ordering, JSON diffing &amp; cross-epoch SHA-256 v2 / keyed HMAC-SHA256 v3 (<code>WithHashKey</code>, <code>VerifyChainV3</code>) hash-chain verification</td>
             <td>Zero <code>pgx</code> (<code>go-libs/workerpool</code>, <code>google/uuid</code>)</td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>

@@ -266,11 +266,15 @@ func WithHashVersion(v HashVersion) RecorderOption {
 // WithHashKey makes NewRecorder chain events with HashVersionV3 (HMAC-SHA256)
 // under key, recording key.ID in each event's MetadataHashKeyIDKey. Keep
 // key.Secret outside the audit database (for example in a secret manager);
-// an invalid key fails NewRecorder with ErrInvalidHashKey, and combining it with
-// WithHashVersion(HashVersionV1 or HashVersionV2) fails with ErrUnsupportedHashVersion.
+// key.Secret is cloned eagerly so callers may clear their slice immediately
+// after calling WithHashKey, and cloned again per recorder when an option is
+// reused. An invalid key fails NewRecorder with ErrInvalidHashKey, and
+// combining it with WithHashVersion(HashVersionV1 or HashVersionV2) fails with
+// ErrUnsupportedHashVersion.
 func WithHashKey(key HashKey) RecorderOption {
+	cloned := HashKey{ID: key.ID, Secret: bytes.Clone(key.Secret)}
 	return func(c *storeRecorderConfig) {
-		k := HashKey{ID: key.ID, Secret: bytes.Clone(key.Secret)}
+		k := HashKey{ID: cloned.ID, Secret: bytes.Clone(cloned.Secret)}
 		c.hashKey = &k
 	}
 }
@@ -439,7 +443,7 @@ func buildPreparedEvent(event Event, prevHash, hash string, codec hashCodec) Eve
 	prepared.PrevHash = prevHash
 	prepared.Hash = hash
 	if prepared.Metadata == nil {
-		prepared.Metadata = make(map[string]string, 3)
+		prepared.Metadata = make(map[string]string, 4)
 	}
 	prepared.Metadata["prev_hash"] = prevHash
 	prepared.Metadata["hash"] = hash
