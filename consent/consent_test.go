@@ -322,3 +322,38 @@ func TestHMACIP(t *testing.T) {
 		t.Fatal("blank ip or empty key must return empty string")
 	}
 }
+
+func TestHMACIP_RejectsShortKeys(t *testing.T) {
+	if HMACIP("198.51.100.7", []byte("k")) != "" {
+		t.Fatal("a 1-byte key must be refused")
+	}
+	if HMACIP("198.51.100.7", make([]byte, MinHMACIPKeyBytes-1)) != "" {
+		t.Fatal("a key one byte short must be refused")
+	}
+	if HMACIP("198.51.100.7", make([]byte, MinHMACIPKeyBytes)) == "" {
+		t.Fatal("a key of MinHMACIPKeyBytes must be accepted")
+	}
+}
+
+func TestIsPurposeAllowedUnderNotice(t *testing.T) {
+	t1 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	policy := PurposePolicy{Code: "ANALYTICS", RequiresConsent: true}
+	entries := []LedgerEntry{
+		{PurposeCode: "ANALYTICS", NoticeVersion: "v1", Decision: LedgerGranted, DecidedAt: t1, Active: true},
+	}
+	if !IsPurposeAllowedUnderNotice(policy, entries, "v1") {
+		t.Fatal("consent under the current notice must be allowed")
+	}
+	if IsPurposeAllowedUnderNotice(policy, entries, "v2") {
+		t.Fatal("consent under an older notice must not be allowed")
+	}
+	if !IsPurposeAllowedUnderNotice(policy, entries, "  ") {
+		t.Fatal("a blank current notice must behave like IsPurposeAllowed")
+	}
+	if !IsPurposeAllowed(policy, entries) {
+		t.Fatal("IsPurposeAllowed still ignores the notice version")
+	}
+	if !IsPurposeAllowedUnderNotice(PurposePolicy{Code: "CORE", RequiresConsent: false}, nil, "v2") {
+		t.Fatal("a purpose that needs no consent stays allowed")
+	}
+}

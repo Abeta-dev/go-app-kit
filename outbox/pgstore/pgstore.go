@@ -381,6 +381,34 @@ func (s *Store) FetchPendingBatch(ctx context.Context, limit int) ([]outbox.Even
 	return events, nil
 }
 
+// ErrInvalidRetention is returned by PrunePublished for a non-positive retention.
+var ErrInvalidRetention = errors.New("outbox/pgstore: retention must be positive")
+
+// PrunePublished deletes PUBLISHED rows whose published_at is older than
+// retention, at most limit rows per call (limit <= 0 means 10,000), and returns
+// how many it deleted. Published rows are otherwise kept forever; run this from
+// a scheduled job, calling it again while it returns limit.
+func (s *Store) PrunePublished(ctx context.Context, retention time.Duration, limit int) (int64, error) {
+	if retention <= 0 {
+		return 0, ErrInvalidRetention
+	}
+	if limit <= 0 {
+		limit = 10_000
+	}
+	q := fmt.Sprintf(`DELETE FROM %[1]s WHERE id IN (
+		SELECT id FROM %[1]s
+		WHERE status = 'PUBLISHED' AND published_at < NOW() - make_interval(secs => $1)
+		ORDER BY published_at
+		LIMIT $2
+		FOR UPDATE SKIP LOCKED
+	)`, s.tableName)
+	tag, err := s.db.Exec(ctx, q, retention.Seconds(), limit)
+	if err != nil {
+		return 0, fmt.Errorf("outbox/pgstore: failed to prune published outbox events: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // MarkPublished marks the event as StatusPublished with optional strict lease_token fencing.
 func (s *Store) MarkPublished(ctx context.Context, id uuid.UUID, leaseToken ...uuid.UUID) error {
 	return s.execFenced(ctx, "outbox/pgstore: failed to mark outbox event as published", s.queries.markPublished, []any{id}, leaseToken)

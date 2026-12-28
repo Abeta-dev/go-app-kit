@@ -2,8 +2,11 @@
 -- Hardens Outbox table for high-throughput horizontal poller instances.
 -- Adds next_retry_at and locked_until columns, and creates lease index.
 
-ALTER TABLE outbox_events 
-    ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+-- Add next_retry_at nullable first so existing rows can be backfilled from
+-- scheduled_at; adding it with DEFAULT NOW() would make every scheduled row due
+-- at once and leave the backfill below with nothing to update.
+ALTER TABLE outbox_events
+    ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ;
 
 ALTER TABLE outbox_events 
     ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
@@ -14,6 +17,12 @@ ALTER TABLE outbox_events
 UPDATE outbox_events 
     SET next_retry_at = scheduled_at 
     WHERE next_retry_at IS NULL;
+
+ALTER TABLE outbox_events
+    ALTER COLUMN next_retry_at SET DEFAULT NOW();
+
+ALTER TABLE outbox_events
+    ALTER COLUMN next_retry_at SET NOT NULL;
 
 -- Drop legacy partial index if present
 DROP INDEX IF EXISTS idx_outbox_poll;

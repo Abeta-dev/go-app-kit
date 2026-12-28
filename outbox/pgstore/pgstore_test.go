@@ -622,3 +622,40 @@ func TestStore_DedupeSavepointInsideCallerTx(t *testing.T) {
 	assert.False(t, txNonUnique.aborted)
 	assert.Len(t, txNonUnique.execQueries, 1, "non-23505 DB error must not invoke dedupe-clearing fallback")
 }
+
+func TestStore_PrunePublished(t *testing.T) {
+	ctx := context.Background()
+	var gotSQL string
+	var gotArgs []any
+	var execErr error
+	db := &mockDB{
+		execFunc: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+			gotSQL, gotArgs = sql, args
+			if execErr != nil {
+				return pgconn.CommandTag{}, execErr
+			}
+			return pgconn.NewCommandTag("DELETE 7"), nil
+		},
+	}
+	s, err := pgstore.NewStore(db)
+	require.NoError(t, err)
+
+	n, err := s.PrunePublished(ctx, 72*time.Hour, 500)
+	require.NoError(t, err)
+	assert.Equal(t, int64(7), n)
+	assert.Contains(t, gotSQL, "status = 'PUBLISHED'")
+	assert.Contains(t, gotSQL, "FOR UPDATE SKIP LOCKED")
+	assert.Equal(t, []any{float64(72 * 3600), 500}, gotArgs)
+
+	_, err = s.PrunePublished(ctx, time.Hour, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 10_000, gotArgs[1])
+
+	_, err = s.PrunePublished(ctx, 0, 10)
+	assert.ErrorIs(t, err, pgstore.ErrInvalidRetention)
+
+	execErr = errors.New("pg down")
+	_, err = s.PrunePublished(ctx, time.Hour, 10)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to prune published outbox events")
+}

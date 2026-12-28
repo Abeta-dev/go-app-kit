@@ -73,9 +73,9 @@ Use these exact `file:line` coordinates in **Step 6** to verify signatures and e
 
 ### `consent` (27 symbols)
 
-- **Types / Interfaces / Structs**: `Decision` (`consent/consent.go:21`), `Receipt` (`consent/consent.go:39`), `Option` (`consent/consent.go:52`), `Summary` (`consent/consent.go:172`), `LedgerDecision` (`consent/consent.go:216`), `LedgerEntry` (`consent/consent.go:226`), `PurposePolicy` (`consent/consent.go:236`), `EffectivePurpose` (`consent/consent.go:242`)
-- **Functions / Methods**: `WithID` (`consent/consent.go:55`), `WithRemarks` (`consent/consent.go:64`), `WithIPHash` (`consent/consent.go:71`), `WithRecordedAt` (`consent/consent.go:78`), `ValidateDecision` (`consent/consent.go:88`), `NewReceipt` (`consent/consent.go:103`), `HashIP` (`consent/consent.go:147`), `HMACIP` (`consent/consent.go:161`), `Summarize` (`consent/consent.go:183`), `FoldLedger` (`consent/consent.go:298`), `IsPurposeAllowed` (`consent/consent.go:366`)
-- **Constants / Vars**: `DecisionAcknowledged` (`consent/consent.go:25`), `DecisionConsented` (`consent/consent.go:26`), `DecisionDeclined` (`consent/consent.go:27`), `ErrInvalidDecision` (`consent/consent.go:32`), `ErrMissingField` (`consent/consent.go:34`), `LedgerGranted` (`consent/consent.go:220`), `LedgerWithdrawn` (`consent/consent.go:221`), `LedgerRefused` (`consent/consent.go:222`)
+- **Types / Interfaces / Structs**: `Decision` (`consent/consent.go:21`), `Receipt` (`consent/consent.go:39`), `Option` (`consent/consent.go:52`), `Summary` (`consent/consent.go:176`), `LedgerDecision` (`consent/consent.go:220`), `LedgerEntry` (`consent/consent.go:230`), `PurposePolicy` (`consent/consent.go:240`), `EffectivePurpose` (`consent/consent.go:246`)
+- **Functions / Methods**: `WithID` (`consent/consent.go:55`), `WithRemarks` (`consent/consent.go:64`), `WithIPHash` (`consent/consent.go:71`), `WithRecordedAt` (`consent/consent.go:78`), `ValidateDecision` (`consent/consent.go:88`), `NewReceipt` (`consent/consent.go:103`), `HashIP` (`consent/consent.go:147`), `HMACIP` (`consent/consent.go:165`), `Summarize` (`consent/consent.go:187`), `FoldLedger` (`consent/consent.go:302`), `IsPurposeAllowed` (`consent/consent.go:372`), `IsPurposeAllowedUnderNotice` (`consent/consent.go:380`)
+- **Constants / Vars**: `DecisionAcknowledged` (`consent/consent.go:25`), `DecisionConsented` (`consent/consent.go:26`), `DecisionDeclined` (`consent/consent.go:27`), `ErrInvalidDecision` (`consent/consent.go:32`), `ErrMissingField` (`consent/consent.go:34`), `LedgerGranted` (`consent/consent.go:220`), `LedgerWithdrawn` (`consent/consent.go:221`), `LedgerRefused` (`consent/consent.go:222`), `MinHMACIPKeyBytes` (`consent/consent.go:157`)
 
 ### `dataport` (42 symbols)
 
@@ -132,8 +132,8 @@ Use these exact `file:line` coordinates in **Step 6** to verify signatures and e
 ### `outbox/pgstore` (16 symbols)
 
 - **Types / Interfaces / Structs**: `DBOperator` (`outbox/pgstore/pgstore.go:25`), `Option` (`outbox/pgstore/pgstore.go:32`), `Store` (`outbox/pgstore/pgstore.go:85`)
-- **Functions / Methods**: `WithTableName` (`outbox/pgstore/pgstore.go:36`), `WithLeaseDuration` (`outbox/pgstore/pgstore.go:47`), `WithDedupeKeySupport` (`outbox/pgstore/pgstore.go:59`), `NewStore` (`outbox/pgstore/pgstore.go:102`), `*Store.LeaseDuration` (`outbox/pgstore/pgstore.go:128`), `*Store.Enqueue` (`outbox/pgstore/pgstore.go:258`), `*Store.Insert` (`outbox/pgstore/pgstore.go:266`), `*Store.FetchPendingBatch` (`outbox/pgstore/pgstore.go:333`), `*Store.MarkPublished` (`outbox/pgstore/pgstore.go:385`), `*Store.MarkFailed` (`outbox/pgstore/pgstore.go:446`), `*Store.Reschedule` (`outbox/pgstore/pgstore.go:469`)
-- **Constants / Vars**: `ErrMissingDB` (`outbox/pgstore/pgstore.go:18`), `ErrDedupeKeyDisabled` (`outbox/pgstore/pgstore.go:21`)
+- **Functions / Methods**: `WithTableName` (`outbox/pgstore/pgstore.go:36`), `WithLeaseDuration` (`outbox/pgstore/pgstore.go:47`), `WithDedupeKeySupport` (`outbox/pgstore/pgstore.go:59`), `NewStore` (`outbox/pgstore/pgstore.go:102`), `*Store.LeaseDuration` (`outbox/pgstore/pgstore.go:128`), `*Store.Enqueue` (`outbox/pgstore/pgstore.go:258`), `*Store.Insert` (`outbox/pgstore/pgstore.go:266`), `*Store.FetchPendingBatch` (`outbox/pgstore/pgstore.go:333`), `*Store.PrunePublished` (`outbox/pgstore/pgstore.go:391`), `*Store.MarkPublished` (`outbox/pgstore/pgstore.go:413`), `*Store.MarkFailed` (`outbox/pgstore/pgstore.go:474`), `*Store.Reschedule` (`outbox/pgstore/pgstore.go:497`)
+- **Constants / Vars**: `ErrMissingDB` (`outbox/pgstore/pgstore.go:18`), `ErrDedupeKeyDisabled` (`outbox/pgstore/pgstore.go:21`), `ErrInvalidRetention` (`outbox/pgstore/pgstore.go:385`)
 
 ### `pdf` (54 symbols)
 

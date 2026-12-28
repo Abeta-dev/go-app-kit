@@ -325,7 +325,7 @@ byCategory := expirywatch.EvaluateByCategory(items, now, 30*24*time.Hour)
 Privacy-preserving acknowledgement receipts, keyed HMAC-SHA256 IP hashing, audience response summaries, and append-only purpose-scoped consent ledger folding:
 - **Decisions (`Decision`)**: `DecisionAcknowledged`, `DecisionConsented`, `DecisionDeclined`, validated via `ValidateDecision`.
 - **Receipts & Summaries (`NewReceipt`, `HMACIP`, `Summarize`)**: Captures `Receipt` records with keyed HMAC-SHA256 `IPHash` digests (`HashIP` is deprecated) and aggregates `AcknowledgedCount`, `ConsentedCount`, `DeclinedCount`, and `ResponseRatePct`.
-- **Append-Only Ledger Folding (`FoldLedger`, `IsPurposeAllowed`)**: Folds `LedgerEntry` transitions (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`) against `PurposePolicy` definitions into `EffectivePurpose` authorization states with notice-version staleness detection (`StaleNotice`).
+- **Append-Only Ledger Folding (`FoldLedger`, `IsPurposeAllowed`, `IsPurposeAllowedUnderNotice`)**: Folds `LedgerEntry` transitions (`LedgerGranted`, `LedgerWithdrawn`, `LedgerRefused`) against `PurposePolicy` definitions into `EffectivePurpose` authorization states with notice-version staleness detection (`StaleNotice`). `IsPurposeAllowedUnderNotice` denies consent given under an older notice; `IsPurposeAllowed` ignores the notice version.
 
 ```go
 import "github.com/abeta-dev/go-app-kit/consent"

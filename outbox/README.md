@@ -232,3 +232,16 @@ func main() {
     go relay.Start(ctx)
 }
 ```
+
+## Retention
+
+Published rows are kept until you delete them. With `outbox/pgstore`, run `PrunePublished` from a scheduled job:
+
+```go
+for {
+	n, err := store.PrunePublished(ctx, 7*24*time.Hour, 10_000)
+	if err != nil || n < 10_000 {
+		break
+	}
+}
+```

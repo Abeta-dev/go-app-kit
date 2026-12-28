@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- consent: `HMACIP` now returns `""` for a key shorter than `MinHMACIPKeyBytes` (32 bytes) instead of hashing with a key short enough to brute-force alongside the IPv4 space.
+- consent: New `IsPurposeAllowedUnderNotice` denies consent that was granted under an older notice version. `IsPurposeAllowed` is unchanged and its godoc now says it ignores notice versions.
+
+### Fixed
+- outbox: `ddl/002_outbox_concurrency_index.sql` adds `next_retry_at` as nullable, backfills it from `scheduled_at`, then sets the default and `NOT NULL`. Before, the column was added with `DEFAULT NOW()`, so the backfill matched nothing and every scheduled row became due at once. Databases that already ran 002 are unaffected.
+- outbox/pgstore: New `PrunePublished(ctx, retention, limit)` deletes published rows older than the retention in batches (`ErrInvalidRetention` for a non-positive retention).
+
+### Documentation
+- privacy: The README no longer calls the export a DPDP portability feature; it maps the export and erasure to DPDP Act 2023 sections 11 and 12.
+
+
 ## [0.28.0] - 2026-12-28
 
 ### Security
