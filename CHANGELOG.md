@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- dependencies: Upgraded root `go.mod` dependencies (`github.com/abeta-dev/go-libs` `v0.21.0` -> `v0.24.0`, `github.com/abeta-dev/go-fintech-india` `v0.16.0` -> `v0.17.0`, `github.com/jackc/pgx/v5` `v5.13.0` -> `v5.14.0`) and submodule `mongo/go.mod` + `storage/s3/go.mod` (`github.com/abeta-dev/go-libs` `v0.21.0` -> `v0.24.0`), and synchronized companion version references across `scripts/check_version.sh`, `AGENTS.md`, `README.md`, `docs/{ARCHITECTURE,VERSIONING,index.html,llms.txt}`, `llms.txt`, and `.github/`.
+- ci: Pinned `Abeta-dev/abeta-aidlc` reusable workflows and `harness_ref` in `.github/workflows/ai-pr-review.yml` and `.github/workflows/aidlc-gates.yml` to `e5275ff777f550369bcbf28e985b96800914688e` (`# v0.6.10`), and bumped `golangci/golangci-lint-action` in `.github/workflows/ci.yml` to `7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6` (`# v10.0.0`).
+
 ## [0.27.0] - 2026-12-28
 
 ### Security
