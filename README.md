@@ -305,14 +305,18 @@ go sched.Start(ctx)
 ---
 
 ### 8. `expirywatch` - Document & License Expiry Evaluator
-Zero-dependency evaluator classifying documents, certificates, and licenses against a configurable warning window:
+Zero-dependency evaluator classifying documents, certificates, and licenses against default or per-item warning windows:
 - **Statuses (`Status`)**: `StatusVerified`, `StatusExpiring`, `StatusExpired`, and `StatusPending` (when `ExpiresAt` is `nil` or zero).
-- **Prioritized Alerts (`Evaluate`)**: Computes `DaysLeft`, sorts `Alerts` soonest-first by expiration timestamp, and calculates `CompliancePct` (`0..100`).
+- **Per-Item Warn Windows (`Item.WarnWindow`, `EvaluatedItem.EffectiveWarnWindow`)**: When `Item.WarnWindow > 0`, `Evaluate` overrides the call-level default `warnWindow` for that item and records the applied duration on `EvaluatedItem.EffectiveWarnWindow` (non-positive values fall back seamlessly to the call-level default).
+- **Prioritized Alerts, Category Grouping & Window Filtering (`Evaluate`, `EvaluateByCategory`, `UpcomingWithin`, `DefaultCategory`)**: Computes `DaysLeft`, sorts `Alerts` soonest-first by expiration timestamp, calculates `CompliancePct` (`0..100`), groups reports by trimmed `Item.Category` (defaulting blank categories to `DefaultCategory` `"uncategorized"`), and extracts defensive sorted slices of `StatusExpiring` items due within a target duration via `UpcomingWithin`.
 
 ```go
 import "github.com/abeta-dev/go-app-kit/expirywatch"
 
-report := expirywatch.Evaluate(items, time.Now().UTC(), 30*24*time.Hour)
+now := time.Now().UTC()
+report := expirywatch.Evaluate(items, now, 30*24*time.Hour)
+dueSoon := expirywatch.UpcomingWithin(report, 7*24*time.Hour)
+byCategory := expirywatch.EvaluateByCategory(items, now, 30*24*time.Hour)
 ```
 
 ---

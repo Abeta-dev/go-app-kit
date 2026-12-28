@@ -10,7 +10,7 @@ This deterministic AST index maps every production package, internal/external de
 | :--- | :--- |
 | **Module** | `github.com/abeta-dev/go-app-kit` (`v0.26.0`) |
 | **Indexed Go Packages** | `20` (`15` Depth-0 internal leaf packages + `4` adapter/contract subpackages + `examples/invoice_service`) |
-| **Exported AST Symbols** | `997` (types, interfaces, structs, functions, methods, consts, vars) |
+| **Exported AST Symbols** | `1000` (types, interfaces, structs, functions, methods, consts, vars) |
 | **Distinct External Packages Imported** | `12` |
 | **Local Semantic Graph (Optional)** | `graphify-out/GRAPH_REPORT.md` & `graphify-out/graph.json` (gitignored local cache) |
 
@@ -24,7 +24,7 @@ This deterministic AST index maps every production package, internal/external de
 | `consent` | 0 | 0 | _none (pure leaf)_ | `github.com/google/uuid` | 27 |
 | `dataport` | 0 | 0 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/csvimport`, `github.com/abeta-dev/go-libs/fsm`, `github.com/google/uuid` | 42 |
 | `examples/invoice_service` | 2 | 0 | `audit`, `export`, `notifications`, `outbox`, `outbox/pgstore`, `pdf` | `github.com/abeta-dev/go-fintech-india` | 7 |
-| `expirywatch` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 10 |
+| `expirywatch` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 13 |
 | `export` | 0 | 1 | _none (pure leaf)_ | `github.com/andybalholm/brotli` | 26 |
 | `lgtmclient` | 0 | 0 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/urlguard` | 48 |
 | `linkpreview` | 0 | 0 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/urlguard` | 54 |
@@ -88,11 +88,11 @@ Use these exact `file:line` coordinates in **Step 6** to verify signatures and e
 - **Types / Interfaces / Structs**: `OutboxStore` (`examples/invoice_service/service.go:21`), `InvoiceItem` (`examples/invoice_service/service.go:27`), `InvoiceRequest` (`examples/invoice_service/service.go:42`), `InvoiceService` (`examples/invoice_service/service.go:62`)
 - **Functions / Methods**: `NewInvoiceService` (`examples/invoice_service/service.go:70`), `*InvoiceService.ProcessInvoice` (`examples/invoice_service/service.go:294`), `*InvoiceService.ExportInvoicesCSV` (`examples/invoice_service/service.go:355`)
 
-### `expirywatch` (10 symbols)
+### `expirywatch` (13 symbols)
 
-- **Types / Interfaces / Structs**: `Status` (`expirywatch/expirywatch.go:14`), `Item` (`expirywatch/expirywatch.go:25`), `EvaluatedItem` (`expirywatch/expirywatch.go:34`), `Alert` (`expirywatch/expirywatch.go:41`), `Report` (`expirywatch/expirywatch.go:53`)
-- **Functions / Methods**: `Evaluate` (`expirywatch/expirywatch.go:70`)
-- **Constants / Vars**: `StatusVerified` (`expirywatch/expirywatch.go:18`), `StatusExpiring` (`expirywatch/expirywatch.go:19`), `StatusExpired` (`expirywatch/expirywatch.go:20`), `StatusPending` (`expirywatch/expirywatch.go:21`)
+- **Types / Interfaces / Structs**: `Status` (`expirywatch/expirywatch.go:20`), `Item` (`expirywatch/expirywatch.go:33`), `EvaluatedItem` (`expirywatch/expirywatch.go:44`), `Alert` (`expirywatch/expirywatch.go:52`), `Report` (`expirywatch/expirywatch.go:64`)
+- **Functions / Methods**: `Evaluate` (`expirywatch/expirywatch.go:84`), `EvaluateByCategory` (`expirywatch/expirywatch.go:157`), `UpcomingWithin` (`expirywatch/expirywatch.go:190`)
+- **Constants / Vars**: `DefaultCategory` (`expirywatch/expirywatch.go:17`), `StatusVerified` (`expirywatch/expirywatch.go:24`), `StatusExpiring` (`expirywatch/expirywatch.go:25`), `StatusExpired` (`expirywatch/expirywatch.go:26`), `StatusPending` (`expirywatch/expirywatch.go:27`)
 
 ### `export` (26 symbols)
 
