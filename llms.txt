@@ -141,10 +141,12 @@ npx skills add abeta-dev/go-app-kit
 - **Import Path**: `github.com/abeta-dev/go-app-kit/expirywatch`
 - **Skill**: [`skills/go-app-kit-expirywatch/SKILL.md`](https://github.com/abeta-dev/go-app-kit/blob/main/skills/go-app-kit-expirywatch/SKILL.md)
 - **Key Types & Functions**:
-  - `Status` (`StatusVerified`, `StatusExpiring`, `StatusExpired`, `StatusPending`)
-  - `Item`, `EvaluatedItem`, `Alert`, `Report`
+  - `Status` (`StatusVerified`, `StatusExpiring`, `StatusExpired`, `StatusPending`), `DefaultCategory` (`"uncategorized"`)
+  - `Item` (with optional `WarnWindow` override `json:"warn_window,omitempty"`), `EvaluatedItem` (with `EffectiveWarnWindow` `json:"effective_warn_window,omitempty"`), `Alert`, `Report`
   - `Evaluate(items []Item, now time.Time, warnWindow time.Duration) Report`
-- **Summary**: Classifies documents, certificates, and licenses against a warning window, computes `DaysLeft`, sorts `Alerts` soonest-first, and computes `CompliancePct` (`0..100`).
+  - `EvaluateByCategory(items []Item, now time.Time, defaultWarnWindow time.Duration) map[string]Report`
+  - `UpcomingWithin(report Report, window time.Duration) []EvaluatedItem`
+- **Summary**: Classifies documents, certificates, and licenses against default or per-item warning windows, computes `DaysLeft` and `EffectiveWarnWindow`, groups reports by trimmed category (`EvaluateByCategory`), filters defensive sorted slices of expiring items within a target horizon (`UpcomingWithin`), sorts `Alerts` soonest-first, and computes `CompliancePct` (`0..100`).
 
 ### 9. `consent` — Broadcast Acknowledgement & Digital Consent Ledger
 - **Import Path**: `github.com/abeta-dev/go-app-kit/consent`

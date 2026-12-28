@@ -121,9 +121,9 @@ flowchart LR
 
 ## 8. Document & License Expiry Evaluation (`expirywatch`)
 
-1. Caller supplies `[]expirywatch.Item`, reference clock `now`, and `warningWindow` to `expirywatch.Evaluate`.
-2. Each item is classified into `StatusPending` (`ExpiresAt == nil`/zero), `StatusExpired`, `StatusExpiring`, or `StatusVerified` with deterministic `DaysLeft`.
-3. Expiring and expired records emit `Alert` entries sorted soonest-first, paired with aggregate `CompliancePct` (`0..100`).
+1. Caller supplies `[]expirywatch.Item`, reference clock `now`, and default `warnWindow` to `expirywatch.Evaluate` (or `expirywatch.EvaluateByCategory` to partition items by trimmed `Item.Category`, defaulting blank categories to `DefaultCategory` `"uncategorized"`, under a single shared UTC reference timestamp).
+2. Each item resolves its `EffectiveWarnWindow` (`Item.WarnWindow` when `> 0`, otherwise the clamped call-level `warnWindow`) and is classified into `StatusPending` (`ExpiresAt == nil`/zero), `StatusExpired`, `StatusExpiring`, or `StatusVerified` with deterministic `DaysLeft`.
+3. Expiring and expired records emit `Alert` entries sorted soonest-first, paired with aggregate `CompliancePct` (`0..100`); callers needing narrower renewal horizons call `expirywatch.UpcomingWithin(report, window)` for a defensive, sorted slice of `StatusExpiring` items due within `[0, window]`.
 
 ---
 
