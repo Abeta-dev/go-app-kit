@@ -252,8 +252,9 @@ func WithRecorderSyncFallbackTimeout(d time.Duration) RecorderOption {
 	}
 }
 
-// WithHashVersion selects HashVersionV1, HashVersionV2 or HashVersionV3 (default: HashVersionV2
-// for NewRecorder, or HashVersionV3 when WithHashKey is set).
+// WithHashVersion selects HashVersionV1, HashVersionV2 or HashVersionV3. NewRecorder has no
+// unkeyed default: without WithHashKey it fails with ErrHashKeyRequired unless a version is
+// chosen explicitly, so pass WithHashVersion(HashVersionV2) to keep an unkeyed chain.
 // Passing an unsupported version fails closed in NewRecorder with ErrUnsupportedHashVersion;
 // HashVersionV3 without WithHashKey fails with ErrMissingHashKey.
 func WithHashVersion(v HashVersion) RecorderOption {
@@ -289,6 +290,9 @@ func (c storeRecorderConfig) resolveCodec() (hashCodec, error) {
 		}
 		return newHashCodecV3(*c.hashKey), nil
 	}
+	if !c.hashVersionSet {
+		return hashCodec{}, ErrHashKeyRequired
+	}
 	if c.hashVersion == HashVersionV3 {
 		return hashCodec{}, ErrMissingHashKey
 	}
@@ -321,7 +325,10 @@ type storeRecorder struct {
 }
 
 // NewRecorder creates a driver-agnostic audit Recorder backed by any Store adapter.
-// By default it computes HashVersionV2 chains, loads cold tail hashes from store.LastHash,
+// Pass WithHashKey to compute keyed HashVersionV3 (HMAC-SHA256) chains, the
+// recommended configuration. NewRecorder fails closed with ErrHashKeyRequired when
+// neither WithHashKey nor an explicit WithHashVersion is given; pass
+// WithHashVersion(HashVersionV2) to keep the unkeyed chain. It loads cold tail hashes from store.LastHash,
 // serializes chain updates per tenant under context-cancelable ref-counted semaphores
 // (or via Store's optional ChainLocker for multi-replica database serialization), and only
 // advances tail state after store.Append commits cleanly.
@@ -336,7 +343,6 @@ func NewRecorder(store Store, opts ...RecorderOption) (Recorder, error) {
 		logger:              slog.Default(),
 		queueFullPolicy:     PolicyFallbackSync,
 		syncFallbackTimeout: DefaultSyncFallbackTimeout,
-		hashVersion:         HashVersionV2,
 	}
 	for _, opt := range opts {
 		if opt != nil {

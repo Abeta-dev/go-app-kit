@@ -341,7 +341,7 @@ func TestAuditSameMicrosecondOrderingAndInt64PrecisionPoC(t *testing.T) {
 	// Uses pure appendOnlyFake to verify ISP seam + monotonic UUIDv7 order_id + UseNumber() round-trip.
 	mem := &appendOnlyFake{}
 	store := newAuditStore(mem)
-	rec, err := audit.NewRecorder(store)
+	rec, err := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersionV2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +472,7 @@ func TestAuditLastHashAndLastTail(t *testing.T) {
 
 	replicaB := newAuditStore(mem)
 	replicaB.newOrderID = func() uuid.UUID { return laggedUUID }
-	rec, err := audit.NewRecorder(replicaB)
+	rec, err := audit.NewRecorder(replicaB, audit.WithHashVersion(audit.HashVersionV2))
 	if err != nil {
 		t.Fatal(err)
 	}

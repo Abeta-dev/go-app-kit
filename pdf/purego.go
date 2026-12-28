@@ -54,7 +54,7 @@ func WithPureGoPageNumbers(enabled bool) PureGoOption {
 
 // PureGoRenderer is a zero-dependency, pure-Go PDF 1.4 Renderer that compiles structured HTML
 // text (headings, paragraphs, tables, lists, line breaks) or plain-text lines into valid multi-page
-// PDF bytes without requiring wkhtmltopdf, Chromium, CGO, or any external host binary.
+// PDF bytes without requiring Chromium, CGO, or any external host binary.
 type PureGoRenderer struct {
 	fontSize      float64
 	lineHeight    float64

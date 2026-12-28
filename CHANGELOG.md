@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- audit: **Breaking.** Keyed hash chains are now the default, fail-closed. `audit.NewRecorder` (and `audit/pgstore.NewRecorder`) return the new `ErrHashKeyRequired` (which wraps `ErrMissingHashKey`) when called with neither `WithHashKey` nor an explicit `WithHashVersion(...)` / `pgstore.Config.HashVersion`. Previously they silently chained events with unkeyed `HashVersionV2`, which anyone who can write to the audit table can rewrite and recompute. **Migration:** pass `audit.WithHashKey(audit.HashKey{ID: "...", Secret: key})` with a key of at least 32 bytes kept outside the audit database (new chains, or continuing a v2 chain into v3; verify with `VerifyChainAcrossEpochsWithKeys`). To keep an existing unkeyed chain unchanged, pass `audit.WithHashVersion(audit.HashVersionV2)` (or set `pgstore.Config.HashVersion: audit.HashVersionV2`). Explicit `WithHashVersion(HashVersionV1)` / `WithHashVersion(HashVersionV2)` keep working. Verification is unchanged: mixed `v2 -> v3` scans already reject any v1/v2 event after the first v3 event (`ErrHashVersionDowngrade`); a full rewrite of every v3 row back to v2, or truncation of the v3 suffix, still needs the documented `res.FinalVersion == HashVersionV3` assertion and an external tail anchor, because the rows alone cannot show where the cutover happened.
+- pdf: **Breaking.** `Generate`, `GenerateWithContext`, `GenerateFromTemplate` and `GenerateFromTemplateWithContext` without `WithRenderer` now use the sandboxed `ChromiumRenderer` (network fetches refused by a loopback proxy and JavaScript off unless `WithNetworkAccess` / `WithJavaScript` opt in) instead of the archived upstream `wkhtmltopdf`. `Generate` keeps one shared default `ChromiumRenderer` per `Options.MaxConcurrency` value, so `WithMaxConcurrency` bounds Chromium processes across calls. **Migration:** install Chrome or Chromium on hosts that call `Generate` without `WithRenderer` (found through `CHROMIUM_PATH`, `CHROME_PATH`, `$PATH` or standard install paths), or pass `pdf.WithRenderer(pdf.NewPureGoRenderer())` where no browser binary is available; in unprivileged Linux containers that need it, pass `pdf.WithRenderer(pdf.NewChromiumRenderer(pdf.WithChromiumNoSandbox(true)))`. `WithDPI` has no effect on the Chromium or pure-Go renderers.
+
+### Added
+- audit: Added `ErrHashKeyRequired`, returned by `NewRecorder` when neither `WithHashKey` nor an explicit `WithHashVersion` is given.
+
+### Removed
+- pdf: **Breaking.** Removed the archived `wkhtmltopdf` backend: `WkhtmlRenderer` and `NewWkhtmlRenderer` (deprecated since `v0.8.0`, eligible in `>= v0.10.0`), the wkhtmltopdf generator plumbing, and the `github.com/SebastiaanKlippert/go-wkhtmltopdf` dependency from `go.mod`/`go.sum`. **Migration:** replace `pdf.NewWkhtmlRenderer(n)` with `pdf.NewChromiumRenderer(pdf.WithChromiumMaxConcurrency(n))` or `pdf.NewPureGoRenderer()`, or drop `WithRenderer` to use the sandboxed Chromium default.
+
+### Changed
+- pdf: `ErrNoRendererAvailable` now names Chromium (and points to `CHROMIUM_PATH`, `WithRenderer` and `NewPureGoRenderer`) instead of wkhtmltopdf; when the default renderer finds no browser binary it wraps `ErrChromiumNotFound`.
+
+### Documentation
+- docs: Updated `README.md`, `pdf/README.md`, `audit/README.md`, `mongo/README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`, `docs/{ARCHITECTURE,FLOWS,VERSIONING,CODEGRAPH,index.html,llms.txt}`, `llms.txt`, `.github/{CODEOWNERS,module-agents.json}`, and `skills/go-app-kit{,-pdf,-audit}/SKILL.md` for the Chromium default renderer, the wkhtmltopdf removal and the required audit hash key. `docs/CODEGRAPH.md` now lists `1009` exported root AST symbols (`pdf` `47`, `audit` `78`) and `11` distinct external packages.
+
 ## [0.28.0] - 2026-12-28
 
 ### Security

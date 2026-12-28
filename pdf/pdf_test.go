@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	wkhtml "github.com/SebastiaanKlippert/go-wkhtmltopdf"
 	"github.com/abeta-dev/go-app-kit/pdf"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -88,95 +88,59 @@ func TestGenerate_LocalFileAccess(t *testing.T) {
 	})
 }
 
-func TestGenerate_NoRendererAvailable(t *testing.T) {
-	// Verifies graceful handling without C-binary dependencies on host system.
-	origEnv := os.Getenv("WKHTMLTOPDF_PATH")
-	os.Setenv("WKHTMLTOPDF_PATH", "/nonexistent_binary_location")
-	defer func() {
-		os.Setenv("WKHTMLTOPDF_PATH", origEnv)
-		wkhtml.SetPath("")
-	}()
-	wkhtml.SetPath("")
+// useFakeDefaultChromium makes Generate's default renderer a real ChromiumRenderer whose
+// subprocess is replaced by run. run receives the Chromium args; when it returns nil output and
+// no error, the fake writes body to the --print-to-pdf path.
+func useFakeDefaultChromium(t *testing.T, body string, run func(ctx context.Context, args []string) error) {
+	t.Helper()
+	reset := pdf.SetDefaultRendererFactoryForTesting(func(maxConcurrency int) pdf.Renderer {
+		return pdf.NewChromiumRenderer(
+			pdf.WithChromiumBinary("fake-chromium"),
+			pdf.WithChromiumMaxConcurrency(maxConcurrency),
+			pdf.WithChromiumCommandRunner(func(ctx context.Context, _ string, args []string) ([]byte, error) {
+				if run != nil {
+					if err := run(ctx, args); err != nil {
+						return nil, err
+					}
+				}
+				for _, a := range args {
+					if out, ok := strings.CutPrefix(a, "--print-to-pdf="); ok {
+						return nil, os.WriteFile(out, []byte(body), 0o600)
+					}
+				}
+				return nil, errors.New("missing --print-to-pdf")
+			}),
+		)
+	})
+	t.Cleanup(reset)
+}
 
-	buf, err := pdf.Generate("<html><body>No host binary</body></html>")
+func TestGenerate_DefaultRenderer_LocalFileAccess(t *testing.T) {
+	var captured []string
+	useFakeDefaultChromium(t, "%PDF-1.4 local", func(_ context.Context, args []string) error {
+		captured = append([]string(nil), args...)
+		return nil
+	})
+
+	_, err := pdf.Generate("<html></html>")
+	require.NoError(t, err)
+	assert.NotContains(t, captured, "--allow-file-access-from-files")
+	assert.True(t, strings.HasPrefix(captured[len(captured)-1], "http://127.0.0.1:"), "default must serve HTML over loopback, got %q", captured[len(captured)-1])
+
+	_, err = pdf.Generate("<html></html>", pdf.WithLocalFileAccess(true))
+	require.NoError(t, err)
+	assert.Contains(t, captured, "--allow-file-access-from-files")
+	assert.True(t, strings.HasPrefix(captured[len(captured)-1], "file://"), "local file mode must print a file:// URL, got %q", captured[len(captured)-1])
+}
+
+func TestGenerate_DefaultRenderer_Error(t *testing.T) {
+	useFakeDefaultChromium(t, "", func(context.Context, []string) error {
+		return errors.New("chromium crashed")
+	})
+	buf, err := pdf.Generate("<html></html>")
 	require.Error(t, err)
 	assert.Nil(t, buf)
-	assert.ErrorIs(t, err, pdf.ErrNoRendererAvailable)
-}
-
-func TestWkhtmlRenderer_Direct_NoRendererAvailable(t *testing.T) {
-	origEnv := os.Getenv("WKHTMLTOPDF_PATH")
-	os.Setenv("WKHTMLTOPDF_PATH", "/nonexistent_binary_location")
-	defer func() {
-		os.Setenv("WKHTMLTOPDF_PATH", origEnv)
-		wkhtml.SetPath("")
-	}()
-	wkhtml.SetPath("")
-
-	r := &pdf.WkhtmlRenderer{}
-	bytes, err := r.Render("<html></html>", pdf.DefaultOptions())
-	require.Error(t, err)
-	assert.Nil(t, bytes)
-	assert.ErrorIs(t, err, pdf.ErrNoRendererAvailable)
-}
-
-func TestWkhtmlRenderer_Success(t *testing.T) {
-	var addedPage *wkhtml.PageReader
-	mock := &pdf.MockPDFGenerator{
-		AddPageFunc: func(p *wkhtml.PageReader) {
-			addedPage = p
-		},
-		CreateFunc: func() error { return nil },
-		BytesFunc:  func() []byte { return []byte("PDF_BYTES_SUCCESS") },
-	}
-	reset := pdf.SetGeneratorFactoryForTesting(func(opts pdf.Options) (pdf.MockPDFGeneratorTarget, error) {
-		return mock, nil
-	})
-	defer reset()
-
-	r := &pdf.WkhtmlRenderer{}
-	bytes, err := r.Render("<html><body>Test</body></html>", pdf.DefaultOptions())
-	require.NoError(t, err)
-	assert.Equal(t, "PDF_BYTES_SUCCESS", string(bytes))
-	assert.NotNil(t, addedPage)
-}
-
-func TestWkhtmlRenderer_CreateError(t *testing.T) {
-	expectedErr := errors.New("wkhtml execution failure")
-	mock := &pdf.MockPDFGenerator{
-		CreateFunc: func() error { return expectedErr },
-	}
-	reset := pdf.SetGeneratorFactoryForTesting(func(opts pdf.Options) (pdf.MockPDFGeneratorTarget, error) {
-		return mock, nil
-	})
-	defer reset()
-
-	r := &pdf.WkhtmlRenderer{}
-	bytes, err := r.Render("<html></html>", pdf.DefaultOptions())
-	require.Error(t, err)
-	assert.Nil(t, bytes)
-	assert.Contains(t, err.Error(), "failed to render pdf")
-}
-
-func TestWkhtmlRenderer_LocalFileAccess(t *testing.T) {
-	var capturedPage *wkhtml.PageReader
-	mock := &pdf.MockPDFGenerator{
-		AddPageFunc: func(p *wkhtml.PageReader) {
-			capturedPage = p
-		},
-	}
-	reset := pdf.SetGeneratorFactoryForTesting(func(opts pdf.Options) (pdf.MockPDFGeneratorTarget, error) {
-		return mock, nil
-	})
-	defer reset()
-
-	r := &pdf.WkhtmlRenderer{}
-	opts := pdf.DefaultOptions()
-	pdf.WithLocalFileAccess(true)(&opts)
-	_, err := r.Render("<html></html>", opts)
-	require.NoError(t, err)
-	require.NotNil(t, capturedPage)
-	assert.Contains(t, capturedPage.Args(), "--enable-local-file-access")
+	assert.Contains(t, err.Error(), "chromium render failed")
 }
 
 func TestDefaultOptions(t *testing.T) {
@@ -321,17 +285,10 @@ func TestReceiptTemplate_Render(t *testing.T) {
 
 func TestGenerateWithContext_Success(t *testing.T) {
 	var capturedCtx context.Context
-	mock := &pdf.MockPDFGenerator{
-		CreateContextFunc: func(ctx context.Context) error {
-			capturedCtx = ctx
-			return nil
-		},
-		BytesFunc: func() []byte { return []byte("PDF_WITH_CONTEXT") },
-	}
-	reset := pdf.SetGeneratorFactoryForTesting(func(opts pdf.Options) (pdf.MockPDFGeneratorTarget, error) {
-		return mock, nil
+	useFakeDefaultChromium(t, "%PDF-1.4 WITH_CONTEXT", func(ctx context.Context, _ []string) error {
+		capturedCtx = ctx
+		return nil
 	})
-	defer reset()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -339,21 +296,15 @@ func TestGenerateWithContext_Success(t *testing.T) {
 	buf, err := pdf.GenerateWithContext(ctx, "<html><body>Context Success</body></html>")
 	require.NoError(t, err)
 	require.NotNil(t, buf)
-	assert.Equal(t, "PDF_WITH_CONTEXT", buf.String())
+	assert.Equal(t, "%PDF-1.4 WITH_CONTEXT", buf.String())
 	assert.NotNil(t, capturedCtx)
 }
 
 func TestGenerateWithContext_Cancellation(t *testing.T) {
-	mock := &pdf.MockPDFGenerator{
-		CreateContextFunc: func(ctx context.Context) error {
-			<-ctx.Done()
-			return ctx.Err()
-		},
-	}
-	reset := pdf.SetGeneratorFactoryForTesting(func(opts pdf.Options) (pdf.MockPDFGeneratorTarget, error) {
-		return mock, nil
+	useFakeDefaultChromium(t, "%PDF-1.4", func(ctx context.Context, _ []string) error {
+		<-ctx.Done()
+		return ctx.Err()
 	})
-	defer reset()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
@@ -365,76 +316,64 @@ func TestGenerateWithContext_Cancellation(t *testing.T) {
 }
 
 func TestGenerateFromTemplateWithContext(t *testing.T) {
-	mock := &pdf.MockPDFGenerator{
-		CreateContextFunc: func(ctx context.Context) error {
-			return nil
-		},
-		BytesFunc: func() []byte { return []byte("TEMPLATE_PDF_WITH_CTX") },
-	}
-	reset := pdf.SetGeneratorFactoryForTesting(func(opts pdf.Options) (pdf.MockPDFGeneratorTarget, error) {
-		return mock, nil
-	})
-	defer reset()
+	useFakeDefaultChromium(t, "%PDF-1.4 TEMPLATE_PDF_WITH_CTX", nil)
 
 	ctx := context.Background()
 	buf, err := pdf.GenerateFromTemplateWithContext(ctx, "<h1>{{.Title}}</h1>", map[string]string{"Title": "Invoice"})
 	require.NoError(t, err)
 	require.NotNil(t, buf)
-	assert.Equal(t, "TEMPLATE_PDF_WITH_CTX", buf.String())
+	assert.Equal(t, "%PDF-1.4 TEMPLATE_PDF_WITH_CTX", buf.String())
 }
 
-func TestWkhtmlRenderer_ConcurrencyThrottling(t *testing.T) {
+// trackConcurrency returns a fake Chromium run func that records the peak number of
+// simultaneous renders.
+func trackConcurrency(maxActive *int32) func(context.Context, []string) error {
 	var currentActive int32
-	var maxActive int32
-
-	mock := &pdf.MockPDFGenerator{
-		CreateContextFunc: func(ctx context.Context) error {
-			active := atomic.AddInt32(&currentActive, 1)
-			for {
-				oldMax := atomic.LoadInt32(&maxActive)
-				if active <= oldMax || atomic.CompareAndSwapInt32(&maxActive, oldMax, active) {
-					break
-				}
+	return func(context.Context, []string) error {
+		active := atomic.AddInt32(&currentActive, 1)
+		for {
+			oldMax := atomic.LoadInt32(maxActive)
+			if active <= oldMax || atomic.CompareAndSwapInt32(maxActive, oldMax, active) {
+				break
 			}
-			time.Sleep(30 * time.Millisecond)
-			atomic.AddInt32(&currentActive, -1)
-			return nil
-		},
-		BytesFunc: func() []byte { return []byte("CONCURRENT_PDF") },
+		}
+		time.Sleep(30 * time.Millisecond)
+		atomic.AddInt32(&currentActive, -1)
+		return nil
 	}
-	reset := pdf.SetGeneratorFactoryForTesting(func(opts pdf.Options) (pdf.MockPDFGeneratorTarget, error) {
-		return mock, nil
-	})
-	defer reset()
+}
 
-	// Use custom semaphore bounded to 2 concurrent executions
-	sem := make(chan struct{}, 2)
-	concurrencyOpt := pdf.WithSemaphore(sem)
-
+func runConcurrentGenerates(t *testing.T, opts ...pdf.Option) {
+	t.Helper()
 	const totalTasks = 6
 	var wg sync.WaitGroup
 	errs := make([]error, totalTasks)
-
-	for i := 0; i < totalTasks; i++ {
+	for i := range totalTasks {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			_, errs[idx] = pdf.Generate("<html><body>Throttle Test</body></html>", concurrencyOpt)
+			_, errs[idx] = pdf.Generate("<html><body>Throttle Test</body></html>", opts...)
 		}(i)
 	}
-
 	wg.Wait()
-
 	for i, err := range errs {
 		require.NoError(t, err, "task %d should succeed", i)
 	}
+}
+
+func TestGenerate_SemaphoreThrottling(t *testing.T) {
+	var maxActive int32
+	useFakeDefaultChromium(t, "%PDF-1.4 CONCURRENT", trackConcurrency(&maxActive))
+
+	// Custom semaphore bounded to 2 concurrent executions
+	runConcurrentGenerates(t, pdf.WithSemaphore(make(chan struct{}, 2)))
 
 	observedMax := atomic.LoadInt32(&maxActive)
 	assert.LessOrEqual(t, observedMax, int32(2), "concurrent executions must never exceed semaphore bound of 2")
 	assert.Greater(t, observedMax, int32(0), "at least one task must have executed")
 }
 
-func TestWkhtmlRenderer_SemaphoreContextCancellation(t *testing.T) {
+func TestGenerate_SemaphoreContextCancellation(t *testing.T) {
 	// Semaphore filled with 1 token to block incoming caller
 	sem := make(chan struct{}, 1)
 	sem <- struct{}{} // fill semaphore
@@ -448,51 +387,15 @@ func TestWkhtmlRenderer_SemaphoreContextCancellation(t *testing.T) {
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
-func TestNewWkhtmlRenderer_EncapsulatedSemaphore(t *testing.T) {
-	var currentActive int32
+func TestGenerate_MaxConcurrencyBoundsSharedDefaultRenderer(t *testing.T) {
 	var maxActive int32
+	useFakeDefaultChromium(t, "%PDF-1.4 BOUNDED", trackConcurrency(&maxActive))
 
-	mock := &pdf.MockPDFGenerator{
-		CreateContextFunc: func(ctx context.Context) error {
-			active := atomic.AddInt32(&currentActive, 1)
-			for {
-				oldMax := atomic.LoadInt32(&maxActive)
-				if active <= oldMax || atomic.CompareAndSwapInt32(&maxActive, oldMax, active) {
-					break
-				}
-			}
-			time.Sleep(30 * time.Millisecond)
-			atomic.AddInt32(&currentActive, -1)
-			return nil
-		},
-		BytesFunc: func() []byte { return []byte("ENCAPSULATED_PDF") },
-	}
-	reset := pdf.SetGeneratorFactoryForTesting(func(opts pdf.Options) (pdf.MockPDFGeneratorTarget, error) {
-		return mock, nil
-	})
-	defer reset()
-
-	renderer := pdf.NewWkhtmlRenderer(2)
-
-	const totalTasks = 6
-	var wg sync.WaitGroup
-	errs := make([]error, totalTasks)
-
-	for i := 0; i < totalTasks; i++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			_, errs[idx] = renderer.Render("<html><body>Encapsulated Test</body></html>", pdf.DefaultOptions())
-		}(i)
-	}
-
-	wg.Wait()
-
-	for i, err := range errs {
-		require.NoError(t, err, "task %d should succeed", i)
-	}
+	// Each Generate call is independent, yet the shared default renderer for
+	// MaxConcurrency 2 bounds them all.
+	runConcurrentGenerates(t, pdf.WithMaxConcurrency(2))
 
 	observedMax := atomic.LoadInt32(&maxActive)
-	assert.LessOrEqual(t, observedMax, int32(2), "concurrent executions must never exceed encapsulated semaphore bound of 2")
+	assert.LessOrEqual(t, observedMax, int32(2), "concurrent executions must never exceed WithMaxConcurrency(2)")
 	assert.Greater(t, observedMax, int32(0), "at least one task must have executed")
 }

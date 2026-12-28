@@ -2,88 +2,26 @@ package pdf
 
 import (
 	"context"
-	"net"
+	"errors"
 	"strings"
 	"testing"
-
-	wkhtml "github.com/SebastiaanKlippert/go-wkhtmltopdf"
 )
 
-// MockPDFGeneratorTarget is an alias for internal pdfGenerator exposed for testing.
-type MockPDFGeneratorTarget = pdfGenerator
-
-// SetGeneratorFactoryForTesting replaces the generator factory for unit tests with mutex synchronization.
-func SetGeneratorFactoryForTesting(fn func(opts Options) (pdfGenerator, error)) func() {
-	generatorFactoryMu.Lock()
-	orig := generatorFactory
-	generatorFactory = fn
-	generatorFactoryMu.Unlock()
+// SetDefaultRendererFactoryForTesting replaces the factory that builds the default renderer
+// used by Generate when no WithRenderer option is given, clearing the shared default
+// renderer cache. The returned function restores the original factory and clears the cache.
+func SetDefaultRendererFactoryForTesting(fn func(maxConcurrency int) Renderer) func() {
+	defaultRenderersMu.Lock()
+	orig := newDefaultRenderer
+	newDefaultRenderer = fn
+	defaultRenderers = map[int]Renderer{}
+	defaultRenderersMu.Unlock()
 	return func() {
-		generatorFactoryMu.Lock()
-		generatorFactory = orig
-		generatorFactoryMu.Unlock()
+		defaultRenderersMu.Lock()
+		newDefaultRenderer = orig
+		defaultRenderers = map[int]Renderer{}
+		defaultRenderersMu.Unlock()
 	}
-}
-
-// SetWkhtmlListenLoopbackForTesting replaces the listener used for the wkhtmltopdf sandbox proxy.
-func SetWkhtmlListenLoopbackForTesting(fn func(context.Context) (net.Listener, error)) func() {
-	generatorFactoryMu.Lock()
-	orig := wkhtmlListenLoopback
-	wkhtmlListenLoopback = fn
-	generatorFactoryMu.Unlock()
-	return func() {
-		generatorFactoryMu.Lock()
-		wkhtmlListenLoopback = orig
-		generatorFactoryMu.Unlock()
-	}
-}
-
-// MockPDFGenerator is an in-memory generator mock for testing WkhtmlRenderer.
-type MockPDFGenerator struct {
-	AddPageFunc       func(*wkhtml.PageReader)
-	CreateFunc        func() error
-	CreateContextFunc func(context.Context) error
-	BytesFunc         func() []byte
-}
-
-func (m *MockPDFGenerator) AddPage(p *wkhtml.PageReader) {
-	if m.AddPageFunc != nil {
-		m.AddPageFunc(p)
-	}
-}
-
-func (m *MockPDFGenerator) Create() error {
-	if m.CreateFunc != nil {
-		return m.CreateFunc()
-	}
-	return nil
-}
-
-func (m *MockPDFGenerator) CreateContext(ctx context.Context) error {
-	if m.CreateContextFunc != nil {
-		return m.CreateContextFunc(ctx)
-	}
-	if m.CreateFunc != nil {
-		return m.CreateFunc()
-	}
-	return nil
-}
-
-func (m *MockPDFGenerator) Bytes() []byte {
-	if m.BytesFunc != nil {
-		return m.BytesFunc()
-	}
-	return []byte("%PDF-1.4 Mock Wkhtml")
-}
-
-func TestWkhtmlGenerator_Direct(t *testing.T) {
-	// If wkhtmltopdf is not installed, we can still construct wkhtmlGenerator with an empty or simulated PDFGenerator
-	page := wkhtml.NewPageReader(strings.NewReader("<html><body>test</body></html>"))
-	gen := &wkhtmlGenerator{PDFGenerator: &wkhtml.PDFGenerator{}}
-	gen.AddPage(page)
-	_ = gen.Bytes()
-	_ = gen.Create()
-	_ = gen.CreateContext(context.Background())
 }
 
 func TestOptions_ConcurrencyAndContext(t *testing.T) {
@@ -118,39 +56,48 @@ func TestOptions_ConcurrencyAndContext(t *testing.T) {
 	}
 }
 
-func TestDefaultGenerator_Options(t *testing.T) {
-	opts := DefaultOptions()
-	opts.Title = "Statutory Invoice"
-	opts.DPI = 150
-	opts.PageSize = "Letter"
-	opts.Orientation = "Landscape"
-	opts.MarginTop = 15
-	opts.MarginBottom = 15
-	opts.MarginLeft = 20
-	opts.MarginRight = 20
+func TestDefaultRendererFor_SharedChromiumPerConcurrency(t *testing.T) { //nolint:paralleltest // swaps the package-level default renderer cache
+	reset := SetDefaultRendererFactoryForTesting(newDefaultRenderer)
+	defer reset()
 
-	// 1. Force missing binary error branch
-	origPath := wkhtml.GetPath()
-	defer wkhtml.SetPath(origPath)
-	wkhtml.SetPath("")
-	t.Setenv("WKHTMLTOPDF_PATH", "")
-	t.Setenv("PATH", "")
-	genErr, err := defaultGenerator(opts)
-	if err == nil || !strings.Contains(err.Error(), ErrNoRendererAvailable.Error()) {
-		t.Errorf("expected ErrNoRendererAvailable wrapped, got: %v", err)
+	def := defaultRendererFor(DefaultMaxConcurrency)
+	cr, ok := def.(*ChromiumRenderer)
+	if !ok {
+		t.Fatalf("expected the default renderer to be *ChromiumRenderer, got %T", def)
 	}
-	if genErr != nil {
-		t.Errorf("expected nil generator on error")
+	if cr.maxConcurrency != DefaultMaxConcurrency || cap(cr.sem) != DefaultMaxConcurrency {
+		t.Fatalf("expected default concurrency %d, got %d (sem cap %d)", DefaultMaxConcurrency, cr.maxConcurrency, cap(cr.sem))
+	}
+	if defaultRendererFor(0) != def || defaultRendererFor(-3) != def || defaultRendererFor(DefaultMaxConcurrency) != def {
+		t.Fatalf("non-positive and default concurrency must share the default renderer")
 	}
 
-	// 2. Point wkhtml path to /usr/bin/true so NewPDFGenerator succeeds and sets all options
-	wkhtml.SetPath("/usr/bin/true")
-	gen, err := defaultGenerator(opts)
-	if err != nil {
-		t.Fatalf("expected defaultGenerator to succeed with /usr/bin/true, got: %v", err)
+	four := defaultRendererFor(4)
+	cr4, ok := four.(*ChromiumRenderer)
+	if !ok || cr4.maxConcurrency != 4 || cap(cr4.sem) != 4 {
+		t.Fatalf("expected a ChromiumRenderer bounded to 4, got %T %+v", four, four)
 	}
-	if gen == nil {
-		t.Errorf("expected non-nil generator")
+	if four == def || defaultRendererFor(4) != four {
+		t.Fatalf("expected one shared renderer per concurrency value")
+	}
+}
+
+func TestGenerate_NoRendererAvailable(t *testing.T) { //nolint:paralleltest // swaps the package-level default renderer factory
+	reset := SetDefaultRendererFactoryForTesting(func(maxConcurrency int) Renderer {
+		r := NewChromiumRenderer(WithChromiumMaxConcurrency(maxConcurrency))
+		r.findBinary = func() (string, error) { return "", ErrChromiumNotFound }
+		return r
+	})
+	defer reset()
+
+	buf, err := Generate("<html><body>No host binary</body></html>")
+	if buf != nil || !errors.Is(err, ErrNoRendererAvailable) || !errors.Is(err, ErrChromiumNotFound) {
+		t.Fatalf("expected ErrNoRendererAvailable wrapping ErrChromiumNotFound, got buf=%v err=%v", buf, err)
+	}
+	for _, want := range []string{"chromium", "WithRenderer", "NewPureGoRenderer"} {
+		if !strings.Contains(ErrNoRendererAvailable.Error(), want) {
+			t.Fatalf("ErrNoRendererAvailable message %q must mention %s", ErrNoRendererAvailable, want)
+		}
 	}
 }
 
@@ -186,64 +133,5 @@ func TestGenerateFromTemplateWithContext_Branches(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "Template Output") {
 		t.Errorf("expected rendered content in buffer, got: %s", buf.String())
-	}
-}
-
-func TestWkhtmlRenderer_GetSemaphore_Branches(t *testing.T) {
-	// 1. Uninitialized renderer with non-positive MaxConcurrency -> DefaultMaxConcurrency
-	r1 := &WkhtmlRenderer{}
-	opts1 := DefaultOptions()
-	opts1.MaxConcurrency = 0
-	sem1 := r1.getSemaphore(opts1)
-	if cap(sem1) != DefaultMaxConcurrency {
-		t.Errorf("expected default semaphore cap %d, got %d", DefaultMaxConcurrency, cap(sem1))
-	}
-
-	// 2. Uninitialized renderer with positive MaxConcurrency
-	r2 := &WkhtmlRenderer{}
-	opts2 := DefaultOptions()
-	opts2.MaxConcurrency = 8
-	sem2 := r2.getSemaphore(opts2)
-	if cap(sem2) != 8 {
-		t.Errorf("expected semaphore cap 8, got %d", cap(sem2))
-	}
-
-	// 3. Renderer with custom Semaphore field
-	customSem := make(chan struct{}, 3)
-	r3 := &WkhtmlRenderer{Semaphore: customSem}
-	if got := r3.getSemaphore(opts1); got != customSem {
-		t.Errorf("expected custom renderer semaphore")
-	}
-}
-
-type legacyGeneratorWithoutCreateContext struct{}
-
-func (l *legacyGeneratorWithoutCreateContext) AddPage(p *wkhtml.PageReader) {}
-func (l *legacyGeneratorWithoutCreateContext) Create() error                { return nil }
-func (l *legacyGeneratorWithoutCreateContext) Bytes() []byte                { return []byte("%PDF-1.4 Legacy") }
-
-func TestWkhtmlRenderer_Render_LegacyGeneratorAndConcurrency(t *testing.T) {
-	restore := SetGeneratorFactoryForTesting(func(opts Options) (pdfGenerator, error) {
-		return &legacyGeneratorWithoutCreateContext{}, nil
-	})
-	defer restore()
-
-	// 1. Renders via legacy Create() (non-CreateContext) and nil Context in Options
-	r := NewWkhtmlRenderer(2)
-	data, err := r.Render("<html><body>legacy</body></html>", Options{})
-	if err != nil {
-		t.Fatalf("Render failed: %v", err)
-	}
-	if string(data) != "%PDF-1.4 Legacy" {
-		t.Errorf("unexpected output: %s", string(data))
-	}
-
-	// 2. Generate with custom concurrency != DefaultMaxConcurrency without custom renderer
-	buf, err := Generate("<html><body>concurrency test</body></html>", WithMaxConcurrency(4))
-	if err != nil {
-		t.Fatalf("Generate with custom concurrency failed: %v", err)
-	}
-	if buf.String() != "%PDF-1.4 Legacy" {
-		t.Errorf("unexpected buffer: %s", buf.String())
 	}
 }

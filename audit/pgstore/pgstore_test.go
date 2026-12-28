@@ -488,12 +488,12 @@ func TestMultiReplicaAdvisoryLock_NoChainForkPoC(t *testing.T) {
 	pool := newMockPoolDB()
 
 	// Two independent Recorder instances simulating 2 concurrent replicas sharing one PostgreSQL pool.
-	rec1, err := pgstore.NewRecorder(pgstore.Config{DB: pool})
+	rec1, err := pgstore.NewRecorder(pgstore.Config{DB: pool}, audit.WithHashVersion(audit.HashVersionV2))
 	if err != nil {
 		t.Fatalf("NewRecorder pod 1: %v", err)
 	}
 	defer rec1.Close()
-	rec2, err := pgstore.NewRecorder(pgstore.Config{DB: pool})
+	rec2, err := pgstore.NewRecorder(pgstore.Config{DB: pool}, audit.WithHashVersion(audit.HashVersionV2))
 	if err != nil {
 		t.Fatalf("NewRecorder pod 2: %v", err)
 	}
@@ -559,7 +559,7 @@ func TestMultiReplicaAdvisoryLock_NoChainForkPoC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore WithAdvisoryLock(true): %v", err)
 	}
-	txRec, err := audit.NewRecorder(txStore)
+	txRec, err := audit.NewRecorder(txStore, audit.WithHashVersion(audit.HashVersionV2))
 	if err != nil {
 		t.Fatalf("NewRecorder txStore: %v", err)
 	}
@@ -592,12 +592,12 @@ func TestPGStore_ClockSkewMultiReplica_And_CancelledRollback_And_DDL(t *testing.
 	ctx := context.Background()
 	pool := newMockPoolDB()
 
-	recPodA, err := pgstore.NewRecorder(pgstore.Config{DB: pool, TableName: "compliance.audit_logs"})
+	recPodA, err := pgstore.NewRecorder(pgstore.Config{DB: pool, TableName: "compliance.audit_logs"}, audit.WithHashVersion(audit.HashVersionV2))
 	if err != nil {
 		t.Fatalf("NewRecorder pod A: %v", err)
 	}
 	defer recPodA.Close()
-	recPodB, err := pgstore.NewRecorder(pgstore.Config{DB: pool, TableName: "compliance.audit_logs"})
+	recPodB, err := pgstore.NewRecorder(pgstore.Config{DB: pool, TableName: "compliance.audit_logs"}, audit.WithHashVersion(audit.HashVersionV2))
 	if err != nil {
 		t.Fatalf("NewRecorder pod B: %v", err)
 	}

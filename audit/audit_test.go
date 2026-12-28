@@ -165,6 +165,7 @@ func TestRecorder_QueueFullPolicies_And_Concurrency(t *testing.T) {
 			audit.WithLogger(silent),
 			audit.WithQueueFullPolicy(audit.PolicyFallbackSync),
 			audit.WithRecorderSyncFallbackTimeout(10*time.Millisecond),
+			audit.WithHashVersion(audit.HashVersionV2),
 		)
 		if err != nil {
 			t.Fatalf("NewRecorder: %v", err)
@@ -199,6 +200,7 @@ func TestRecorder_QueueFullPolicies_And_Concurrency(t *testing.T) {
 			audit.WithQueueSize(1),
 			audit.WithLogger(silent),
 			audit.WithQueueFullPolicy(audit.PolicyFallbackSync),
+			audit.WithHashVersion(audit.HashVersionV2),
 		)
 		if err != nil {
 			t.Fatalf("NewRecorder: %v", err)
@@ -236,6 +238,7 @@ func TestRecorder_QueueFullPolicies_And_Concurrency(t *testing.T) {
 			audit.WithQueueSize(1),
 			audit.WithLogger(silent),
 			audit.WithQueueFullPolicy(audit.PolicyDrop),
+			audit.WithHashVersion(audit.HashVersionV2),
 		)
 		if err != nil {
 			t.Fatalf("NewRecorder drop: %v", err)
@@ -265,6 +268,7 @@ func TestRecorder_QueueFullPolicies_And_Concurrency(t *testing.T) {
 			audit.WithQueueSize(1),
 			audit.WithLogger(silent),
 			audit.WithQueueFullPolicy(audit.PolicyBlock),
+			audit.WithHashVersion(audit.HashVersionV2),
 		)
 		if err != nil {
 			t.Fatalf("NewRecorder block: %v", err)
@@ -284,12 +288,12 @@ func TestRecorder_QueueFullPolicies_And_Concurrency(t *testing.T) {
 
 	t.Run("async error logging, concurrent linearity, and stopped pool", func(t *testing.T) {
 		failStore := &failingAuditStore{inner: audit.NewMemoryStore(), appendErr: errors.New("async write error")}
-		failRec, _ := audit.NewRecorder(failStore, audit.WithWorkers(1), audit.WithQueueSize(4), audit.WithLogger(silent))
+		failRec, _ := audit.NewRecorder(failStore, audit.WithWorkers(1), audit.WithQueueSize(4), audit.WithLogger(silent), audit.WithHashVersion(audit.HashVersionV2))
 		_ = failRec.RecordAsync(audit.Event{Action: "ASYNC_FAIL"})
 		failRec.Close()
 
 		store := audit.NewMemoryStore()
-		rec, err := audit.NewRecorder(store, audit.WithWorkers(4), audit.WithQueueSize(64), audit.WithLogger(silent))
+		rec, err := audit.NewRecorder(store, audit.WithWorkers(4), audit.WithQueueSize(64), audit.WithLogger(silent), audit.WithHashVersion(audit.HashVersionV2))
 		if err != nil {
 			t.Fatalf("NewRecorder: %v", err)
 		}

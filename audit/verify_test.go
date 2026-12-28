@@ -591,7 +591,7 @@ func TestComputeHashV2_CanonicalJSONRoundTripPoC(t *testing.T) {
 	const precisionInt int64 = 9007199254740993 // 2^53 + 1
 
 	store := audit.NewMemoryStore()
-	rec, err := audit.NewRecorder(store)
+	rec, err := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersionV2))
 	if err != nil {
 		t.Fatalf("NewRecorder: %v", err)
 	}

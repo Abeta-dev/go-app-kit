@@ -1,6 +1,6 @@
 ---
 name: go-app-kit-pdf
-description: "Compile HTML templates into in-memory PDF documents and Indian GST B2B tax invoices using github.com/abeta-dev/go-app-kit/pdf. Use when generating GST invoices, payment receipts, bounding wkhtmltopdf subprocess concurrency, or mocking PDF rendering in unit tests."
+description: "Compile HTML templates into in-memory PDF documents and Indian GST B2B tax invoices using github.com/abeta-dev/go-app-kit/pdf. Use when generating GST invoices, payment receipts, bounding headless Chromium subprocess concurrency, or mocking PDF rendering in unit tests."
 ---
 
 # `go-app-kit/pdf` — HTML-to-PDF & GST Tax Invoice Subskill
@@ -9,9 +9,9 @@ Use this skill when generating PDF documents, GST tax invoices, or payment recei
 
 ## 1. Architecture & Renderer Abstraction
 
-- **Modern Headless Chromium (`NewChromiumRenderer`)**: Uses Chrome/Chromium `--headless=new --print-to-pdf=...` with CSS `@page` injection, bounded concurrency (`WithChromiumMaxConcurrency`), container support (`WithChromiumNoSandbox(true)`), and fail-closed loopback HTTP/proxy SSRF & JavaScript sandboxing by default (`EnableLocalFileAccess`, `EnableNetworkAccess`, and `EnableJavaScript` all default to `false`; opt in for trusted HTML with `WithNetworkAccess(true)` / `WithJavaScript(true)`).
+- **Modern Headless Chromium (`NewChromiumRenderer`, the default renderer)**: `Generate` without `WithRenderer` uses one shared sandboxed `ChromiumRenderer` per `WithMaxConcurrency` value and fails with `ErrNoRendererAvailable` (wrapping `ErrChromiumNotFound`) when no Chrome/Chromium binary is found. Uses Chrome/Chromium `--headless=new --print-to-pdf=...` with CSS `@page` injection, bounded concurrency (`WithChromiumMaxConcurrency`), container support (`WithChromiumNoSandbox(true)`), and fail-closed loopback HTTP/proxy SSRF & JavaScript sandboxing by default (`EnableLocalFileAccess`, `EnableNetworkAccess`, and `EnableJavaScript` all default to `false`; opt in for trusted HTML with `WithNetworkAccess(true)` / `WithJavaScript(true)`).
 - **Zero-Dependency Pure-Go PDF 1.4 (`NewPureGoRenderer`)**: Compiles structured HTML (`Render`) or plain-text lines (`RenderLines`) into standards-compliant multi-page `%PDF-1.4` documents with linear `O(N)` tag-boundary HTML stripping (preserving `<header>`), currency/punctuation transliteration (`₹` → `INR `, `€` → `EUR `, `£` → `GBP `, em/en dashes, curly quotes), optional `"Page N of M"` footers (`WithPureGoPageNumbers(true)`), finite typography & 10 MiB / 1000-page DoS safety bounds (`ErrPureGoLimitExceeded`), zero host browser binaries, and zero CGO.
-- **Legacy `WkhtmlRenderer` (`NewWkhtmlRenderer`)**: Deprecated since `v0.8.0` (remove in `>= v0.10.0`) under the strict `N + 2` deprecation contract.
+- **`WkhtmlRenderer` / `NewWkhtmlRenderer` removed**: The archived `wkhtmltopdf` backend (deprecated in `v0.8.0`, remove in `>= v0.10.0`) and the `github.com/SebastiaanKlippert/go-wkhtmltopdf` dependency were removed; never generate code that references them.
 - **Test / CI Rendering**: Use `pdf.NewPureGoRenderer()` or `pdf.WithChromiumCommandRunner(...)` / `pdf.WithRenderer(stub)` for deterministic tests without host browser binaries.
 
 ---
@@ -80,5 +80,5 @@ func (s stubRenderer) Render(html string, opts pdf.Options) ([]byte, error) {
 	return []byte("%PDF-1.4 mock-bytes"), nil
 }
 
-// Pass pdf.WithRenderer(stubRenderer{}) in tests so tests never require host wkhtmltopdf.
+// Pass pdf.WithRenderer(stubRenderer{}) in tests so tests never require a host Chromium binary.
 ```
