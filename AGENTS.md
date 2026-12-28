@@ -1,6 +1,6 @@
 # `go-app-kit` — Agent Instructions (`AGENTS.md`)
 
-`github.com/abeta-dev/go-app-kit` (`v0.27.0`, `Go 1.26.0`, **100.0% statement coverage**) is the production enterprise application and domain accelerator kit for Go (`1.26.0`+). It provides 15 core enterprise application infrastructure packages (plus `audit/pgstore`, `notifications/pgstore`, and `outbox/pgstore` PostgreSQL driver adapters and optional submodules `mongo`, `storage/s3`) built atop `github.com/abeta-dev/go-libs` (`v0.24.0`, 70 packages) and paired with statutory companion `github.com/abeta-dev/go-fintech-india` (`v0.17.0`, 31 domain files).
+`github.com/abeta-dev/go-app-kit` (`v0.28.0`, `Go 1.26.0`, **100.0% statement coverage**) is the production enterprise application and domain accelerator kit for Go (`1.26.0`+). It provides 15 core enterprise application infrastructure packages (plus `audit/pgstore`, `notifications/pgstore`, and `outbox/pgstore` PostgreSQL driver adapters and optional submodules `mongo`, `storage/s3`) built atop `github.com/abeta-dev/go-libs` (`v0.24.0`, 70 packages) and paired with statutory companion `github.com/abeta-dev/go-fintech-india` (`v0.17.0`, 31 domain files).
 
 ---
 
