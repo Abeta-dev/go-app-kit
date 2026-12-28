@@ -1,14 +1,14 @@
 # Versioning Policy, Leaf-Import Isolation & Deprecation Contract
 
-This document defines the Semantic Versioning contract, the 15-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.26.0`, toolchain baseline: `Go 1.26.0`).
+This document defines the Semantic Versioning contract, the 15-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.27.0`, toolchain baseline: `Go 1.26.0`).
 
 ---
 
-## 1. Semantic Versioning Contract (`v0.26.0`)
+## 1. Semantic Versioning Contract (`v0.27.0`)
 
 `go-app-kit` adheres to [Semantic Versioning 2.0.0](https://semver.org/):
 
-- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.26.0` (built on `github.com/abeta-dev/go-libs` `v0.21.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.16.0`).
+- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.27.0` (built on `github.com/abeta-dev/go-libs` `v0.21.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.16.0`).
 - **Minor Releases (`v0.X.0`)**: Introduce new enterprise application capabilities, package enhancements, or scheduled removals of deprecated symbols whose `N + 2` minor-release deprecation window has elapsed.
 - **Patch Releases (`v0.x.Y`)**: Strictly reserved for backward-compatible bug fixes, security hardening, and performance optimizations. Zero breaking API changes or symbol removals are permitted in patch releases.
 - **Changelog Symbol Parity**: Enforced automatically on every commit by `./scripts/verify_changelog_symbols.sh` and `./scripts/check_version.sh`.
@@ -38,6 +38,7 @@ From Day 1, `go-app-kit` enforces a deterministic, machine-verified **`N + 2` Mi
 | `StatusFailed` | `outbox` | `// Deprecated: Since v0.1.0 (remove in >= v0.8.0). Use StatusDeadLetter instead.` | `v0.1.0` | `v0.8.0` | `outbox.StatusDeadLetter` |
 | `WkhtmlRenderer` | `pdf` | `// Deprecated: Since v0.8.0 (remove in >= v0.10.0). Use ChromiumRenderer or PureGoRenderer instead.` | `v0.8.0` | `v0.10.0` | `pdf.ChromiumRenderer` / `pdf.PureGoRenderer` |
 | `NewWkhtmlRenderer` | `pdf` | `// Deprecated: Since v0.8.0 (remove in >= v0.10.0). Use NewChromiumRenderer or NewPureGoRenderer instead.` | `v0.8.0` | `v0.10.0` | `pdf.NewChromiumRenderer` / `pdf.NewPureGoRenderer` |
+| `HashIP` | `consent` | `// Deprecated: Since v0.27.0 (remove in >= v0.29.0). Use HMACIP instead.` | `v0.27.0` | `v0.29.0` | `consent.HMACIP` |
 
 ### `v0.18.0` Migration Notes (`pgx` Removal from Core `audit` & `outbox`)
 
@@ -67,7 +68,7 @@ Every core package in `go-app-kit` is designed as an independent, self-contained
 | **`storage`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Zero-leak object storage (`Store`, `CacheControl`, `Copier`, `OptionCopier`, `CrossBucketCopier`, `NewLocalStore` atomic 0600 filesystem, `NewMemoryStore`, dual-scope `NewScopedStore` + zero-RAM same-store/cross-bucket `Promote`, `ValidateKey`), SHA-256 content digests, bounded size limits, and attachment-safe HMAC-SHA256 presigned URLs returning `ErrInvalidSignature` on invalid signatures. |
 | **`scheduler`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Distributed & local OS flock/PID lease-fenced periodic job scheduler (`Scheduler`, `LeaseStore`, `LeaseRenewer`, `WithJitter`, `WithLeaseRenewInterval`, `WithReleaseOnComplete`, `NewFileLeaseStore`, `NewMemoryLeaseStore`) with panic recovery and graceful in-flight draining. |
 | **`expirywatch`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Zero-dependency document, certificate, and license expiry evaluator (`Evaluate`, `Item`, `Report`, `Alert`, `Status`, `CompliancePct`). |
-| **`consent`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Broadcast acknowledgement, DPDP/GDPR digital consent receipts (`NewReceipt`, `HashIP`, `Summarize`, `Decision`, `ValidateDecision`), and append-only ledger folding (`FoldLedger`, `IsPurposeAllowed`). |
+| **`consent`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Broadcast acknowledgement, DPDP/GDPR digital consent receipts (`NewReceipt`, `HMACIP`, `Summarize`, `Decision`, `ValidateDecision`), and append-only ledger folding (`FoldLedger`, `IsPurposeAllowed`). |
 | **`dataport`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Staged CSV data-migration and ingestion engine atop `go-libs/csvimport` and `go-libs/fsm` (`Engine[T]`, `NewEngine`, `DryRun`, `Commit`, `Rollback`, `NewLifecycleMachine`, `JobStore`, `NewMemoryJobStore`, `RowException`, `Job`, `Status`). |
 | **`avscan`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | Zero-dependency pluggable malware/antivirus scanner (`Scanner`, `ClamAVScanner`, `NewClamAVScanner` over TCP `zPING`/`zINSTREAM`, `NoopScanner`, `FuncScanner`, fail-closed defaults, `context.AfterFunc` immediate cancellation). |
 | **`linkpreview`** | **Stable** | **100.0%** | `0` | Zero `pgx`, zero `gin`, zero `go-fintech-india` | SSRF-hardened OpenGraph, Twitter Card, and HTML link metadata fetcher atop `go-libs/urlguard` (`Fetcher`, `HTTPFetcher`, `NewFetcher`, `Preview`, DNS-rebinding-safe dialer, redirect credential stripping, bounded `</head>` scanning, and extracted URL re-validation). |
