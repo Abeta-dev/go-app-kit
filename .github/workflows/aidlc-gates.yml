@@ -22,31 +22,31 @@ concurrency:
 jobs:
   hygiene-and-skills:
     if: github.event_name != 'pull_request_review'
-    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-hygiene-gate.yml@7b0e04b80dad515fc6080236b29efd31840fd38a # v0.6.1
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-hygiene-gate.yml@e5275ff777f550369bcbf28e985b96800914688e # v0.6.10
     with:
       check_llms_parity: true
       check_skills_and_ide_configs: true
 
   wire-parity:
     if: github.event_name != 'pull_request_review'
-    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-wire-parity.yml@7b0e04b80dad515fc6080236b29efd31840fd38a # v0.6.1
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-wire-parity.yml@e5275ff777f550369bcbf28e985b96800914688e # v0.6.10
     with:
       repo_id: go-app-kit
       strict_parity: true
-      harness_ref: 7b0e04b80dad515fc6080236b29efd31840fd38a
+      harness_ref: e5275ff777f550369bcbf28e985b96800914688e
 
   ruthless-pr-audit:
     if: github.event_name != 'pull_request_review'
-    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-ruthless-pr-review.yml@7b0e04b80dad515fc6080236b29efd31840fd38a # v0.6.1
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-ruthless-pr-review.yml@e5275ff777f550369bcbf28e985b96800914688e # v0.6.10
     with:
       stack: go
       base_ref: origin/main
       fail_on: high
-      harness_ref: 7b0e04b80dad515fc6080236b29efd31840fd38a
+      harness_ref: e5275ff777f550369bcbf28e985b96800914688e
 
   pr-review-integrity:
     if: github.event_name == 'pull_request' || github.event_name == 'pull_request_review'
-    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-pr-review-gate.yml@7b0e04b80dad515fc6080236b29efd31840fd38a # v0.6.1
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-pr-review-gate.yml@e5275ff777f550369bcbf28e985b96800914688e # v0.6.10
     with:
       pr_number: "${{ github.event.pull_request.number }}"
-      harness_ref: 7b0e04b80dad515fc6080236b29efd31840fd38a
+      harness_ref: e5275ff777f550369bcbf28e985b96800914688e
