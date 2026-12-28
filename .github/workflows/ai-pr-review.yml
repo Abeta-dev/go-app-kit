@@ -133,7 +133,7 @@ jobs:
       models: read
       pull-requests: write
       issues: write
-    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-ruthless-ai-review.yml@7b0e04b80dad515fc6080236b29efd31840fd38a # v0.6.1
+    uses: Abeta-dev/abeta-aidlc/.github/workflows/reusable-ruthless-ai-review.yml@2377a0015e36a934c3c3ae8f799f1fdcd5ef1543 # v0.6.8
     with:
       stack: go
       pr_number: ${{ needs.authorize.outputs.pr_number }}
