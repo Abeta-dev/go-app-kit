@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-28
+
 ### Security
 - audit: Added an opt-in keyed hash chain, `HashVersionV3`, so someone who can write to the audit table but does not hold the key can no longer rewrite rows and recompute valid hashes. `audit.WithHashKey(audit.HashKey{ID, Secret})` eagerly clones `Secret` (and clones again per recorder), rejects short (`< MinHashKeySize`) or all-zero secrets in constant time, redacts `HashKey` across `fmt`, `slog`, and `encoding/json` (`json:"-"`), and makes `audit.NewRecorder` (and `audit/pgstore.NewRecorder`) chain events with HMAC-SHA256 over the same envelope as v2 while recording the key ID in `Metadata["hash_key_id"]`; the secret is never stored. Keyed `HashVersionV3` digest mismatches omit `ChainVerification.ExpectedHash` to prevent a chosen-message HMAC signing oracle, zero-key v3 verification fails closed upfront (`ErrMissingHashKey`, `FailedIndex == -1`), and mixed `v2 -> v3` scans (`initialVersion == 0`) document asserting `res.FinalVersion == HashVersionV3` plus an external tail anchor against suffix downgrade or truncation. Existing v1 and v2 chains are unchanged and keep verifying; the default is still v2.
 
@@ -14,8 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - audit: Added `HashVersionV3`, `HashKey` (with `Validate`, `String`, `GoString`, `LogValue`), `WithHashKey`, `ComputeHashV3`, `VerifyChainV3`, `VerifyChainAcrossEpochsWithKeys`, `MetadataHashKeyIDKey`, `MinHashKeySize`, `ErrMissingHashKey`, `ErrInvalidHashKey` and `ErrUnknownHashKey`. `VerifyChainAcrossEpochsWithKeys` accepts several keys for rotation, fails closed with `ErrMissingHashKey` when `initialVersion == HashVersionV3` with no keys, and rejects v1 or v2 events after a v3 event (`ErrHashVersionDowngrade`); unkeyed verifiers fail v3 events (and `initialVersion == HashVersionV3`) with `ErrMissingHashKey`.
 
 ### Changed
-- dependencies: Upgraded root `go.mod` dependencies (`github.com/abeta-dev/go-libs` `v0.21.0` -> `v0.24.0`, `github.com/abeta-dev/go-fintech-india` `v0.16.0` -> `v0.17.0`, `github.com/jackc/pgx/v5` `v5.13.0` -> `v5.14.0`) and submodule `mongo/go.mod` + `storage/s3/go.mod` (`github.com/abeta-dev/go-libs` `v0.21.0` -> `v0.24.0`), and synchronized companion version references across `scripts/check_version.sh`, `AGENTS.md`, `README.md`, `docs/{ARCHITECTURE,VERSIONING,index.html,llms.txt}`, `llms.txt`, and `.github/`.
+- dependencies: Upgraded root `go.mod` dependencies (`github.com/abeta-dev/go-libs` `v0.21.0` -> `v0.24.0`, `github.com/abeta-dev/go-fintech-india` `v0.16.0` -> `v0.17.0`, `github.com/jackc/pgx/v5` `v5.13.0` -> `v5.14.0`) and submodule `mongo/go.mod` + `storage/s3/go.mod` (`github.com/abeta-dev/go-libs` `v0.21.0` -> `v0.24.0`), updated submodule root dependency pins in `mongo/go.mod` and `storage/s3/go.mod` from `github.com/abeta-dev/go-app-kit v0.26.0` to `v0.27.0` with zero `replace` directives, and synchronized companion version references across `scripts/check_version.sh`, `AGENTS.md`, `README.md`, `docs/{ARCHITECTURE,VERSIONING,index.html,llms.txt}`, `llms.txt`, and `.github/`.
 - ci: Pinned `Abeta-dev/abeta-aidlc` reusable workflows and `harness_ref` in `.github/workflows/ai-pr-review.yml` and `.github/workflows/aidlc-gates.yml` to `e5275ff777f550369bcbf28e985b96800914688e` (`# v0.6.10`), and bumped `golangci/golangci-lint-action` in `.github/workflows/ci.yml` to `7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6` (`# v10.0.0`).
+
+### Documentation
+- docs: Verified AST-exact `docs/CODEGRAPH.md` (`1015` exported root AST symbols across 20 root packages / 15 Depth-0 leaves + 4 adapter/contract subpackages; `audit` `77`, `mongo` `190`, `storage/s3` `64`), updated `README.md`, `audit/README.md`, `AGENTS.md`, `SECURITY.md` (`0.28.x` Active / Current, `v0.28.0`), `docs/{ARCHITECTURE,FLOWS,VERSIONING,index.html,llms.txt}`, `llms.txt`, `.github/` governance manifests, and `skills/go-app-kit{,-audit}/SKILL.md` to `v0.28.0` (`go-libs v0.24.0`, `go-fintech-india v0.17.0`).
 
 ## [0.27.0] - 2026-12-28
 
@@ -527,3 +532,6 @@ Clean-slate architecture: No backward compatibility preserved. Statutory Indian 
 - PDF generator requires a pre-installed wkhtmltopdf binary on the host system (NOT Chromium or Google Chrome).
 - Outbox storage requires PostgreSQL 12+ for SKIP LOCKED concurrency support.
 - Email sending uses standard net/smtp without connection pooling.
+
+[Unreleased]: https://github.com/Abeta-dev/go-app-kit/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/Abeta-dev/go-app-kit/compare/v0.27.0...v0.28.0
