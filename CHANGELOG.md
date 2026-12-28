@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- audit: Added an opt-in keyed hash chain, `HashVersionV3`, so someone who can write to the audit table but does not hold the key can no longer rewrite rows and recompute valid hashes. `audit.WithHashKey(audit.HashKey{ID, Secret})` makes `audit.NewRecorder` (and `audit/pgstore.NewRecorder`) chain events with HMAC-SHA256 over the same envelope as v2, recording the key ID in `Metadata["hash_key_id"]`; the secret is never stored. Existing v1 and v2 chains are unchanged and keep verifying; the default is still v2.
+
+### Added
+- audit: Added `HashVersionV3`, `HashKey` (with `HashKey.Validate`), `WithHashKey`, `ComputeHashV3`, `VerifyChainV3`, `VerifyChainAcrossEpochsWithKeys`, `MetadataHashKeyIDKey`, `MinHashKeySize`, `ErrMissingHashKey`, `ErrInvalidHashKey` and `ErrUnknownHashKey`. `VerifyChainAcrossEpochsWithKeys` accepts several keys for rotation and rejects v1 or v2 events after a v3 event (`ErrHashVersionDowngrade`); unkeyed verifiers fail v3 events with `ErrMissingHashKey`.
+
 ## [0.27.0] - 2026-12-28
 
 ### Security

@@ -203,6 +203,8 @@ type storeRecorderConfig struct {
 	queueFullPolicy     QueueFullPolicy
 	syncFallbackTimeout time.Duration
 	hashVersion         HashVersion
+	hashVersionSet      bool
+	hashKey             *HashKey
 }
 
 // WithWorkers configures the number of background async worker goroutines (default: 2).
@@ -250,12 +252,43 @@ func WithRecorderSyncFallbackTimeout(d time.Duration) RecorderOption {
 	}
 }
 
-// WithHashVersion selects HashVersionV1 or HashVersionV2 (default: HashVersionV2 for NewRecorder).
-// Passing an unsupported version fails closed in NewRecorder with ErrUnsupportedHashVersion.
+// WithHashVersion selects HashVersionV1, HashVersionV2 or HashVersionV3 (default: HashVersionV2
+// for NewRecorder, or HashVersionV3 when WithHashKey is set).
+// Passing an unsupported version fails closed in NewRecorder with ErrUnsupportedHashVersion;
+// HashVersionV3 without WithHashKey fails with ErrMissingHashKey.
 func WithHashVersion(v HashVersion) RecorderOption {
 	return func(c *storeRecorderConfig) {
 		c.hashVersion = v
+		c.hashVersionSet = true
 	}
+}
+
+// WithHashKey makes NewRecorder chain events with HashVersionV3 (HMAC-SHA256)
+// under key, recording key.ID in each event's MetadataHashKeyIDKey. Keep
+// key.Secret outside the audit database (for example in a secret manager);
+// an invalid key fails NewRecorder with ErrInvalidHashKey, and combining it with
+// WithHashVersion(HashVersionV1 or HashVersionV2) fails with ErrUnsupportedHashVersion.
+func WithHashKey(key HashKey) RecorderOption {
+	return func(c *storeRecorderConfig) {
+		k := HashKey{ID: key.ID, Secret: bytes.Clone(key.Secret)}
+		c.hashKey = &k
+	}
+}
+
+func (c storeRecorderConfig) resolveCodec() (hashCodec, error) {
+	if c.hashKey != nil {
+		if c.hashVersionSet && c.hashVersion != HashVersionV3 {
+			return hashCodec{}, fmt.Errorf("%w: WithHashKey requires HashVersionV3, got %d", ErrUnsupportedHashVersion, c.hashVersion)
+		}
+		if err := c.hashKey.Validate(); err != nil {
+			return hashCodec{}, err
+		}
+		return newHashCodecV3(*c.hashKey), nil
+	}
+	if c.hashVersion == HashVersionV3 {
+		return hashCodec{}, ErrMissingHashKey
+	}
+	return lookupHashCodec(c.hashVersion)
 }
 
 type tenantLock struct {
@@ -307,7 +340,7 @@ func NewRecorder(store Store, opts ...RecorderOption) (Recorder, error) {
 		}
 	}
 
-	codec, err := lookupHashCodec(cfg.hashVersion)
+	codec, err := cfg.resolveCodec()
 	if err != nil {
 		return nil, err
 	}
@@ -401,7 +434,7 @@ func loadTailState(ctx context.Context, store Store, tenantID string) (TailState
 	return TailState{Hash: hash}, false, nil
 }
 
-func buildPreparedEvent(event Event, prevHash, hash, versionTag string) Event {
+func buildPreparedEvent(event Event, prevHash, hash string, codec hashCodec) Event {
 	prepared := cloneEvent(event)
 	prepared.PrevHash = prevHash
 	prepared.Hash = hash
@@ -410,7 +443,10 @@ func buildPreparedEvent(event Event, prevHash, hash, versionTag string) Event {
 	}
 	prepared.Metadata["prev_hash"] = prevHash
 	prepared.Metadata["hash"] = hash
-	prepared.Metadata[MetadataHashVersionKey] = versionTag
+	prepared.Metadata[MetadataHashVersionKey] = codec.tag
+	if codec.keyID != "" {
+		prepared.Metadata[MetadataHashKeyIDKey] = codec.keyID
+	}
 	return prepared
 }
 
@@ -452,7 +488,7 @@ func (r *storeRecorder) recordInStore(ctx context.Context, store Store, st *tena
 		return TailState{}, err
 	}
 
-	prepared := buildPreparedEvent(event, prevHash, hash, r.codec.tag)
+	prepared := buildPreparedEvent(event, prevHash, hash, r.codec)
 	if err := store.Append(ctx, prepared); err != nil {
 		return TailState{}, fmt.Errorf("audit: failed to append event: %w", err)
 	}
