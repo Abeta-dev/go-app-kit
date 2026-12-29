@@ -8,19 +8,18 @@ In-memory HTML-to-PDF document compilation with responsive layout options, templ
 
 - **Automated Billing & Invoicing**: Compiling B2B GST tax invoices, SaaS monthly billing statements, or point-of-sale payment receipts dynamically from JSON data.
 - **Transactional Attachment Generation**: Creating PDF documents in memory to attach directly to transactional emails or store in S3/blob storage without writing temporary files to disk.
-- **Document Standardization**: Applying unified page sizes (A4, Letter), DPI, millimeter margins, and document title metadata across enterprise services.
+- **Document Standardization**: Applying unified page sizes (A4, Letter), millimeter margins, and document title metadata across enterprise services.
 
 ---
 
 ## Why It Is Written Like That
 
-1. **Modern Pluggable Backends (`Renderer`)**: Ships two first-class replacements for archived upstream `wkhtmltopdf` behind the unified `Renderer` interface:
-   - **`NewChromiumRenderer`**: Modern headless Chrome/Chromium (`--headless=new --print-to-pdf=...`) with automatic binary discovery (`FindChromiumBinary`), CSS `@page` margin/size/orientation injection, bounded concurrency semaphore, and ephemeral loopback HTTP serving when `EnableLocalFileAccess` is `false` (blocking `file://` SSRF).
+1. **Modern Pluggable Backends (`Renderer`)**: Ships two first-class backends behind the unified `Renderer` interface (the archived `wkhtmltopdf` backend was removed in the release after `v0.28.0`):
+   - **`NewChromiumRenderer`** *(the default when no `WithRenderer` is given)*: Modern headless Chrome/Chromium (`--headless=new --print-to-pdf=...`) with automatic binary discovery (`FindChromiumBinary`), CSS `@page` margin/size/orientation injection, bounded concurrency semaphore, and ephemeral loopback HTTP serving when `EnableLocalFileAccess` is `false` (blocking `file://` SSRF).
    - **`NewPureGoRenderer`**: Zero external binary, zero CGO, pure-Go PDF 1.4 compiler supporting HTML blocks (`Render`) and plain-text lines (`RenderLines`), currency/punctuation transliteration (`₹` → `INR `, `€` → `EUR `, `£` → `GBP `, em/en dashes, curly quotes), optional `"Page N of M"` footers (`WithPureGoPageNumbers`), word-wrapping, multi-page pagination, and document title metadata.
-   - **Legacy `NewWkhtmlRenderer`**: Retained for backward compatibility and deprecated since `v0.8.0` (remove in `>= v0.10.0`) under the strict `N + 2` deprecation contract.
 2. **Embedded Production Templates (`go:embed`)**: Bundles standard GST tax invoice and payment receipt templates directly into the compiled Go binary so downstream services don't need external HTML asset deployment.
-3. **Functional Option Pattern**: Uses composable options (`WithPageSize`, `WithOrientation`, `WithMargins`, `WithDPI`, `WithTitle`, `WithRenderer`, `WithNetworkAccess`, `WithJavaScript`) with safe production defaults (A4 Portrait, 10mm margins, 300 DPI, no network, no JavaScript).
-4. **Network and JavaScript Sandbox by Default**: HTML is often built from user-supplied data, so `<img src="http://169.254.169.254/...">` or `<iframe src="http://internal-service/">` in a template must not make the server fetch it. With `EnableNetworkAccess` false (the default), the Chromium and wkhtmltopdf renderers send every request through a package-owned loopback proxy that answers `403` to anything except the page itself, Chromium additionally gets a `Content-Security-Policy` that only allows inline styles and `data:` URIs, and scripts are disabled unless `WithJavaScript(true)`. Embed logos and fonts as `data:` URIs, or call `WithNetworkAccess(true)` only for HTML you fully control.
+3. **Functional Option Pattern**: Uses composable options (`WithPageSize`, `WithOrientation`, `WithMargins`, `WithDPI` (custom renderers only; the built-in renderers ignore it), `WithTitle`, `WithRenderer`, `WithMaxConcurrency`, `WithNetworkAccess`, `WithJavaScript`) with safe production defaults (sandboxed Chromium renderer, A4 Portrait, 10mm margins, no network, no JavaScript). `Generate` keeps one shared default `ChromiumRenderer` per `WithMaxConcurrency` value (capped at 64), so the bound applies across calls. Each render uses its own temporary Chromium profile, and `WithPageSize` accepts only letters, digits, dots, spaces and hyphens.
+4. **Network and JavaScript Sandbox by Default**: HTML is often built from user-supplied data, so `<img src="http://169.254.169.254/...">` or `<iframe src="http://internal-service/">` in a template must not make the server fetch it. With `EnableNetworkAccess` false (the default), the Chromium renderer sends every request through a package-owned loopback proxy that answers `403` to anything except the page itself, Chromium additionally gets a `Content-Security-Policy` that only allows inline styles and `data:` URIs, and scripts are disabled unless `WithJavaScript(true)`. Embed logos and fonts as `data:` URIs, or call `WithNetworkAccess(true)` only for HTML you fully control.
 
 ---
 
@@ -37,7 +36,7 @@ In-memory HTML-to-PDF document compilation with responsive layout options, templ
 | Alternative | Pros | Cons | Why We Chose `go-app-kit/pdf` |
 |---|---|---|---|
 | **Low-Level Go PDF Libraries (`gofpdf`)** | Zero external binary requirements | Imperative coordinate layout; impossible to use standard HTML/CSS templates | `go-app-kit/pdf` uses standard HTML/CSS templates designers can edit. |
-| **Headless Chrome (Playwright/CDP)** | Full modern CSS/Flexbox support | High memory footprint (>500MB/instance), heavy container images | `go-app-kit/pdf` drives the local Chromium CLI per render (no CDP session to manage) or the zero-binary pure-Go renderer; the legacy `wkhtmltopdf` backend is deprecated. |
+| **Headless Chrome (Playwright/CDP)** | Full modern CSS/Flexbox support | High memory footprint (>500MB/instance), heavy container images | `go-app-kit/pdf` drives the local Chromium CLI per render (no CDP session to manage) or the zero-binary pure-Go renderer. |
 | **SaaS Document APIs** | Zero infrastructure management | Per-call API fees, data privacy risks with PII, network failure point | `go-app-kit/pdf` runs fully self-hosted and zero-cost within your VPC. |
 
 ---
@@ -82,5 +81,6 @@ func main() {
 
 - **Chromium Backend**: `NewChromiumRenderer()` requires a local Chrome or Chromium binary (`CHROMIUM_PATH`, `CHROME_PATH`, or `$PATH`); if missing, `ErrNoRendererAvailable` wrapping `ErrChromiumNotFound` is returned.
 - **Pure-Go Backend**: `NewPureGoRenderer()` requires zero external binaries and outputs valid PDF 1.4 text/table documents using standard Type1 Helvetica fonts, without executing JavaScript or CSS Flexbox layouts.
-- **Legacy `wkhtmltopdf`**: Deprecated since `v0.8.0` (remove in `>= v0.10.0`). Migrate to `NewChromiumRenderer()` or `NewPureGoRenderer()`. `Generate` without `WithRenderer` still uses it, now with the network and JavaScript sandbox above.
+- **Default renderer**: `Generate` without `WithRenderer` uses a shared sandboxed `ChromiumRenderer`, so it needs a Chrome or Chromium binary on the host. On hosts without one, pass `WithRenderer(pdf.NewPureGoRenderer())`. In unprivileged Linux containers that need `--no-sandbox`, pass `WithRenderer(pdf.NewChromiumRenderer(pdf.WithChromiumNoSandbox(true)))`. `WithDPI` is not used by the Chromium or pure-Go renderers.
+- **`wkhtmltopdf` removed**: `WkhtmlRenderer` and `NewWkhtmlRenderer` (deprecated in `v0.8.0`, remove in `>= v0.10.0`) and the `github.com/SebastiaanKlippert/go-wkhtmltopdf` dependency were removed. Migrate to `NewChromiumRenderer()` or `NewPureGoRenderer()`.
 - **Remote assets**: With the default sandbox, remote `<img>`, `<link rel="stylesheet">` and web-font URLs do not load. Inline them as `data:` URIs, or opt in with `WithNetworkAccess(true)` for trusted HTML.

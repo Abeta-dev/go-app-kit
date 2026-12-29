@@ -197,6 +197,46 @@ func TestComputeHashV3(t *testing.T) {
 	}
 }
 
+func TestNewRecorder_RequiresHashKeyOrExplicitVersion(t *testing.T) {
+	store := audit.NewMemoryStore()
+
+	// No WithHashKey and no WithHashVersion: fail closed instead of silently using an unkeyed chain.
+	rec, err := audit.NewRecorder(store)
+	if !errors.Is(err, audit.ErrHashKeyRequired) || !errors.Is(err, audit.ErrMissingHashKey) || rec != nil {
+		t.Fatalf("default NewRecorder: got rec=%v err=%v, want ErrHashKeyRequired wrapping ErrMissingHashKey", rec, err)
+	}
+	for _, want := range []string{"WithHashKey", "WithHashVersion(HashVersionV2)"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("ErrHashKeyRequired message %q must mention %s", err, want)
+		}
+	}
+	// Unrelated options do not count as choosing a hash version.
+	if _, err := audit.NewRecorder(store, nil, audit.WithWorkers(1)); !errors.Is(err, audit.ErrHashKeyRequired) {
+		t.Fatalf("options without a key or version: got %v", err)
+	}
+
+	// WithHashKey alone defaults to keyed v3.
+	keyed := newKeyedRecorder(t, store, audit.WithHashKey(keyA))
+	recordAll(t, keyed, keyedEvent(0, "t-default"))
+	stored := store.EventsByTenant("t-default")
+	if len(stored) != 1 || stored[0].Metadata[audit.MetadataHashVersionKey] != "v3" || stored[0].Metadata[audit.MetadataHashKeyIDKey] != keyA.ID {
+		t.Fatalf("WithHashKey must record keyed v3 events, got %+v", stored)
+	}
+
+	// Explicit unkeyed versions keep working.
+	for _, v := range []audit.HashVersion{audit.HashVersionV1, audit.HashVersionV2} {
+		r, err := audit.NewRecorder(store, audit.WithHashVersion(v))
+		if err != nil {
+			t.Fatalf("explicit WithHashVersion(%d): %v", v, err)
+		}
+		r.Close()
+	}
+	// An explicit zero version is not a supported version.
+	if _, err := audit.NewRecorder(store, audit.WithHashVersion(0)); !errors.Is(err, audit.ErrUnsupportedHashVersion) {
+		t.Fatalf("explicit WithHashVersion(0): got %v", err)
+	}
+}
+
 func TestNewRecorder_HashKeyOptions(t *testing.T) {
 	store := audit.NewMemoryStore()
 	if _, err := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersionV3)); !errors.Is(err, audit.ErrMissingHashKey) {
@@ -383,7 +423,7 @@ func TestRecorder_KeyedChain(t *testing.T) {
 
 	t.Run("v2 history then v3 with key rotation", func(t *testing.T) {
 		store := audit.NewMemoryStore()
-		recordAll(t, newKeyedRecorder(t, store), keyedEvent(0, "t1"), keyedEvent(1, "t1"))
+		recordAll(t, newKeyedRecorder(t, store, audit.WithHashVersion(audit.HashVersionV2)), keyedEvent(0, "t1"), keyedEvent(1, "t1"))
 		recordAll(t, newKeyedRecorder(t, store, audit.WithHashKey(keyA)), keyedEvent(2, "t1"))
 		recordAll(t, newKeyedRecorder(t, store, audit.WithHashKey(keyB)), keyedEvent(3, "t1"))
 		events := store.EventsByTenant("t1")
@@ -570,7 +610,7 @@ func TestRecorder_KeyedChain(t *testing.T) {
 		store := audit.NewMemoryStore()
 		ev := keyedEvent(0, "t2")
 		ev.Metadata = map[string]string{audit.MetadataHashKeyIDKey: "caller-value"}
-		recordAll(t, newKeyedRecorder(t, store), ev)
+		recordAll(t, newKeyedRecorder(t, store, audit.WithHashVersion(audit.HashVersionV2)), ev)
 		got := store.EventsByTenant("t2")
 		if got[0].Metadata[audit.MetadataHashKeyIDKey] != "caller-value" {
 			t.Fatalf("v2 recorder must not drop caller metadata: %v", got[0].Metadata)

@@ -199,6 +199,9 @@ func (r *ChromiumRenderer) Render(rawHTML string, opts Options) ([]byte, error) 
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
+	if !validPageSize(opts.PageSize) {
+		return nil, fmt.Errorf("pdf: invalid page size %q: use a size name such as A4 or Letter, or dimensions such as \"210mm 297mm\"", opts.PageSize)
+	}
 	styledHTML := injectChromiumPageCSS(rawHTML, opts)
 	target, err := r.prepareTarget(ctx, tmpDir, styledHTML, opts)
 	if err != nil {
@@ -284,6 +287,12 @@ func (r *ChromiumRenderer) prepareTarget(ctx context.Context, tmpDir, styledHTML
 func (r *ChromiumRenderer) buildChromiumArgs(outPath string, target chromiumTarget, opts Options) []string {
 	args := []string{
 		"--headless=new",
+		// A fresh profile per render, inside the render's temp dir (removed with it).
+		// Without it, --headless=new uses the OS user's default profile and its
+		// process-singleton lock: concurrent renders contend on the lock, and a
+		// Chrome already running as the same user would take the URL over and
+		// ignore this render's proxy and JavaScript flags.
+		"--user-data-dir=" + filepath.Join(filepath.Dir(outPath), "chrome-profile"),
 		"--disable-gpu",
 		"--disable-extensions",
 		"--disable-background-networking",
@@ -385,9 +394,48 @@ func startSandboxServer(ctx context.Context, listen func(context.Context) (net.L
 	}, nil
 }
 
+// validPageSize reports whether size is safe to place in the CSS @page rule:
+// empty (meaning A4) or only letters, digits, dots, spaces and hyphens, so it
+// can't close the <style> element or add CSS of its own.
+func validPageSize(size string) bool {
+	for i := 0; i < len(size); i++ {
+		c := size[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == ' ' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// indexASCIIFold returns the byte index of the first ASCII case-insensitive
+// match of lowerSub (which must be lowercase ASCII) in s, or -1. Unlike
+// strings.Index on strings.ToLower(s), the index is always valid for s, even
+// when s holds characters whose lowercase form has a different byte length.
+func indexASCIIFold(s, lowerSub string) int {
+	n := len(lowerSub)
+	for i := 0; i+n <= len(s); i++ {
+		match := true
+		for j := 0; j < n; j++ {
+			c := s[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != lowerSub[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
+}
+
 func injectChromiumPageCSS(rawHTML string, opts Options) string {
 	pageSize := strings.TrimSpace(opts.PageSize)
-	if pageSize == "" {
+	if pageSize == "" || !validPageSize(pageSize) {
 		pageSize = "A4"
 	}
 	orientation := strings.ToLower(strings.TrimSpace(opts.Orientation))
@@ -404,8 +452,7 @@ func injectChromiumPageCSS(rawHTML string, opts Options) string {
 		fmt.Fprintf(&headInject, "<title>%s</title>", html.EscapeString(title))
 	}
 
-	lower := strings.ToLower(rawHTML)
-	if idx := strings.Index(lower, "</head>"); idx >= 0 {
+	if idx := indexASCIIFold(rawHTML, "</head>"); idx >= 0 {
 		return rawHTML[:idx] + headInject.String() + rawHTML[idx:]
 	}
 	return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" + headInject.String() + "</head><body>" + rawHTML + "</body></html>"

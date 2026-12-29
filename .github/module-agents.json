@@ -82,7 +82,7 @@
       ],
       "rules": [
         "100.0% statement coverage across pdf package (pdf.go, chromium.go, purego.go, templates.go)",
-        "Modern Renderer backends (ChromiumRenderer with loopback SSRF isolation and zero-dep PureGoRenderer PDF 1.4 with RenderLines, currency transliteration, and page numbers) plus N+2 deprecation window on legacy WkhtmlRenderer",
+        "Modern Renderer backends (ChromiumRenderer with loopback SSRF isolation and zero-dep PureGoRenderer PDF 1.4 with RenderLines, currency transliteration, and page numbers), with the sandboxed ChromiumRenderer as the default renderer",
         "Context cancellation enforcement and html/template auto-escaping across GSTInvoiceTemplate and ReceiptTemplate",
         "Pluggable Renderer abstraction (WithRenderer) allowing 100% deterministic unit tests without host browser binaries"
       ]

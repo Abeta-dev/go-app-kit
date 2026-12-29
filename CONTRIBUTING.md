@@ -27,7 +27,7 @@ This guide provides everything you need to get started, set up your development 
 - **golangci-lint**: Version `v1.64.0` or higher (`golangci-lint version`)
 - **make**: Standard GNU Make (`make --version`)
 - **Docker**: Required for running `./outbox/...` integration tests via testcontainers (`docker ps`)
-- **wkhtmltopdf** *(optional)*: Host binary required only if executing real PDF rendering tests without the mock generator (`wkhtmltopdf --version`)
+- **Chrome or Chromium** *(optional)*: Host binary used by the default `pdf` renderer outside tests; unit tests replace the Chromium subprocess, so it is not needed to run `go test`
 
 ### Quickstart
 1. Fork the repository on GitHub and clone your fork locally:

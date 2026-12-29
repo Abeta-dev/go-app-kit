@@ -273,7 +273,7 @@ func TestMemoryStore_And_DriverAgnosticRecorder(t *testing.T) {
 		}
 
 		// RecordAsync deep-clones before queueing so immediate caller mutation never races
-		asyncRec, err := audit.NewRecorder(store, audit.WithWorkers(2), audit.WithQueueSize(16))
+		asyncRec, err := audit.NewRecorder(store, audit.WithWorkers(2), audit.WithQueueSize(16), audit.WithHashVersion(audit.HashVersionV2))
 		if err != nil {
 			t.Fatalf("NewRecorder async clone: %v", err)
 		}
@@ -383,7 +383,7 @@ func TestMemoryStore_And_DriverAgnosticRecorder(t *testing.T) {
 
 		// LastHash failure
 		fStore := &failingAuditStore{inner: audit.NewMemoryStore(), lastHashErr: errors.New("tail lookup failed")}
-		rec, _ := audit.NewRecorder(fStore)
+		rec, _ := audit.NewRecorder(fStore, audit.WithHashVersion(audit.HashVersionV2))
 		defer rec.Close()
 		if err := rec.Record(ctx, audit.Event{Action: "X"}); err == nil || !strings.Contains(err.Error(), "failed to load tail hash") {
 			t.Fatalf("expected tail hash error, got %v", err)
@@ -488,7 +488,7 @@ func TestRecorder_PoCHardening_VersionOrderingTenantIsolation(t *testing.T) {
 
 	t.Run("rapid burst same-microsecond events maintain strict (CreatedAt, ID) ordering", func(t *testing.T) {
 		store := audit.NewMemoryStore()
-		rec, err := audit.NewRecorder(store)
+		rec, err := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersionV2))
 		if err != nil {
 			t.Fatalf("NewRecorder: %v", err)
 		}
@@ -546,7 +546,7 @@ func TestRecorder_PoCHardening_VersionOrderingTenantIsolation(t *testing.T) {
 				}
 			},
 		}
-		rec, err := audit.NewRecorder(fStore)
+		rec, err := audit.NewRecorder(fStore, audit.WithHashVersion(audit.HashVersionV2))
 		if err != nil {
 			t.Fatalf("NewRecorder: %v", err)
 		}
@@ -589,7 +589,7 @@ func TestRecorder_PoCHardening_VersionOrderingTenantIsolation(t *testing.T) {
 
 	t.Run("optional ChainLocker capability interface (locked=true and locked=false)", func(t *testing.T) {
 		lockedStore := &stubChainLockerStore{MemoryStore: audit.NewMemoryStore(), lockEnabled: true}
-		rec1, err := audit.NewRecorder(lockedStore)
+		rec1, err := audit.NewRecorder(lockedStore, audit.WithHashVersion(audit.HashVersionV2))
 		if err != nil {
 			t.Fatalf("NewRecorder locked: %v", err)
 		}
@@ -608,7 +608,7 @@ func TestRecorder_PoCHardening_VersionOrderingTenantIsolation(t *testing.T) {
 		}
 
 		unlockedStore := &stubChainLockerStore{MemoryStore: audit.NewMemoryStore(), lockEnabled: false}
-		rec2, err := audit.NewRecorder(unlockedStore)
+		rec2, err := audit.NewRecorder(unlockedStore, audit.WithHashVersion(audit.HashVersionV2))
 		if err != nil {
 			t.Fatalf("NewRecorder unlocked: %v", err)
 		}
@@ -677,12 +677,12 @@ func TestRecorder_CacheInvalidationAndPreCommitSafety(t *testing.T) {
 		backing := audit.NewMemoryStore()
 		store := &uniquePrevHashStore{inner: backing}
 
-		rec1, err := audit.NewRecorder(store)
+		rec1, err := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersionV2))
 		if err != nil {
 			t.Fatalf("NewRecorder 1: %v", err)
 		}
 		defer rec1.Close()
-		rec2, err := audit.NewRecorder(store)
+		rec2, err := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersionV2))
 		if err != nil {
 			t.Fatalf("NewRecorder 2: %v", err)
 		}
@@ -716,7 +716,7 @@ func TestRecorder_CacheInvalidationAndPreCommitSafety(t *testing.T) {
 
 	t.Run("failed LockTenant commit must not mutate recorder tail state", func(t *testing.T) {
 		store := &commitFailLockerStore{MemoryStore: audit.NewMemoryStore()}
-		rec, err := audit.NewRecorder(store)
+		rec, err := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersionV2))
 		if err != nil {
 			t.Fatalf("NewRecorder: %v", err)
 		}
@@ -756,7 +756,7 @@ func TestRecorder_CacheInvalidationAndPreCommitSafety(t *testing.T) {
 
 	t.Run("cold-start recorder clamps skewed clock against persisted LastTail coordinates", func(t *testing.T) {
 		backing := audit.NewMemoryStore()
-		rec1, _ := audit.NewRecorder(backing)
+		rec1, _ := audit.NewRecorder(backing, audit.WithHashVersion(audit.HashVersionV2))
 		defer rec1.Close()
 
 		ahead := time.Date(2026, 12, 21, 15, 0, 30, 0, time.UTC)
@@ -770,7 +770,7 @@ func TestRecorder_CacheInvalidationAndPreCommitSafety(t *testing.T) {
 		}
 
 		// Cold-start recorder 2 with clock 30s behind persisted tail
-		rec2, _ := audit.NewRecorder(backing)
+		rec2, _ := audit.NewRecorder(backing, audit.WithHashVersion(audit.HashVersionV2))
 		defer rec2.Close()
 		if err := rec2.Record(ctx, audit.Event{
 			ID:        uuid.MustParse("019b4000-0000-7000-8000-000000000001"),
@@ -797,7 +797,7 @@ func TestRecorder_CacheInvalidationAndPreCommitSafety(t *testing.T) {
 		backing := audit.NewMemoryStore()
 		failLockErr := errors.New("lock acquire failed before fn")
 		store := &unlockedErrLockerStore{MemoryStore: backing, lockErr: failLockErr}
-		rec, err := audit.NewRecorder(store)
+		rec, err := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersionV2))
 		if err != nil {
 			t.Fatalf("NewRecorder: %v", err)
 		}

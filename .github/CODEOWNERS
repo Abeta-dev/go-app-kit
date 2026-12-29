@@ -37,7 +37,7 @@
 
 # ------------------------------------------------------------------------------
 # 4. @go-app-kit-pdf-agent (skills/go-app-kit-pdf/SKILL.md)
-#    HTML-to-PDF compilation, bounded wkhtmltopdf concurrency semaphore,
+#    HTML-to-PDF compilation, bounded Chromium concurrency semaphore,
 #    Indian GST B2B tax invoice template, and payment receipt template.
 # ------------------------------------------------------------------------------
 /pdf/                   @umesh0492

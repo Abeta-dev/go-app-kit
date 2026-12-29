@@ -1502,7 +1502,7 @@
       </div>
 
       <!-- 2. pdf -->
-      <div class="feat-card" data-cat="messaging" data-keywords="pdf html invoice gst template wkhtmltopdf in-memory renderer buffer">
+      <div class="feat-card" data-cat="messaging" data-keywords="pdf html invoice gst template chromium in-memory renderer buffer">
         <div>
           <div class="feat-header">
             <div class="feat-title-group">
@@ -1523,7 +1523,7 @@
             <li><strong>Headless Chromium Backend:</strong> <code>NewChromiumRenderer</code> drives modern <code>--headless=new --print-to-pdf</code> with loopback HTTP SSRF isolation and CSS <code>@page</code> injection.</li>
             <li><strong>Zero-Dep Pure-Go PDF 1.4:</strong> <code>NewPureGoRenderer</code> compiles HTML or plain-text lines (<code>RenderLines</code>) with linear tag-boundary HTML stripping, currency transliteration (<code>₹</code>/<code>€</code>/<code>£</code>), <code>"Page N of M"</code> footers (<code>WithPureGoPageNumbers</code>), and input/page DoS bounds (<code>ErrPureGoLimitExceeded</code>).</li>
             <li><strong>Embedded GST Invoice:</strong> Compliant with Indian GST rules: Supplier/Buyer GSTINs, HSN/SAC codes, CGST/SGST/IGST breakdown.</li>
-            <li><strong>Bounded Subprocess Concurrency:</strong> Instance semaphores prevent resource exhaustion; legacy <code>WkhtmlRenderer</code> deprecated under N+2 contract (remove in <code>&gt;= v0.10.0</code>).</li>
+            <li><strong>Bounded Subprocess Concurrency:</strong> Instance semaphores prevent resource exhaustion; the sandboxed <code>ChromiumRenderer</code> is the default and the legacy <code>WkhtmlRenderer</code> was removed.</li>
           </ul>
         </div>
         <div class="feat-action">
@@ -1583,7 +1583,7 @@
           </p>
           <ul class="feat-highlights">
             <li><strong>Driver-Agnostic &amp; PostgreSQL Adapter:</strong> Pluggable <code>audit.Store</code>, <code>NewMemoryStore</code>, <code>NewRecorder</code>, and dedicated range-partitioned <code>audit/pgstore.NewRecorder</code> with cold-start tail hydration and commit-after-persist safety.</li>
-            <li><strong>Collision-Free SHA-256 V2 &amp; Keyed HMAC-SHA256 V3 Hash Chaining:</strong> <code>ComputeHashV2</code>/<code>VerifyChainV2</code> and opt-in keyed <code>HashVersionV3</code> (<code>WithHashKey</code>, <code>ComputeHashV3</code>, <code>VerifyChainV3</code>, <code>VerifyChainAcrossEpochsWithKeys</code> with multi-key rotation) use domain-separated length-prefixed framing and canonical JSON alongside v1 compatibility.</li>
+            <li><strong>Collision-Free SHA-256 V2 &amp; Keyed HMAC-SHA256 V3 Hash Chaining:</strong> <code>ComputeHashV2</code>/<code>VerifyChainV2</code> and keyed <code>HashVersionV3</code>, required by default (<code>WithHashKey</code>, or an explicit <code>WithHashVersion</code> to keep v2; <code>ComputeHashV3</code>, <code>VerifyChainV3</code>, <code>VerifyChainAcrossEpochsWithKeys</code> with multi-key rotation) use domain-separated length-prefixed framing and canonical JSON alongside v1 compatibility.</li>
             <li><strong>JSON State Diffing &amp; Context Extraction:</strong> <code>ComputeDiff</code> captures before/after deltas while automatically extracting Actor identity, IP address, and comments from context.</li>
             <li><strong>Asynchronous Ingestion:</strong> Decoupled queue prevents slow audit queries from slowing down business transactions.</li>
           </ul>
@@ -2205,7 +2205,7 @@ func main() {
 	_ = tx.Commit(ctx)
 
 	// 5. Asynchronous audit & multi-channel notification dispatch
-	recorder, _ := auditpg.NewRecorder(auditpg.Config{DB: pool})
+	recorder, _ := auditpg.NewRecorder(auditpg.Config{DB: pool}, audit.WithHashKey(auditHashKey)) // audit.HashKey loaded from a secret manager
 	_ = recorder.RecordAsync(audit.NewEvent(ctx, "INVOICE_CREATED", "Invoice", "INV-2026-001", nil, map[string]any{"total_paise": total.Paise()}))
 
 	broker := notifications.NewBroker(notifications.DefaultConfig())
@@ -2390,7 +2390,7 @@ func main() {
 		DB:        pool,
 		Workers:   4,
 		QueueSize: 500,
-	})
+	}, audit.WithHashKey(audit.HashKey{ID: "audit-2027-01", Secret: auditKey})) // required: keyed HMAC-SHA256 v3 chain
 	defer recorder.Close()
 
 	// 2. Calculate field-level state diff (Old vs New)
@@ -2589,7 +2589,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>pdf</code></strong></td>
-            <td>HTML-to-PDF compilation (headless Chromium, zero-dep pure-Go PDF 1.4, legacy wkhtmltopdf) &amp; embedded GST templates</td>
+            <td>HTML-to-PDF compilation (sandboxed headless Chromium by default, zero-dep pure-Go PDF 1.4) &amp; embedded GST templates</td>
             <td>Pluggable / Pure Go / Chromium</td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>

@@ -113,4 +113,7 @@ func TestNewRecorder_KeyedV3ChainRoundTrip(t *testing.T) {
 	if _, err := pgstore.NewRecorder(pgstore.Config{DB: db, HashVersion: audit.HashVersionV3}); !errors.Is(err, audit.ErrMissingHashKey) {
 		t.Fatalf("Config.HashVersion v3 without a key: %v", err)
 	}
+	if _, err := pgstore.NewRecorder(pgstore.Config{DB: db}); !errors.Is(err, audit.ErrHashKeyRequired) {
+		t.Fatalf("Config without HashVersion or WithHashKey must fail closed: %v", err)
+	}
 }
