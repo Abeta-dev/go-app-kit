@@ -10,8 +10,6 @@ import (
 	"os"
 	"strings"
 	"testing"
-
-	wkhtml "github.com/SebastiaanKlippert/go-wkhtmltopdf"
 )
 
 // fakeChromium records the args of one Chromium invocation, writes a valid PDF, and lets the
@@ -232,37 +230,63 @@ func TestChromiumRenderer_LocalFileModeStillBlocksNetwork(t *testing.T) {
 	}
 }
 
-func TestWkhtmlRenderer_SandboxFlags(t *testing.T) { //nolint:paralleltest // swaps package-level factories
-	var page []string
-	reset := SetGeneratorFactoryForTesting(func(Options) (pdfGenerator, error) {
-		return &MockPDFGenerator{AddPageFunc: func(p *wkhtml.PageReader) { page = p.Args() }}, nil
+func TestGenerate_DefaultRendererIsSandboxedChromium(t *testing.T) { //nolint:paralleltest // swaps the package-level default renderer factory
+	var built []*ChromiumRenderer
+	var captured *[]string
+	var blockedStatus int
+	reset := SetDefaultRendererFactoryForTesting(func(maxConcurrency int) Renderer {
+		r, args := fakeChromium(t, func(target, proxyAddr string) {
+			if proxyAddr == "" {
+				return
+			}
+			code, err := proxiedGet(t, proxyAddr, "http://169.254.169.254/latest/meta-data/")
+			if err != nil {
+				t.Errorf("proxied metadata fetch: %v", err)
+			}
+			blockedStatus = code
+		})
+		if maxConcurrency != DefaultMaxConcurrency {
+			t.Errorf("expected DefaultMaxConcurrency, got %d", maxConcurrency)
+		}
+		built = append(built, r)
+		captured = args
+		return r
 	})
 	defer reset()
 
-	r := NewWkhtmlRenderer(1)
-	if _, err := r.Render("<p>x</p>", DefaultOptions()); err != nil {
-		t.Fatalf("Render: %v", err)
+	buf, err := Generate("<p>untrusted <img src=\"http://169.254.169.254/\"></p>")
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
 	}
-	joined := strings.Join(page, " ")
-	if !strings.Contains(joined, "--disable-javascript") || !strings.Contains(joined, "--proxy http://127.0.0.1:") {
-		t.Fatalf("expected javascript disabled and sandbox proxy, got %q", joined)
+	if !strings.HasPrefix(buf.String(), "%PDF-") {
+		t.Fatalf("expected PDF bytes, got %q", buf.String())
+	}
+	if len(built) != 1 || built[0].maxConcurrency != DefaultMaxConcurrency {
+		t.Fatalf("expected one default ChromiumRenderer with DefaultMaxConcurrency, got %+v", built)
+	}
+	args := *captured
+	if !hasArgPrefix(args, "--proxy-server=http://127.0.0.1:") || !hasArg(args, "--proxy-bypass-list=<-loopback>") ||
+		!hasArg(args, "--blink-settings=scriptEnabled=false") || hasArg(args, "--allow-file-access-from-files") {
+		t.Fatalf("default renderer must block network, JavaScript and local files, got %q", args)
+	}
+	if blockedStatus != http.StatusForbidden {
+		t.Fatalf("default renderer proxy must refuse metadata fetches with 403, got %d", blockedStatus)
 	}
 
-	opts := DefaultOptions()
-	WithNetworkAccess(true)(&opts)
-	WithJavaScript(true)(&opts)
-	if _, err := r.Render("<p>x</p>", opts); err != nil {
-		t.Fatalf("Render opt-in: %v", err)
+	// The default renderer is shared across calls, so its concurrency bound holds process-wide.
+	if _, err := Generate("<p>again</p>"); err != nil {
+		t.Fatalf("Generate again: %v", err)
 	}
-	joined = strings.Join(page, " ")
-	if strings.Contains(joined, "--disable-javascript") || strings.Contains(joined, "--proxy") {
-		t.Fatalf("expected no sandbox flags with opt-in, got %q", joined)
+	if len(built) != 1 {
+		t.Fatalf("expected the default renderer to be reused, built %d", len(built))
 	}
 
-	simErr := errors.New("listen failed")
-	restore := SetWkhtmlListenLoopbackForTesting(func(context.Context) (net.Listener, error) { return nil, simErr })
-	defer restore()
-	if _, err := r.Render("<p>x</p>", DefaultOptions()); !errors.Is(err, simErr) {
-		t.Fatalf("expected listen error, got %v", err)
+	// Opting in removes the sandbox flags.
+	if _, err := Generate("<p>trusted</p>", WithNetworkAccess(true), WithJavaScript(true)); err != nil {
+		t.Fatalf("Generate opt-in: %v", err)
+	}
+	args = *captured
+	if hasArgPrefix(args, "--proxy-server=") || hasArg(args, "--blink-settings=scriptEnabled=false") {
+		t.Fatalf("expected no sandbox flags with opt-in, got %q", args)
 	}
 }

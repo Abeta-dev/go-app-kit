@@ -33,6 +33,12 @@ const (
 var (
 	// ErrMissingHashKey is returned when HashVersionV3 is selected or verified without a HashKey.
 	ErrMissingHashKey = errors.New("audit: hash key is required for HashVersionV3")
+	// ErrHashKeyRequired is returned by NewRecorder (and audit/pgstore.NewRecorder)
+	// when neither WithHashKey nor an explicit WithHashVersion is supplied. Keyed
+	// HashVersionV3 chains are the default; an unkeyed chain must be chosen
+	// explicitly with WithHashVersion(HashVersionV2). It wraps ErrMissingHashKey,
+	// so errors.Is(err, ErrMissingHashKey) also reports true.
+	ErrHashKeyRequired = fmt.Errorf("%w: pass WithHashKey for a keyed HashVersionV3 chain, or WithHashVersion(HashVersionV2) to keep the unkeyed chain", ErrMissingHashKey)
 	// ErrInvalidHashKey is returned for a HashKey whose ID is empty, too long or
 	// non-printable, or whose Secret is shorter than MinHashKeySize or all zeros.
 	ErrInvalidHashKey = errors.New("audit: invalid hash key")

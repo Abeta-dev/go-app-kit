@@ -371,7 +371,7 @@ func TestIntegrationAuditChain(t *testing.T) {
 	if h, err := store.LastHash(ctx, "tenant"); err != nil || h != "" {
 		t.Fatalf("empty tail: %q %v", h, err)
 	}
-	rec, err := audit.NewRecorder(store)
+	rec, err := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersionV2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +425,7 @@ func TestIntegrationAuditChain(t *testing.T) {
 		t.Fatal("tenants are isolated")
 	}
 	// A fresh recorder resumes the chain from the persisted tail.
-	rec2, _ := audit.NewRecorder(store)
+	rec2, _ := audit.NewRecorder(store, audit.WithHashVersion(audit.HashVersionV2))
 	defer rec2.Close()
 	if err := rec2.Record(ctx, audit.Event{TenantID: "tenant", Actor: audit.Actor{ID: "u"}, Action: "X", EntityType: "doc", EntityID: "d"}); err != nil {
 		t.Fatal(err)

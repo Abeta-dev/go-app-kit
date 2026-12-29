@@ -1,6 +1,6 @@
 // Package pdf provides in-memory HTML-to-PDF compilation via pluggable Renderers
-// (headless Chromium, zero-dependency pure-Go PDF 1.4, and legacy wkhtmltopdf)
-// with production-ready options, template helpers, and document templates.
+// (sandboxed headless Chromium by default, or the zero-dependency pure-Go PDF 1.4
+// renderer) with production-ready options, template helpers, and document templates.
 package pdf
 
 import (
@@ -9,188 +9,72 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
-	"net"
 	"strings"
 	"sync"
-
-	wkhtml "github.com/SebastiaanKlippert/go-wkhtmltopdf"
 )
 
 // ErrNoRendererAvailable is returned when no PDF rendering engine is available
 // on the host system and no custom Renderer has been configured.
-var ErrNoRendererAvailable = errors.New("pdf: no renderer available: wkhtmltopdf not found in PATH and no custom Renderer configured")
+var ErrNoRendererAvailable = errors.New("pdf: no renderer available: chromium or chrome not found (set CHROMIUM_PATH, or pass WithRenderer, e.g. NewPureGoRenderer())")
 
 // Renderer defines an abstract interface for compiling HTML into PDF bytes.
-// This decouples document compilation from any specific engine (e.g. wkhtmltopdf, headless Chrome, Gotenberg, or test mocks).
+// This decouples document compilation from any specific engine (e.g. headless Chrome, Gotenberg, the pure-Go renderer, or test mocks).
 type Renderer interface {
 	Render(html string, opts Options) ([]byte, error)
 }
 
-// DefaultMaxConcurrency is the default upper bound for simultaneous wkhtmltopdf subprocesses.
+// DefaultMaxConcurrency is the default upper bound for simultaneous renders (headless Chromium processes).
 const DefaultMaxConcurrency = 10
 
-// WkhtmlRenderer is the legacy Renderer implementation backed by wkhtmltopdf.
-// Concurrency is bounded per renderer instance via an encapsulated semaphore channel.
-// Unless Options.EnableNetworkAccess is set, wkhtmltopdf is pointed at a loopback proxy that
-// refuses every request, and JavaScript is disabled unless Options.EnableJavaScript is set.
-//
-// Deprecated: Since v0.8.0 (remove in >= v0.10.0). Use ChromiumRenderer or PureGoRenderer instead.
-type WkhtmlRenderer struct {
-	Semaphore chan struct{}
-	sem       chan struct{}
-	semOnce   sync.Once
-}
-
-// NewWkhtmlRenderer constructs a WkhtmlRenderer with an encapsulated semaphore of capacity maxConcurrency.
-// If maxConcurrency <= 0, DefaultMaxConcurrency (10) is used.
-//
-// Deprecated: Since v0.8.0 (remove in >= v0.10.0). Use NewChromiumRenderer or NewPureGoRenderer instead.
-func NewWkhtmlRenderer(maxConcurrency ...int) *WkhtmlRenderer {
-	limit := DefaultMaxConcurrency
-	if len(maxConcurrency) > 0 && maxConcurrency[0] > 0 {
-		limit = maxConcurrency[0]
-	}
-	r := &WkhtmlRenderer{
-		sem: make(chan struct{}, limit),
-	}
-	r.semOnce.Do(func() {})
-	return r
-}
-
-func (w *WkhtmlRenderer) getSemaphore(opts Options) chan struct{} {
-	if w.Semaphore != nil {
-		return w.Semaphore
-	}
-	if opts.Semaphore != nil {
-		return opts.Semaphore
-	}
-	if w.sem != nil {
-		return w.sem
-	}
-	w.semOnce.Do(func() {
-		limit := opts.MaxConcurrency
-		if limit <= 0 {
-			limit = DefaultMaxConcurrency
-		}
-		w.sem = make(chan struct{}, limit)
-	})
-	return w.sem
-}
-
-type pdfGenerator interface {
-	AddPage(*wkhtml.PageReader)
-	Create() error
-	Bytes() []byte
-}
-
-type wkhtmlGenerator struct {
-	*wkhtml.PDFGenerator
-}
-
-func (w *wkhtmlGenerator) AddPage(p *wkhtml.PageReader) {
-	w.PDFGenerator.AddPage(p)
-}
-
-func (w *wkhtmlGenerator) Create() error {
-	return w.PDFGenerator.Create()
-}
-
-func (w *wkhtmlGenerator) CreateContext(ctx context.Context) error {
-	return w.PDFGenerator.CreateContext(ctx)
-}
-
-func (w *wkhtmlGenerator) Bytes() []byte {
-	return w.PDFGenerator.Bytes()
-}
+// maxDefaultConcurrency caps the concurrency of the shared default renderers,
+// and so the number of them Generate keeps (one per distinct value up to the cap).
+const maxDefaultConcurrency = 64
 
 var (
-	generatorFactoryMu sync.RWMutex
-	generatorFactory   = defaultGenerator
-
-	// wkhtmlListenLoopback opens the loopback listener for the wkhtmltopdf sandbox proxy.
-	// Guarded by generatorFactoryMu.
-	wkhtmlListenLoopback = listenLoopback
+	defaultRenderersMu sync.Mutex
+	// defaultRenderers holds one shared default renderer per Options.MaxConcurrency value,
+	// so the concurrency bound applies across Generate calls. Guarded by defaultRenderersMu.
+	defaultRenderers = map[int]Renderer{}
+	// newDefaultRenderer builds the default renderer used when no WithRenderer option is given.
+	// Guarded by defaultRenderersMu.
+	newDefaultRenderer = func(maxConcurrency int) Renderer {
+		return NewChromiumRenderer(WithChromiumMaxConcurrency(maxConcurrency))
+	}
 )
 
-func getGeneratorFactory() func(opts Options) (pdfGenerator, error) {
-	generatorFactoryMu.RLock()
-	defer generatorFactoryMu.RUnlock()
-	return generatorFactory
-}
-
-func getWkhtmlListenLoopback() func(context.Context) (net.Listener, error) {
-	generatorFactoryMu.RLock()
-	defer generatorFactoryMu.RUnlock()
-	return wkhtmlListenLoopback
-}
-
-// Render compiles HTML into PDF bytes using wkhtmltopdf with concurrency bounding and context cancellation.
-func (w *WkhtmlRenderer) Render(html string, opts Options) ([]byte, error) {
-	ctx := opts.Context
-	if ctx == nil {
-		ctx = context.Background()
+// defaultRendererFor returns the shared sandboxed ChromiumRenderer for maxConcurrency
+// (DefaultMaxConcurrency when maxConcurrency <= 0), creating it on first use.
+func defaultRendererFor(maxConcurrency int) Renderer {
+	if maxConcurrency <= 0 {
+		maxConcurrency = DefaultMaxConcurrency
 	}
-
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	// Values above maxDefaultConcurrency share one pool, so the cache holds at
+	// most maxDefaultConcurrency renderers however many distinct values callers pass.
+	if maxConcurrency > maxDefaultConcurrency {
+		maxConcurrency = maxDefaultConcurrency
 	}
-
-	sem := w.getSemaphore(opts)
-
-	select {
-	case sem <- struct{}{}:
-		defer func() { <-sem }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	defaultRenderersMu.Lock()
+	defer defaultRenderersMu.Unlock()
+	r, ok := defaultRenderers[maxConcurrency]
+	if !ok {
+		r = newDefaultRenderer(maxConcurrency)
+		defaultRenderers[maxConcurrency] = r
 	}
-
-	factory := getGeneratorFactory()
-	pdfg, err := factory(opts)
-	if err != nil {
-		return nil, err
-	}
-
-	page := wkhtml.NewPageReader(bytes.NewBufferString(html))
-	page.EnableLocalFileAccess.Set(opts.EnableLocalFileAccess)
-	page.Encoding.Set("UTF-8")
-	if !opts.EnableJavaScript {
-		page.DisableJavascript.Set(true)
-	}
-	if !opts.EnableNetworkAccess {
-		proxy, proxyErr := startSandboxServer(ctx, getWkhtmlListenLoopback(), false, "", "")
-		if proxyErr != nil {
-			return nil, fmt.Errorf("pdf: failed to start loopback sandbox proxy: %w", proxyErr)
-		}
-		defer proxy.stop()
-		page.Proxy.Set("http://" + proxy.addr)
-	}
-
-	pdfg.AddPage(page)
-
-	if cp, ok := pdfg.(interface{ CreateContext(context.Context) error }); ok {
-		err = cp.CreateContext(ctx)
-	} else {
-		err = pdfg.Create()
-	}
-	if err != nil {
-		return nil, fmt.Errorf("failed to render pdf: %w", err)
-	}
-
-	return pdfg.Bytes(), nil
+	return r
 }
 
 // Options configures PDF rendering properties.
 type Options struct {
 	PageSize              string // "A4", "Letter", etc. (Default: "A4")
 	Orientation           string // "Portrait", "Landscape" (Default: "Portrait")
-	DPI                   uint   // DPI resolution (Default: 300)
+	DPI                   uint   // DPI resolution (Default: 300). Neither built-in renderer uses it (Chromium prints vector PDF; the pure-Go renderer is vector too); only a custom WithRenderer engine may
 	MarginTop             uint   // Margins in mm (Default: 10)
 	MarginBottom          uint   // Margins in mm (Default: 10)
 	MarginLeft            uint   // Margins in mm (Default: 10)
 	MarginRight           uint   // Margins in mm (Default: 10)
 	Title                 string // Document title
 	EnableLocalFileAccess bool   // Default: false (prevents file:/// exfiltration)
-	MaxConcurrency        int    // Max simultaneous wkhtmltopdf executions (Default: 10)
+	MaxConcurrency        int    // Max simultaneous renders by the default Chromium renderer (Default: 10)
 	Context               context.Context
 	Semaphore             chan struct{}
 	renderer              Renderer
@@ -233,7 +117,10 @@ func WithContext(ctx context.Context) Option {
 	}
 }
 
-// WithMaxConcurrency bounds the maximum number of simultaneous wkhtmltopdf processes (default: 10).
+// WithMaxConcurrency bounds the maximum number of simultaneous headless Chromium processes
+// started by the default renderer (default: 10, at most 64). Generate keeps one shared default
+// renderer, with its own pool, per distinct value, so the bound applies across calls with the
+// same value; values above 64 share the 64 pool. Ignored when WithRenderer is set.
 func WithMaxConcurrency(n int) Option {
 	return func(o *Options) {
 		if n > 0 {
@@ -269,7 +156,8 @@ func WithMargins(top, bottom, left, right uint) Option {
 	}
 }
 
-// WithDPI sets rendering DPI.
+// WithDPI sets rendering DPI for renderers that use it. Neither built-in renderer
+// (ChromiumRenderer, PureGoRenderer) does; set it only with WithRenderer and an engine that honours DPI.
 func WithDPI(dpi uint) Option {
 	return func(o *Options) { o.DPI = dpi }
 }
@@ -297,48 +185,31 @@ func WithJavaScript(enable bool) Option {
 	return func(o *Options) { o.EnableJavaScript = enable }
 }
 
-// WithRenderer configures a custom PDF rendering engine (e.g. headless Chrome, Gotenberg, or mock).
+// WithRenderer configures a custom PDF rendering engine (e.g. a configured ChromiumRenderer,
+// PureGoRenderer, Gotenberg, or a mock) instead of the default sandboxed ChromiumRenderer.
 func WithRenderer(r Renderer) Option {
 	return func(o *Options) {
 		o.renderer = r
 	}
 }
 
-// defaultGenerator is the unexported default constructor for wkhtml.PDFGenerator.
-func defaultGenerator(opts Options) (pdfGenerator, error) {
-	g, err := wkhtml.NewPDFGenerator()
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrNoRendererAvailable, err)
-	}
-	g.Dpi.Set(opts.DPI)
-	g.PageSize.Set(opts.PageSize)
-	g.Orientation.Set(opts.Orientation)
-	g.MarginTop.Set(opts.MarginTop)
-	g.MarginBottom.Set(opts.MarginBottom)
-	g.MarginLeft.Set(opts.MarginLeft)
-	g.MarginRight.Set(opts.MarginRight)
-	if opts.Title != "" {
-		g.Title.Set(opts.Title)
-	}
-	return &wkhtmlGenerator{PDFGenerator: g}, nil
-}
-
-var defaultRenderer = NewWkhtmlRenderer(DefaultMaxConcurrency)
-
 // Generate accepts a raw HTML string and optional configurations, compiling it into a PDF bytes buffer.
+//
+// Without WithRenderer it uses a shared sandboxed ChromiumRenderer: network fetches go to a
+// loopback proxy that refuses them and JavaScript is off unless WithNetworkAccess or
+// WithJavaScript opt in. When no Chrome/Chromium binary is found it fails with
+// ErrNoRendererAvailable; pass WithRenderer(NewPureGoRenderer()) for hosts without Chromium.
 func Generate(html string, opts ...Option) (*bytes.Buffer, error) {
 	config := DefaultOptions()
 	for _, opt := range opts {
-		opt(&config)
+		if opt != nil {
+			opt(&config)
+		}
 	}
 
 	renderer := config.renderer
 	if renderer == nil {
-		if config.MaxConcurrency > 0 && config.MaxConcurrency != DefaultMaxConcurrency {
-			renderer = NewWkhtmlRenderer(config.MaxConcurrency)
-		} else {
-			renderer = defaultRenderer
-		}
+		renderer = defaultRendererFor(config.MaxConcurrency)
 	}
 
 	data, err := renderer.Render(html, config)

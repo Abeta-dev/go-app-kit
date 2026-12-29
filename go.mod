@@ -3,7 +3,6 @@ module github.com/abeta-dev/go-app-kit
 go 1.26.0
 
 require (
-	github.com/SebastiaanKlippert/go-wkhtmltopdf v1.9.4
 	github.com/abeta-dev/go-fintech-india v0.17.0
 	github.com/abeta-dev/go-libs v0.24.0
 	github.com/andybalholm/brotli v1.3.0

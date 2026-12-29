@@ -78,6 +78,7 @@ package main
 import (
     "context"
     "fmt"
+    "log"
     "os"
 
     "github.com/jackc/pgx/v5/pgxpool"
@@ -94,7 +95,15 @@ func main() {
     defer pool.Close()
 
     // 1. Initialize infrastructure modules
-    auditRecorder, _ := auditpg.NewRecorder(auditpg.Config{DB: pool, Workers: 2, QueueSize: 100})
+    // A hash key is required (kept outside the database, >= 32 bytes).
+    auditKey := []byte(os.Getenv("AUDIT_HASH_KEY"))
+    auditRecorder, err := auditpg.NewRecorder(
+        auditpg.Config{DB: pool, Workers: 2, QueueSize: 100},
+        audit.WithHashKey(audit.HashKey{ID: "audit-2027-01", Secret: auditKey}),
+    )
+    if err != nil {
+        log.Fatalf("audit recorder: %v", err)
+    }
     defer auditRecorder.Close()
 
     outboxStore, _ := outboxpg.NewStore(pool)

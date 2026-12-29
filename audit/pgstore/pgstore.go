@@ -331,10 +331,15 @@ type Config struct {
 	Logger              *slog.Logger
 	QueueFullPolicy     audit.QueueFullPolicy
 	SyncFallbackTimeout time.Duration
-	HashVersion         audit.HashVersion
+	// HashVersion, when non-zero, is passed to audit.WithHashVersion. Leave it zero and pass
+	// audit.WithHashKey in opts for a keyed HashVersionV3 chain; with neither, NewRecorder
+	// fails with audit.ErrHashKeyRequired. Set audit.HashVersionV2 to keep an unkeyed chain.
+	HashVersion audit.HashVersion
 }
 
 // NewRecorder constructs a PostgreSQL Store and wraps it in a driver-agnostic audit.Recorder.
+// Pass audit.WithHashKey in opts (recommended) or set Config.HashVersion explicitly;
+// otherwise it fails closed with audit.ErrHashKeyRequired.
 func NewRecorder(cfg Config, opts ...audit.RecorderOption) (audit.Recorder, error) {
 	var storeOpts []Option
 	if cfg.TableName != "" {
