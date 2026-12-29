@@ -13,6 +13,7 @@ Apply the DDL migrations in order before starting the PostgreSQL outbox store (`
 - `outbox/ddl/001_outbox_events.sql` — Creates `outbox_events` with `lease_token UUID`, `locked_until TIMESTAMPTZ`, `retry_count`, and `status` (`PENDING`, `PROCESSING`, `PUBLISHED`, `DEAD_LETTER`).
 - `outbox/ddl/002_outbox_concurrency_index.sql` — Creates composite partial index `idx_outbox_poll` for contention-free `SKIP LOCKED` polling and `idx_outbox_aggregate` for entity history lookups.
 - `outbox/ddl/003_outbox_dedupe_key.sql` *(optional)* — Adds `dedupe_key TEXT` and partial unique index `idx_outbox_pending_dedupe_key` when enabling `pgstore.WithDedupeKeySupport(true)`.
+- `outbox/ddl/004_outbox_published_prune_index.sql` — Creates partial index `idx_outbox_published_prune ON outbox_events (published_at) WHERE status = 'PUBLISHED'` so `PrunePublished` batches read the index instead of scanning every published row.
 
 > **Driver-Agnostic Ports**: Core `outbox` is `pgx`-free and defines driver-agnostic `RelayStore`, `Enqueuer`, optional `Rescheduler`, and `NewMemoryStore()` so MongoDB, SQLite, or custom backends plug in cleanly. For PostgreSQL, use `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore` (legacy `outbox.NewPGStore` / `DBOperator` / `Store` were removed in `v0.18.0`).
 
@@ -98,6 +99,21 @@ go func() {
 		log.Printf("outbox relay stopped with error: %v", err)
 	}
 }()
+```
+
+---
+
+### Retention (`PrunePublished`)
+
+Published rows are kept until deleted. After applying `ddl/004_outbox_published_prune_index.sql`, call `store.PrunePublished(ctx, retention, limit)` from a scheduled job and repeat while it returns `limit` (`limit <= 0` means 10,000). A non-positive retention returns `pgstore.ErrInvalidRetention`.
+
+```go
+for {
+	n, err := store.PrunePublished(ctx, 7*24*time.Hour, 10_000)
+	if err != nil || n < 10_000 {
+		break
+	}
+}
 ```
 
 ---

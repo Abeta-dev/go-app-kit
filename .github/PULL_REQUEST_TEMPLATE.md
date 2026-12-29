@@ -22,7 +22,7 @@
 - [ ] `linkpreview` (SSRF-hardened OpenGraph/HTML link metadata fetcher atop `go-libs/urlguard`)
 - [ ] `lgtmclient` (SSRF-hardened LGTM stack health prober, PromQL/LogQL/Alertmanager query client & host metrics reader)
 - [ ] `upload` (Staged secure upload pipeline with `go-libs/fileguard`, R2-safe presigning, AV scanning & fail-closed legal-hold GC)
-- [ ] `privacy` (DPDP/GDPR data portability exporter with secret-leak audit guard & fail-closed legal-hold erasure orchestrator)
+- [ ] `privacy` (data-subject exporter for GDPR portability & DPDP access, with secret-leak audit guard & fail-closed legal-hold erasure orchestrator)
 - [ ] `examples/invoice_service` (End-to-end reference service)
 - [ ] `docs/` · `skills/` · `.github/workflows/` · `scripts/`
 

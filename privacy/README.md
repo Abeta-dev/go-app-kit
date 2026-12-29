@@ -1,6 +1,8 @@
 # `privacy`
 
-DPDP and GDPR data-subject portability exporter with fail-closed secret-leak detection and legal-hold-aware, ordered idempotent erasure orchestration.
+Data-subject export (GDPR Article 20 portability) with fail-closed secret-leak detection, and legal-hold-aware, ordered idempotent erasure orchestration.
+
+The DPDP Act 2023 has no portability right. Under it, use the export to answer a data principal's request for a summary of the personal data you process (section 11) and the erasure orchestrator for correction and erasure requests (section 12). Grievance redressal (section 13) and nomination (section 14) are outside this package.
 
 ---
 

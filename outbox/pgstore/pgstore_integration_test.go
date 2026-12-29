@@ -102,7 +102,7 @@ func getTestPGXPool(t *testing.T) *pgxpool.Pool {
 			return
 		}
 
-		// Apply DDL schemas: 001_outbox_events.sql and 002_outbox_concurrency_index.sql
+		// Apply DDL schemas: 001_outbox_events.sql, 002_outbox_concurrency_index.sql and 004_outbox_published_prune_index.sql
 		if _, err := pool.Exec(ctx, readDDL(t, "001_outbox_events.sql")); err != nil {
 			pool.Close()
 			poolInitErr = fmt.Errorf("failed to apply 001_outbox_events.sql: %w", err)
@@ -112,6 +112,14 @@ func getTestPGXPool(t *testing.T) *pgxpool.Pool {
 			pool.Close()
 			poolInitErr = fmt.Errorf("failed to apply 002_outbox_concurrency_index.sql: %w", err)
 			return
+		}
+		// 004 is applied twice to prove it is idempotent.
+		for range 2 {
+			if _, err := pool.Exec(ctx, readDDL(t, "004_outbox_published_prune_index.sql")); err != nil {
+				pool.Close()
+				poolInitErr = fmt.Errorf("failed to apply 004_outbox_published_prune_index.sql: %w", err)
+				return
+			}
 		}
 
 		sharedTestPool = pool
@@ -508,4 +516,67 @@ func TestOutbox_Postgres_SimpleProtocol_JSONBPayload(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	assert.JSONEq(t, `{"amount":4200,"currency":"INR"}`, string(events[0].Payload))
+}
+
+// PrunePublished deletes only PUBLISHED rows older than the retention, in
+// batches, and the planner can serve it from idx_outbox_published_prune.
+func TestOutbox_Postgres_PrunePublished(t *testing.T) {
+	pool := getTestPGXPool(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	resetOutboxTable(t, ctx, pool)
+
+	store, err := outboxpg.NewStore(pool)
+	require.NoError(t, err)
+
+	insert := func(status string, publishedAgo time.Duration) {
+		t.Helper()
+		var publishedAt any
+		if publishedAgo > 0 {
+			publishedAt = time.Now().Add(-publishedAgo)
+		}
+		_, err := pool.Exec(ctx, `INSERT INTO outbox_events (aggregate_type, aggregate_id, event_type, payload, status, published_at)
+			VALUES ('Order', $1, 'OrderPlaced', '{}'::jsonb, $2, $3)`, uuid.NewString(), status, publishedAt)
+		require.NoError(t, err)
+	}
+	for range 3 {
+		insert("PUBLISHED", 48*time.Hour)
+	}
+	insert("PUBLISHED", time.Minute)
+	insert("PENDING", 0)
+	insert("DEAD_LETTER", 0)
+
+	n, err := store.PrunePublished(ctx, 24*time.Hour, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), n)
+	n, err = store.PrunePublished(ctx, 24*time.Hour, 2)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), n)
+	n, err = store.PrunePublished(ctx, 24*time.Hour, 2)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+
+	var remaining int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox_events`).Scan(&remaining))
+	assert.Equal(t, 3, remaining, "recent PUBLISHED, PENDING and DEAD_LETTER rows are kept")
+
+	conn, err := pool.Acquire(ctx)
+	require.NoError(t, err)
+	defer conn.Release()
+	_, err = conn.Exec(ctx, `SET enable_seqscan = off`)
+	require.NoError(t, err)
+	defer func() { _, _ = conn.Exec(context.Background(), `RESET enable_seqscan`) }()
+	var plan string
+	rows, err := conn.Query(ctx, `EXPLAIN SELECT id FROM outbox_events
+		WHERE status = 'PUBLISHED' AND published_at < NOW() - make_interval(secs => 86400)
+		ORDER BY published_at LIMIT 10`)
+	require.NoError(t, err)
+	for rows.Next() {
+		var line string
+		require.NoError(t, rows.Scan(&line))
+		plan += line + "\n"
+	}
+	require.NoError(t, rows.Err())
+	assert.Contains(t, plan, "idx_outbox_published_prune")
 }

@@ -1198,7 +1198,7 @@
       </div>
       <h1>Enterprise Domain Acceleration with Uncompromising Engineering Rigor</h1>
       <p class="hero-sub">
-        High-velocity business capabilities: transactional outbox with SKIP LOCKED, multi-channel notifications, PDF tax invoices, partitioned audit trails, streaming CSV export, staged CSV migration FSM, zero-leak object storage with presigned URLs, lease-fenced periodic job scheduling, ClamAV malware scanning, SSRF-hardened link previews, LGTM stack health &amp; telemetry queries, staged secure upload pipelines, DPDP/GDPR portability &amp; erasure, and companion statutory integration (<a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline;">go-fintech-india</a>).
+        High-velocity business capabilities: transactional outbox with SKIP LOCKED, multi-channel notifications, PDF tax invoices, partitioned audit trails, streaming CSV export, staged CSV migration FSM, zero-leak object storage with presigned URLs, lease-fenced periodic job scheduling, ClamAV malware scanning, SSRF-hardened link previews, LGTM stack health &amp; telemetry queries, staged secure upload pipelines, data-subject export (GDPR portability, DPDP access) &amp; erasure, and companion statutory integration (<a href="https://github.com/abeta-dev/go-fintech-india" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline;">go-fintech-india</a>).
       </p>
 
       <!-- Terminal Install Block -->
@@ -1387,7 +1387,7 @@
               <span class="module-name">privacy</span>
               <span class="module-cov">100.0%</span>
             </div>
-            <div class="module-summary">Zero-dependency DPDP/GDPR data portability exporter (JSON/ZIP with secret-leak audit guard &amp; MaxBytes cap) and fail-closed legal-hold-aware idempotent erasure orchestrator.</div>
+            <div class="module-summary">Zero-dependency data-subject exporter (GDPR Art. 20 portability, DPDP Act s.11 access summary; JSON/ZIP with secret-leak audit guard &amp; MaxBytes cap) and fail-closed legal-hold-aware idempotent erasure orchestrator.</div>
           </div>
         </div>
       </div>
@@ -1491,6 +1491,7 @@
             <li><strong>Driver-Agnostic &amp; PostgreSQL Adapter:</strong> Pluggable <code>RelayStore</code>, optional <code>Rescheduler</code>, <code>NewMemoryStore</code>, and dedicated <code>outbox/pgstore.NewStore</code> with <code>FOR UPDATE SKIP LOCKED</code>.</li>
             <li><strong><code>DeferUntil</code> &amp; <code>DedupeKey</code>:</strong> Reschedule deferred work without burning <code>retry_count</code> (<code>DeferUntil</code>/<code>AsDeferUntil</code>) and coalesce duplicate pending events via <code>DedupeKey</code>.</li>
             <li><strong>Lease-Token Fencing &amp; Full-Jitter Backoff:</strong> UUID fencing tokens prevent stale worker clobbering while poison pills transition cleanly to <code>DEAD_LETTER</code>.</li>
+            <li><strong>Published-Row Retention:</strong> <code>(*pgstore.Store).PrunePublished</code> deletes <code>PUBLISHED</code> rows past a retention in <code>SKIP LOCKED</code> batches (<code>ErrInvalidRetention</code> for a non-positive retention), served by the <code>ddl/004</code> partial index on <code>published_at</code>.</li>
             <li><strong>Workerpool Integration:</strong> Directly powered by <code>go-libs/workerpool</code> for bounded background concurrency.</li>
           </ul>
         </div>
@@ -1736,8 +1737,8 @@
           </p>
           <ul class="feat-highlights">
             <li><strong>Validated Decisions:</strong> Enforces <code>DecisionAcknowledged</code>, <code>DecisionConsented</code>, and <code>DecisionDeclined</code> via <code>ValidateDecision</code>.</li>
-            <li><strong>Privacy-Safe IP Hashing:</strong> Stores keyed HMAC-SHA256 digests via <code>HMACIP</code> (salted <code>HashIP</code> is deprecated) instead of raw IP addresses.</li>
-            <li><strong>Append-Only Ledger Folding:</strong> Folds purpose-scoped <code>LedgerEntry</code> transitions (<code>LedgerGranted</code>, <code>LedgerWithdrawn</code>, <code>LedgerRefused</code>) via <code>FoldLedger</code> and <code>IsPurposeAllowed</code> with <code>StaleNotice</code> detection.</li>
+            <li><strong>Privacy-Safe IP Hashing:</strong> Stores keyed HMAC-SHA256 digests via <code>HMACIP</code> (salted <code>HashIP</code> is deprecated) instead of raw IP addresses, refusing keys shorter than <code>MinHMACIPKeyBytes</code> (32) or all zero bytes.</li>
+            <li><strong>Append-Only Ledger Folding:</strong> Folds purpose-scoped <code>LedgerEntry</code> transitions (<code>LedgerGranted</code>, <code>LedgerWithdrawn</code>, <code>LedgerRefused</code>) via <code>FoldLedger</code>, <code>IsPurposeAllowed</code>, and notice-aware <code>IsPurposeAllowedUnderNotice</code> with <code>StaleNotice</code> detection.</li>
           </ul>
         </div>
         <div class="feat-action">
@@ -1912,7 +1913,7 @@
             <span>import "github.com/abeta-dev/go-app-kit/privacy"</span>
           </div>
           <p class="feat-desc">
-            Zero-dependency DPDP/GDPR data portability exporter with fail-closed secret-leak auditing and legal-hold-aware ordered idempotent erasure orchestration.
+            Zero-dependency data-subject exporter (GDPR Art. 20 portability, DPDP Act s.11 access summary) with fail-closed secret-leak auditing and legal-hold-aware ordered idempotent erasure orchestration.
           </p>
           <ul class="feat-highlights">
             <li><strong>Secret-Leak Audit Guard &amp; Opt-In Value Redaction:</strong> Optional copy-on-write <code>WithValueRedactor</code> (<code>RedactSecretStringValues</code>) scrubs embedded API keys and PEM blocks from string values while leaving object keys untouched, before streaming JSON token inspection blocks forbidden secret keys with <code>ErrSecretLeakDetected</code>.</li>
@@ -2648,7 +2649,7 @@ func (s *InvoiceService) ProcessInvoice(ctx context.Context, req InvoiceRequest)
           </tr>
           <tr>
             <td><strong><code>privacy</code></strong></td>
-            <td>Zero-dependency DPDP/GDPR portability exporter (JSON/ZIP, secret-leak audit guard, <code>MaxBytes</code> cap) &amp; fail-closed legal-hold idempotent erasure orchestrator</td>
+            <td>Zero-dependency data-subject exporter (GDPR portability, DPDP access; JSON/ZIP, secret-leak audit guard, <code>MaxBytes</code> cap) &amp; fail-closed legal-hold idempotent erasure orchestrator</td>
             <td>Zero external</td>
             <td><span class="badge-pill badge-green">100.0%</span></td>
           </tr>

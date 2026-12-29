@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-// Package privacy provides DPDP and GDPR data-subject portability export and
-// legal-hold-aware, ordered idempotent erasure orchestration.
+// Package privacy provides data-subject export (GDPR Article 20 portability; DPDP
+// Act 2023 s.11 access summary) and legal-hold-aware, ordered idempotent erasure.
 //
 // Security and reliability invariants:
 //   - Zero external dependencies and zero cross-sibling imports (pure Go

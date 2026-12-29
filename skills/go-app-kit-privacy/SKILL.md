@@ -1,11 +1,13 @@
 ---
 name: go-app-kit-privacy
-description: "Build DPDP/GDPR data-subject portability exports (deterministic JSON/ZIP bundles with fail-closed secret-leak audit guards and MaxBytes caps) and legal-hold-aware ordered idempotent erasure pipelines using github.com/abeta-dev/go-app-kit/privacy. Use when implementing subject data downloads, secret-strip guards, legal hold checks, or multi-stage pseudonymization and hard deletion."
+description: "Build data-subject exports for GDPR Article 20 portability and DPDP Act 2023 section 11 access-summary requests (deterministic JSON/ZIP bundles with fail-closed secret-leak audit guards and MaxBytes caps) and legal-hold-aware ordered idempotent erasure pipelines using github.com/abeta-dev/go-app-kit/privacy. Use when implementing subject data downloads, secret-strip guards, legal hold checks, or multi-stage pseudonymization and hard deletion."
 ---
 
-# `go-app-kit/privacy` — DPDP/GDPR Data Portability & Erasure Subskill
+# `go-app-kit/privacy` — Data-Subject Export & Erasure Subskill
 
 Use this pure standard-library leaf package (`0` external dependencies, `0` cross-sibling imports, `100.0%` coverage) to implement compliant subject data exports and legal-hold-protected idempotent erasure workflows.
+
+> **DPDP scope**: The DPDP Act 2023 has no portability right. Under it, use the export to answer a data principal's request for a summary of the personal data you process (section 11) and the erasure orchestrator for correction and erasure requests (section 12). Grievance redressal (section 13) and nomination (section 14) are outside this package. Under GDPR, the export serves Article 20 portability.
 
 ## 1. Bounded Portability Export (`Exporter`, `SectionCollector`, `SectionFunc`)
 

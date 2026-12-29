@@ -153,14 +153,28 @@ func HashIP(ip, salt string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// MinHMACIPKeyBytes is the shortest key HMACIP accepts.
+const MinHMACIPKeyBytes = 32
+
 // HMACIP returns the lowercase hex HMAC-SHA256 of the trimmed ip under key for
 // consent receipts. Unlike HashIP's salted SHA-256, which anyone holding the salt
 // can reverse by trying all ~4 billion IPv4 addresses, the digest stays private
-// as long as key does: keep it secret, outside the database, and at least 32
-// random bytes. Returns "" when ip is blank or key is empty.
+// as long as key does: keep it secret and outside the database. Returns "" when
+// ip is blank, key is shorter than MinHMACIPKeyBytes (32 random bytes), since a
+// short key can be brute-forced together with the IPv4 space, or key is all
+// zero bytes (an uninitialised buffer), which is a publicly known key.
 func HMACIP(ip string, key []byte) string {
 	trimmed := strings.TrimSpace(ip)
-	if trimmed == "" || len(key) == 0 {
+	if trimmed == "" || len(key) < MinHMACIPKeyBytes {
+		return ""
+	}
+	// Same constant-time all-zero check as audit.HashKey.Validate: OR every
+	// byte so the time taken does not depend on where a non-zero byte is.
+	var nonZero byte
+	for _, b := range key {
+		nonZero |= b
+	}
+	if nonZero == 0 {
 		return ""
 	}
 	mac := hmac.New(sha256.New, key)
@@ -362,7 +376,18 @@ func FoldLedger(policies []PurposePolicy, entries []LedgerEntry, currentNoticeVe
 	return result
 }
 
-// IsPurposeAllowed reports whether processing is permitted for policy given entries.
+// IsPurposeAllowed reports whether processing is permitted for policy given
+// entries. It ignores notice versions, so consent given under an older notice
+// still counts; use IsPurposeAllowedUnderNotice when the notice has changed.
 func IsPurposeAllowed(policy PurposePolicy, entries []LedgerEntry) bool {
 	return FoldLedger([]PurposePolicy{policy}, entries, "")[0].Allowed
+}
+
+// IsPurposeAllowedUnderNotice reports whether processing is permitted for
+// policy given entries and the notice version now shown to users. Consent that
+// was granted under a different notice version does not count: ask again under
+// the current notice. A blank currentNoticeVersion behaves like IsPurposeAllowed.
+func IsPurposeAllowedUnderNotice(policy PurposePolicy, entries []LedgerEntry, currentNoticeVersion string) bool {
+	eff := FoldLedger([]PurposePolicy{policy}, entries, currentNoticeVersion)[0]
+	return eff.Allowed && !eff.StaleNotice
 }

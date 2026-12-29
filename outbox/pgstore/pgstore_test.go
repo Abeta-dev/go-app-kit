@@ -622,3 +622,52 @@ func TestStore_DedupeSavepointInsideCallerTx(t *testing.T) {
 	assert.False(t, txNonUnique.aborted)
 	assert.Len(t, txNonUnique.execQueries, 1, "non-23505 DB error must not invoke dedupe-clearing fallback")
 }
+
+func TestStore_PrunePublished(t *testing.T) {
+	ctx := context.Background()
+	var gotSQL string
+	var gotArgs []any
+	var execErr error
+	db := &mockDB{
+		execFunc: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+			gotSQL, gotArgs = sql, args
+			if execErr != nil {
+				return pgconn.CommandTag{}, execErr
+			}
+			return pgconn.NewCommandTag("DELETE 7"), nil
+		},
+	}
+	s, err := pgstore.NewStore(db)
+	require.NoError(t, err)
+
+	n, err := s.PrunePublished(ctx, 72*time.Hour, 500)
+	require.NoError(t, err)
+	assert.Equal(t, int64(7), n)
+	assert.Contains(t, gotSQL, "status = 'PUBLISHED'")
+	assert.Contains(t, gotSQL, "FOR UPDATE SKIP LOCKED")
+	assert.Equal(t, []any{float64(72 * 3600), 500}, gotArgs)
+
+	_, err = s.PrunePublished(ctx, time.Hour, 0)
+	require.NoError(t, err)
+	assert.Equal(t, 10_000, gotArgs[1])
+
+	gotSQL = ""
+	for _, retention := range []time.Duration{0, -time.Second} {
+		n, err = s.PrunePublished(ctx, retention, 10)
+		assert.ErrorIs(t, err, pgstore.ErrInvalidRetention, "retention %v", retention)
+		assert.Zero(t, n)
+		assert.Empty(t, gotSQL, "retention %v must be rejected before any query runs", retention)
+	}
+
+	custom, err := pgstore.NewStore(db, pgstore.WithTableName("tenant_outbox"))
+	require.NoError(t, err)
+	_, err = custom.PrunePublished(ctx, time.Hour, 10)
+	require.NoError(t, err)
+	assert.Contains(t, gotSQL, "DELETE FROM tenant_outbox WHERE id IN (")
+	assert.Contains(t, gotSQL, "SELECT id FROM tenant_outbox")
+
+	execErr = errors.New("pg down")
+	_, err = s.PrunePublished(ctx, time.Hour, 10)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to prune published outbox events")
+}

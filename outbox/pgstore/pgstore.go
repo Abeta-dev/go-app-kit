@@ -71,6 +71,7 @@ type storeQueries struct {
 	insert                string
 	insertDedupe          string
 	fetch                 string
+	prunePublished        string
 	markPublished         fencedSQL
 	markFailed            fencedSQL
 	reschedule            fencedSQL
@@ -164,6 +165,13 @@ func (s *Store) precomputeQueries() {
 		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 	`, s.tableName)
 	s.queries.fetch = buildFetchSQL(s.tableName, s.leaseDuration.Milliseconds(), s.dedupeKeySupport)
+	s.queries.prunePublished = fmt.Sprintf(`DELETE FROM %[1]s WHERE id IN (
+		SELECT id FROM %[1]s
+		WHERE status = 'PUBLISHED' AND published_at < NOW() - make_interval(secs => $1)
+		ORDER BY published_at
+		LIMIT $2
+		FOR UPDATE SKIP LOCKED
+	)`, s.tableName)
 
 	pubUpdate := fmt.Sprintf(`
 		UPDATE %s
@@ -379,6 +387,29 @@ func (s *Store) FetchPendingBatch(ctx context.Context, limit int) ([]outbox.Even
 		return nil, fmt.Errorf("outbox/pgstore: row iteration error: %w", err)
 	}
 	return events, nil
+}
+
+// ErrInvalidRetention is returned by PrunePublished for a non-positive retention.
+var ErrInvalidRetention = errors.New("outbox/pgstore: retention must be positive")
+
+// PrunePublished deletes PUBLISHED rows whose published_at is older than
+// retention, at most limit rows per call (limit <= 0 means 10,000), and returns
+// how many it deleted. Published rows are otherwise kept forever; run this from
+// a scheduled job, calling it again while it returns limit. Apply
+// outbox/ddl/004_outbox_published_prune_index.sql first so each batch reads the
+// partial index on published_at instead of scanning every published row.
+func (s *Store) PrunePublished(ctx context.Context, retention time.Duration, limit int) (int64, error) {
+	if retention <= 0 {
+		return 0, ErrInvalidRetention
+	}
+	if limit <= 0 {
+		limit = 10_000
+	}
+	tag, err := s.db.Exec(ctx, s.queries.prunePublished, retention.Seconds(), limit)
+	if err != nil {
+		return 0, fmt.Errorf("outbox/pgstore: failed to prune published outbox events: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // MarkPublished marks the event as StatusPublished with optional strict lease_token fencing.

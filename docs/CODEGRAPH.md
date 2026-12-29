@@ -10,7 +10,7 @@ This deterministic AST index maps every production package, internal/external de
 | :--- | :--- |
 | **Module** | `github.com/abeta-dev/go-app-kit` (`v0.28.0`) |
 | **Indexed Go Packages** | `20` (`15` Depth-0 internal leaf packages + `4` adapter/contract subpackages + `examples/invoice_service`) |
-| **Exported AST Symbols** | `1009` (types, interfaces, structs, functions, methods, consts, vars) |
+| **Exported AST Symbols** | `1013` (types, interfaces, structs, functions, methods, consts, vars) |
 | **Distinct External Packages Imported** | `11` |
 | **Local Semantic Graph (Optional)** | `graphify-out/GRAPH_REPORT.md` & `graphify-out/graph.json` (gitignored local cache) |
 
@@ -21,7 +21,7 @@ This deterministic AST index maps every production package, internal/external de
 | `audit` | 0 | 2 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/workerpool`, `github.com/google/uuid` | 78 |
 | `audit/pgstore` | 1 | 0 | `audit` | `github.com/google/uuid`, `github.com/jackc/pgx/v5`, `github.com/jackc/pgx/v5/pgconn` | 16 |
 | `avscan` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 33 |
-| `consent` | 0 | 0 | _none (pure leaf)_ | `github.com/google/uuid` | 27 |
+| `consent` | 0 | 0 | _none (pure leaf)_ | `github.com/google/uuid` | 29 |
 | `dataport` | 0 | 0 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/csvimport`, `github.com/abeta-dev/go-libs/fsm`, `github.com/google/uuid` | 42 |
 | `examples/invoice_service` | 2 | 0 | `audit`, `export`, `notifications`, `outbox`, `outbox/pgstore`, `pdf` | `github.com/abeta-dev/go-fintech-india` | 7 |
 | `expirywatch` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 13 |
@@ -31,7 +31,7 @@ This deterministic AST index maps every production package, internal/external de
 | `notifications` | 0 | 2 | _none (pure leaf)_ | `github.com/abeta-dev/go-libs/urlguard`, `github.com/abeta-dev/go-libs/workerpool`, `github.com/google/uuid` | 227 |
 | `notifications/pgstore` | 1 | 0 | `notifications` | `github.com/google/uuid`, `github.com/jackc/pgx/v5`, `github.com/jackc/pgx/v5/pgconn` | 12 |
 | `outbox` | 0 | 2 | _none (pure leaf)_ | `github.com/google/uuid` | 59 |
-| `outbox/pgstore` | 1 | 1 | `outbox` | `github.com/google/uuid`, `github.com/jackc/pgx/v5`, `github.com/jackc/pgx/v5/pgconn` | 16 |
+| `outbox/pgstore` | 1 | 1 | `outbox` | `github.com/google/uuid`, `github.com/jackc/pgx/v5`, `github.com/jackc/pgx/v5/pgconn` | 18 |
 | `pdf` | 0 | 1 | _none (pure leaf)_ | _stdlib only_ | 47 |
 | `privacy` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 73 |
 | `scheduler` | 0 | 0 | _none (pure leaf)_ | _stdlib only_ | 44 |
@@ -71,11 +71,11 @@ Use these exact `file:line` coordinates in **Step 6** to verify signatures and e
 - **Functions / Methods**: `WithDialTimeout` (`avscan/avscan.go:92`), `WithIOTimeout` (`avscan/avscan.go:99`), `WithChunkSize` (`avscan/avscan.go:107`), `WithMaxBytes` (`avscan/avscan.go:118`), `WithDialer` (`avscan/avscan.go:126`), `WithFailOpen` (`avscan/avscan.go:137`), `NewNoopScanner` (`avscan/avscan.go:151`), `*NoopScanner.Ping` (`avscan/avscan.go:163`), `*NoopScanner.Scan` (`avscan/avscan.go:169`), `*FuncScanner.Scan` (`avscan/avscan.go:211`), `*FuncScanner.Ping` (`avscan/avscan.go:219`), `NewClamAVScanner` (`avscan/clamav.go:39`), `*ClamAVScanner.Ping` (`avscan/clamav.go:108`), `*ClamAVScanner.Scan` (`avscan/clamav.go:137`)
 - **Constants / Vars**: `DefaultDialTimeout` (`avscan/avscan.go:14`), `DefaultIOTimeout` (`avscan/avscan.go:16`), `DefaultChunkSize` (`avscan/avscan.go:18`), `MinChunkSize` (`avscan/avscan.go:20`), `MaxChunkSize` (`avscan/avscan.go:22`), `DefaultMaxBytes` (`avscan/avscan.go:24`), `MaxResponseBytes` (`avscan/avscan.go:26`), `ErrInfected` (`avscan/avscan.go:31`), `ErrScannerUnavailable` (`avscan/avscan.go:33`), `ErrMaxSizeExceeded` (`avscan/avscan.go:35`), `ErrInvalidResponse` (`avscan/avscan.go:37`), `ErrInvalidConfig` (`avscan/avscan.go:39`)
 
-### `consent` (27 symbols)
+### `consent` (29 symbols)
 
-- **Types / Interfaces / Structs**: `Decision` (`consent/consent.go:21`), `Receipt` (`consent/consent.go:39`), `Option` (`consent/consent.go:52`), `Summary` (`consent/consent.go:172`), `LedgerDecision` (`consent/consent.go:216`), `LedgerEntry` (`consent/consent.go:226`), `PurposePolicy` (`consent/consent.go:236`), `EffectivePurpose` (`consent/consent.go:242`)
-- **Functions / Methods**: `WithID` (`consent/consent.go:55`), `WithRemarks` (`consent/consent.go:64`), `WithIPHash` (`consent/consent.go:71`), `WithRecordedAt` (`consent/consent.go:78`), `ValidateDecision` (`consent/consent.go:88`), `NewReceipt` (`consent/consent.go:103`), `HashIP` (`consent/consent.go:147`), `HMACIP` (`consent/consent.go:161`), `Summarize` (`consent/consent.go:183`), `FoldLedger` (`consent/consent.go:298`), `IsPurposeAllowed` (`consent/consent.go:366`)
-- **Constants / Vars**: `DecisionAcknowledged` (`consent/consent.go:25`), `DecisionConsented` (`consent/consent.go:26`), `DecisionDeclined` (`consent/consent.go:27`), `ErrInvalidDecision` (`consent/consent.go:32`), `ErrMissingField` (`consent/consent.go:34`), `LedgerGranted` (`consent/consent.go:220`), `LedgerWithdrawn` (`consent/consent.go:221`), `LedgerRefused` (`consent/consent.go:222`)
+- **Types / Interfaces / Structs**: `Decision` (`consent/consent.go:21`), `Receipt` (`consent/consent.go:39`), `Option` (`consent/consent.go:52`), `Summary` (`consent/consent.go:186`), `LedgerDecision` (`consent/consent.go:230`), `LedgerEntry` (`consent/consent.go:240`), `PurposePolicy` (`consent/consent.go:250`), `EffectivePurpose` (`consent/consent.go:256`)
+- **Functions / Methods**: `WithID` (`consent/consent.go:55`), `WithRemarks` (`consent/consent.go:64`), `WithIPHash` (`consent/consent.go:71`), `WithRecordedAt` (`consent/consent.go:78`), `ValidateDecision` (`consent/consent.go:88`), `NewReceipt` (`consent/consent.go:103`), `HashIP` (`consent/consent.go:147`), `HMACIP` (`consent/consent.go:166`), `Summarize` (`consent/consent.go:197`), `FoldLedger` (`consent/consent.go:312`), `IsPurposeAllowed` (`consent/consent.go:382`), `IsPurposeAllowedUnderNotice` (`consent/consent.go:390`)
+- **Constants / Vars**: `DecisionAcknowledged` (`consent/consent.go:25`), `DecisionConsented` (`consent/consent.go:26`), `DecisionDeclined` (`consent/consent.go:27`), `ErrInvalidDecision` (`consent/consent.go:32`), `ErrMissingField` (`consent/consent.go:34`), `MinHMACIPKeyBytes` (`consent/consent.go:157`), `LedgerGranted` (`consent/consent.go:234`), `LedgerWithdrawn` (`consent/consent.go:235`), `LedgerRefused` (`consent/consent.go:236`)
 
 ### `dataport` (42 symbols)
 
@@ -129,11 +129,11 @@ Use these exact `file:line` coordinates in **Step 6** to verify signatures and e
 - **Functions / Methods**: `Status.IsTerminal` (`outbox/event.go:26`), `NewEvent` (`outbox/event.go:51`), `*Event.UnmarshalPayload` (`outbox/event.go:79`), `*Event.IsDeadLetter` (`outbox/event.go:87`), `*Event.MarkDeadLetter` (`outbox/event.go:92`), `NormalizeEvent` (`outbox/event.go:100`), `WithMemoryLeaseDuration` (`outbox/memory_store.go:16`), `WithMemoryClock` (`outbox/memory_store.go:26`), `NewMemoryStore` (`outbox/memory_store.go:51`), `*MemoryStore.LeaseDuration` (`outbox/memory_store.go:65`), `*MemoryStore.Enqueue` (`outbox/memory_store.go:92`), `*MemoryStore.FetchPendingBatch` (`outbox/memory_store.go:127`), `*MemoryStore.MarkPublished` (`outbox/memory_store.go:189`), `*MemoryStore.MarkFailed` (`outbox/memory_store.go:211`), `*MemoryStore.Reschedule` (`outbox/memory_store.go:238`), `*MemoryStore.Events` (`outbox/memory_store.go:260`), `PublisherFunc.Publish` (`outbox/relay.go:31`), `NewRelay` (`outbox/relay.go:113`), `*Relay.ProcessBatch` (`outbox/relay.go:283`), `*Relay.Start` (`outbox/relay.go:347`), `BackoffWithJitter` (`outbox/retry.go:14`), `*DeferError.Error` (`outbox/retry.go:61`), `*DeferError.Is` (`outbox/retry.go:69`), `DeferUntil` (`outbox/retry.go:75`), `AsDeferUntil` (`outbox/retry.go:83`), `*NonRetryableError.Error` (`outbox/retry.go:101`), `*NonRetryableError.Unwrap` (`outbox/retry.go:108`), `*NonRetryableError.Is` (`outbox/retry.go:113`), `*NonRetryableError.NonRetryable` (`outbox/retry.go:117`), `MarkNonRetryable` (`outbox/retry.go:122`), `IsNonRetryable` (`outbox/retry.go:138`), `ValidateTableName` (`outbox/store.go:24`)
 - **Constants / Vars**: `StatusPending` (`outbox/event.go:15`), `StatusProcessing` (`outbox/event.go:16`), `StatusPublished` (`outbox/event.go:17`), `StatusDeadLetter` (`outbox/event.go:18`), `StatusFailed` (`outbox/event.go:22`), `ErrMissingStore` (`outbox/relay.go:18`), `ErrMissingPublisher` (`outbox/relay.go:19`), `ErrInvalidLeaseDuration` (`outbox/relay.go:20`), `ErrNonRetryable` (`outbox/retry.go:48`), `ErrPoisonPill` (`outbox/retry.go:49`), `ErrDeferred` (`outbox/retry.go:50`), `ErrInvalidTableName` (`outbox/store.go:16`), `ErrLeaseExpired` (`outbox/store.go:20`)
 
-### `outbox/pgstore` (16 symbols)
+### `outbox/pgstore` (18 symbols)
 
-- **Types / Interfaces / Structs**: `DBOperator` (`outbox/pgstore/pgstore.go:25`), `Option` (`outbox/pgstore/pgstore.go:32`), `Store` (`outbox/pgstore/pgstore.go:85`)
-- **Functions / Methods**: `WithTableName` (`outbox/pgstore/pgstore.go:36`), `WithLeaseDuration` (`outbox/pgstore/pgstore.go:47`), `WithDedupeKeySupport` (`outbox/pgstore/pgstore.go:59`), `NewStore` (`outbox/pgstore/pgstore.go:102`), `*Store.LeaseDuration` (`outbox/pgstore/pgstore.go:128`), `*Store.Enqueue` (`outbox/pgstore/pgstore.go:258`), `*Store.Insert` (`outbox/pgstore/pgstore.go:266`), `*Store.FetchPendingBatch` (`outbox/pgstore/pgstore.go:333`), `*Store.MarkPublished` (`outbox/pgstore/pgstore.go:385`), `*Store.MarkFailed` (`outbox/pgstore/pgstore.go:446`), `*Store.Reschedule` (`outbox/pgstore/pgstore.go:469`)
-- **Constants / Vars**: `ErrMissingDB` (`outbox/pgstore/pgstore.go:18`), `ErrDedupeKeyDisabled` (`outbox/pgstore/pgstore.go:21`)
+- **Types / Interfaces / Structs**: `DBOperator` (`outbox/pgstore/pgstore.go:25`), `Option` (`outbox/pgstore/pgstore.go:32`), `Store` (`outbox/pgstore/pgstore.go:86`)
+- **Functions / Methods**: `WithTableName` (`outbox/pgstore/pgstore.go:36`), `WithLeaseDuration` (`outbox/pgstore/pgstore.go:47`), `WithDedupeKeySupport` (`outbox/pgstore/pgstore.go:59`), `NewStore` (`outbox/pgstore/pgstore.go:103`), `*Store.LeaseDuration` (`outbox/pgstore/pgstore.go:129`), `*Store.Enqueue` (`outbox/pgstore/pgstore.go:266`), `*Store.Insert` (`outbox/pgstore/pgstore.go:274`), `*Store.FetchPendingBatch` (`outbox/pgstore/pgstore.go:341`), `*Store.PrunePublished` (`outbox/pgstore/pgstore.go:401`), `*Store.MarkPublished` (`outbox/pgstore/pgstore.go:416`), `*Store.MarkFailed` (`outbox/pgstore/pgstore.go:477`), `*Store.Reschedule` (`outbox/pgstore/pgstore.go:500`)
+- **Constants / Vars**: `ErrMissingDB` (`outbox/pgstore/pgstore.go:18`), `ErrDedupeKeyDisabled` (`outbox/pgstore/pgstore.go:21`), `ErrInvalidRetention` (`outbox/pgstore/pgstore.go:393`)
 
 ### `pdf` (47 symbols)
 
