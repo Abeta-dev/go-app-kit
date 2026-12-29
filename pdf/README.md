@@ -14,7 +14,7 @@ In-memory HTML-to-PDF document compilation with responsive layout options, templ
 
 ## Why It Is Written Like That
 
-1. **Modern Pluggable Backends (`Renderer`)**: Ships two first-class backends behind the unified `Renderer` interface (the archived `wkhtmltopdf` backend was removed in the release after `v0.28.0`):
+1. **Modern Pluggable Backends (`Renderer`)**: Ships two first-class backends behind the unified `Renderer` interface (the archived `wkhtmltopdf` backend was removed in `v0.29.0`):
    - **`NewChromiumRenderer`** *(the default when no `WithRenderer` is given)*: Modern headless Chrome/Chromium (`--headless=new --print-to-pdf=...`) with automatic binary discovery (`FindChromiumBinary`), CSS `@page` margin/size/orientation injection, bounded concurrency semaphore, and ephemeral loopback HTTP serving when `EnableLocalFileAccess` is `false` (blocking `file://` SSRF).
    - **`NewPureGoRenderer`**: Zero external binary, zero CGO, pure-Go PDF 1.4 compiler supporting HTML blocks (`Render`) and plain-text lines (`RenderLines`), currency/punctuation transliteration (`₹` → `INR `, `€` → `EUR `, `£` → `GBP `, em/en dashes, curly quotes), optional `"Page N of M"` footers (`WithPureGoPageNumbers`), word-wrapping, multi-page pagination, and document title metadata.
 2. **Embedded Production Templates (`go:embed`)**: Bundles standard GST tax invoice and payment receipt templates directly into the compiled Go binary so downstream services don't need external HTML asset deployment.

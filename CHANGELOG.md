@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-29
+
 ### Security
 - consent: `HMACIP` now returns `""` for a key shorter than `MinHMACIPKeyBytes` (32 bytes) instead of hashing with a key short enough to brute-force alongside the IPv4 space, and for an all-zero key (an uninitialised buffer is a publicly known key), checked in constant time like `audit.HashKey.Validate`.
 - consent: New `IsPurposeAllowedUnderNotice` denies consent that was granted under an older notice version. `IsPurposeAllowed` is unchanged and its godoc now says it ignores notice versions.
@@ -27,10 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - pdf: `ErrNoRendererAvailable` now names Chromium (and points to `CHROMIUM_PATH`, `WithRenderer` and `NewPureGoRenderer`) instead of wkhtmltopdf; when the default renderer finds no browser binary it wraps `ErrChromiumNotFound`.
+- dependencies: Updated submodule root dependency pins in `mongo/go.mod` and `storage/s3/go.mod` from `github.com/abeta-dev/go-app-kit v0.27.0` to `v0.28.0` with zero `replace` directives.
 
 ### Documentation
 - privacy: The README, package doc, `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `llms.txt`, `docs/{FLOWS,VERSIONING,index.html,llms.txt}`, `skills/go-app-kit{,-privacy}/SKILL.md` and `.github/` manifests no longer call the export a DPDP portability feature; they describe it as GDPR Article 20 portability and a DPDP Act 2023 section 11 access summary, with erasure under section 12.
 - docs: Updated `README.md`, `pdf/README.md`, `audit/README.md`, `mongo/README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`, `docs/{ARCHITECTURE,FLOWS,VERSIONING,CODEGRAPH,index.html,llms.txt}`, `llms.txt`, `.github/{CODEOWNERS,module-agents.json}`, and `skills/go-app-kit{,-pdf,-audit,-outbox,-consent}/SKILL.md` for the Chromium default renderer, wkhtmltopdf removal, required audit hash key, `MinHMACIPKeyBytes`, `IsPurposeAllowedUnderNotice`, `PrunePublished`, `ErrInvalidRetention`, and the `outbox/README.md` `002` nullable-first backfill snippet. `docs/CODEGRAPH.md` now lists `1013` exported root AST symbols (`pdf` `47`, `audit` `78`, `consent` `29`, `outbox/pgstore` `18`) and `11` distinct external packages.
+- docs: Synchronized `v0.29.0` and `0.29.x` across `README.md`, `AGENTS.md`, `SECURITY.md` (`0.29.x` Active / Current, `v0.29.0`), `docs/{ARCHITECTURE,FLOWS,CODEGRAPH,VERSIONING,index.html,llms.txt}`, `llms.txt`, `pdf/README.md`, and `.github/` governance manifests.
 
 ## [0.28.0] - 2026-12-28
 
@@ -558,5 +562,6 @@ Clean-slate architecture: No backward compatibility preserved. Statutory Indian 
 - Outbox storage requires PostgreSQL 12+ for SKIP LOCKED concurrency support.
 - Email sending uses standard net/smtp without connection pooling.
 
-[Unreleased]: https://github.com/Abeta-dev/go-app-kit/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/Abeta-dev/go-app-kit/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/Abeta-dev/go-app-kit/compare/v0.28.0...v0.29.0
 [0.28.0]: https://github.com/Abeta-dev/go-app-kit/compare/v0.27.0...v0.28.0
