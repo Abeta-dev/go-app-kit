@@ -1,14 +1,14 @@
 # Versioning Policy, Leaf-Import Isolation & Deprecation Contract
 
-This document defines the Semantic Versioning contract, the 15-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.28.0`, toolchain baseline: `Go 1.26.0`).
+This document defines the Semantic Versioning contract, the 15-Package Maturity & Leaf-Import Isolation Matrix, the automated **`N + 2` Minor-Release Deprecation Window Policy**, and the path to `v1.0.0` for `github.com/abeta-dev/go-app-kit` (current release: `v0.29.0`, toolchain baseline: `Go 1.26.0`).
 
 ---
 
-## 1. Semantic Versioning Contract (`v0.28.0`)
+## 1. Semantic Versioning Contract (`v0.29.0`)
 
 `go-app-kit` adheres to [Semantic Versioning 2.0.0](https://semver.org/):
 
-- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.28.0` (built on `github.com/abeta-dev/go-libs` `v0.24.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.17.0`).
+- **Current Published Release**: `github.com/abeta-dev/go-app-kit@v0.29.0` (built on `github.com/abeta-dev/go-libs` `v0.24.0` and paired with statutory companion `github.com/abeta-dev/go-fintech-india` `v0.17.0`).
 - **Minor Releases (`v0.X.0`)**: Introduce new enterprise application capabilities, package enhancements, or scheduled removals of deprecated symbols whose `N + 2` minor-release deprecation window has elapsed.
 - **Patch Releases (`v0.x.Y`)**: Strictly reserved for backward-compatible bug fixes, security hardening, and performance optimizations. Zero breaking API changes or symbol removals are permitted in patch releases.
 - **Changelog Symbol Parity**: Enforced automatically on every commit by `./scripts/verify_changelog_symbols.sh` and `./scripts/check_version.sh`.
@@ -38,7 +38,7 @@ From Day 1, `go-app-kit` enforces a deterministic, machine-verified **`N + 2` Mi
 | `StatusFailed` | `outbox` | `// Deprecated: Since v0.1.0 (remove in >= v0.8.0). Use StatusDeadLetter instead.` | `v0.1.0` | `v0.8.0` | `outbox.StatusDeadLetter` |
 | `HashIP` | `consent` | `// Deprecated: Since v0.27.0 (remove in >= v0.29.0). Use HMACIP instead.` | `v0.27.0` | `v0.29.0` | `consent.HMACIP` |
 
-### Unreleased Migration Notes (`wkhtmltopdf` Removal & Keyed Audit Default)
+### `v0.29.0` Migration Notes (`wkhtmltopdf` Removal & Keyed Audit Default)
 
 - `pdf.WkhtmlRenderer` and `pdf.NewWkhtmlRenderer` (deprecated in `v0.8.0`, eligible in `>= v0.10.0`) were **removed**, together with the `github.com/SebastiaanKlippert/go-wkhtmltopdf` dependency. `pdf.Generate` without `WithRenderer` now uses the sandboxed `pdf.ChromiumRenderer`; pass `pdf.WithRenderer(pdf.NewPureGoRenderer())` on hosts without Chrome/Chromium.
 - `audit.NewRecorder` and `audit/pgstore.NewRecorder` now fail with `audit.ErrHashKeyRequired` unless `audit.WithHashKey` (keyed `HashVersionV3`) or an explicit `audit.WithHashVersion(...)` / `pgstore.Config.HashVersion` is given. Pass `audit.WithHashVersion(audit.HashVersionV2)` to keep an existing unkeyed chain.
