@@ -120,4 +120,5 @@ PostgreSQL DDL migrations are versioned alongside their owning packages and veri
 - `outbox/ddl/001_outbox_events.sql` — Outbox events state table (`pending`, `processing`, `published`, `dead_letter`).
 - `outbox/ddl/002_outbox_concurrency_index.sql` — Partial covering index optimizing `SKIP LOCKED` batch polling.
 - `outbox/ddl/003_outbox_dedupe_key.sql` — Optional additive `dedupe_key` column and partial unique index enabling pending-event coalescing.
+- `outbox/ddl/004_outbox_published_prune_index.sql` — Partial index on `published_at` for `PUBLISHED` rows, serving `pgstore.PrunePublished` retention batches.
 - Detailed state-machine rationale: [`docs/adr/0001-outbox-leasing-state-machine.md`](adr/0001-outbox-leasing-state-machine.md).

@@ -41,7 +41,7 @@
       "rules": [
         "100.0% statement coverage across outbox and outbox/pgstore packages (event.go, store.go, memory_store.go, relay.go, retry.go, pgstore.go)",
         "Driver-agnostic RelayStore, Enqueuer, optional Rescheduler capability (DeferUntil/AsDeferUntil without retry_count increment), DedupeKey coalescing, and PostgreSQL SELECT FOR UPDATE SKIP LOCKED + UUID lease_token fencing",
-        "DDL schema parity across outbox/ddl/001_outbox_events.sql, 002_outbox_concurrency_index.sql, and 003_outbox_dedupe_key.sql",
+        "DDL schema parity across outbox/ddl/001_outbox_events.sql, 002_outbox_concurrency_index.sql, 003_outbox_dedupe_key.sql, and 004_outbox_published_prune_index.sql",
         "Zero data races under go test -race across concurrent Relay polling and exponential jitter backoff"
       ]
     },
@@ -281,7 +281,7 @@
     },
     {
       "id": "go-app-kit-privacy-agent",
-      "name": "DPDP/GDPR Data Portability & Idempotent Erasure Module Agent",
+      "name": "Data-Subject Export (GDPR Portability, DPDP Access) & Idempotent Erasure Module Agent",
       "handle": "@go-app-kit-privacy-agent",
       "skill": "skills/go-app-kit-privacy/SKILL.md",
       "owner": "@umesh0492",

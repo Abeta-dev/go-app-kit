@@ -651,8 +651,20 @@ func TestStore_PrunePublished(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 10_000, gotArgs[1])
 
-	_, err = s.PrunePublished(ctx, 0, 10)
-	assert.ErrorIs(t, err, pgstore.ErrInvalidRetention)
+	gotSQL = ""
+	for _, retention := range []time.Duration{0, -time.Second} {
+		n, err = s.PrunePublished(ctx, retention, 10)
+		assert.ErrorIs(t, err, pgstore.ErrInvalidRetention, "retention %v", retention)
+		assert.Zero(t, n)
+		assert.Empty(t, gotSQL, "retention %v must be rejected before any query runs", retention)
+	}
+
+	custom, err := pgstore.NewStore(db, pgstore.WithTableName("tenant_outbox"))
+	require.NoError(t, err)
+	_, err = custom.PrunePublished(ctx, time.Hour, 10)
+	require.NoError(t, err)
+	assert.Contains(t, gotSQL, "DELETE FROM tenant_outbox WHERE id IN (")
+	assert.Contains(t, gotSQL, "SELECT id FROM tenant_outbox")
 
 	execErr = errors.New("pg down")
 	_, err = s.PrunePublished(ctx, time.Hour, 10)

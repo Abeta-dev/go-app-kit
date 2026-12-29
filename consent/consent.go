@@ -160,11 +160,21 @@ const MinHMACIPKeyBytes = 32
 // consent receipts. Unlike HashIP's salted SHA-256, which anyone holding the salt
 // can reverse by trying all ~4 billion IPv4 addresses, the digest stays private
 // as long as key does: keep it secret and outside the database. Returns "" when
-// ip is blank or key is shorter than MinHMACIPKeyBytes (32 random bytes), since
-// a short key can be brute-forced together with the IPv4 space.
+// ip is blank, key is shorter than MinHMACIPKeyBytes (32 random bytes), since a
+// short key can be brute-forced together with the IPv4 space, or key is all
+// zero bytes (an uninitialised buffer), which is a publicly known key.
 func HMACIP(ip string, key []byte) string {
 	trimmed := strings.TrimSpace(ip)
 	if trimmed == "" || len(key) < MinHMACIPKeyBytes {
+		return ""
+	}
+	// Same constant-time all-zero check as audit.HashKey.Validate: OR every
+	// byte so the time taken does not depend on where a non-zero byte is.
+	var nonZero byte
+	for _, b := range key {
+		nonZero |= b
+	}
+	if nonZero == 0 {
 		return ""
 	}
 	mac := hmac.New(sha256.New, key)

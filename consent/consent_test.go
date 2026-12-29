@@ -330,8 +330,26 @@ func TestHMACIP_RejectsShortKeys(t *testing.T) {
 	if HMACIP("198.51.100.7", make([]byte, MinHMACIPKeyBytes-1)) != "" {
 		t.Fatal("a key one byte short must be refused")
 	}
-	if HMACIP("198.51.100.7", make([]byte, MinHMACIPKeyBytes)) == "" {
-		t.Fatal("a key of MinHMACIPKeyBytes must be accepted")
+	key := make([]byte, MinHMACIPKeyBytes)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	if HMACIP("198.51.100.7", key) == "" {
+		t.Fatal("a non-zero key of MinHMACIPKeyBytes must be accepted")
+	}
+}
+
+func TestHMACIP_RejectsAllZeroKey(t *testing.T) {
+	if HMACIP("198.51.100.7", make([]byte, MinHMACIPKeyBytes)) != "" {
+		t.Fatal("an all-zero key of MinHMACIPKeyBytes must be refused")
+	}
+	if HMACIP("198.51.100.7", make([]byte, 2*MinHMACIPKeyBytes)) != "" {
+		t.Fatal("a longer all-zero key must be refused")
+	}
+	key := make([]byte, MinHMACIPKeyBytes)
+	key[len(key)-1] = 1
+	if HMACIP("198.51.100.7", key) == "" {
+		t.Fatal("a key with only its last byte set is not all zero and must be accepted")
 	}
 }
 
@@ -349,6 +367,15 @@ func TestIsPurposeAllowedUnderNotice(t *testing.T) {
 	}
 	if !IsPurposeAllowedUnderNotice(policy, entries, "  ") {
 		t.Fatal("a blank current notice must behave like IsPurposeAllowed")
+	}
+	unversioned := []LedgerEntry{
+		{PurposeCode: "ANALYTICS", NoticeVersion: "", Decision: LedgerGranted, DecidedAt: t1, Active: true},
+	}
+	if IsPurposeAllowedUnderNotice(policy, unversioned, "v1") {
+		t.Fatal("consent recorded with an empty notice version is stale once a notice version is shown")
+	}
+	if !IsPurposeAllowedUnderNotice(policy, unversioned, "") {
+		t.Fatal("with no current notice, consent with an empty notice version still counts")
 	}
 	if !IsPurposeAllowed(policy, entries) {
 		t.Fatal("IsPurposeAllowed still ignores the notice version")

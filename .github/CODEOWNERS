@@ -118,8 +118,8 @@
 
 # ------------------------------------------------------------------------------
 # 15. @go-app-kit-privacy-agent (skills/go-app-kit-privacy/SKILL.md)
-#     Zero-dependency DPDP/GDPR data-subject portability exporter (JSON/ZIP with
-#     secret-leak audit guard & MaxBytes cap) and fail-closed legal-hold-aware
+#     Zero-dependency data-subject exporter (GDPR portability, DPDP s.11 access;
+#     JSON/ZIP with secret-leak audit guard & MaxBytes cap) and fail-closed legal-hold-aware
 #     ordered idempotent erasure orchestrator.
 # ------------------------------------------------------------------------------
 /privacy/               @umesh0492

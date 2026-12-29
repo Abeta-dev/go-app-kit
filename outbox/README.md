@@ -7,7 +7,7 @@ Guaranteed at-least-once domain event delivery eliminating the dual-write proble
 ## Reference Store vs. Custom Schemas
 
 > [!IMPORTANT]
-> `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore(db, opts...)` is the PostgreSQL adapter for `ddl/001_outbox_events.sql`, `ddl/002_outbox_concurrency_index.sql`, and optional `ddl/003_outbox_dedupe_key.sql` (legacy `outbox.NewPGStore` / `outbox.DBOperator` / `outbox.Store` / `RelayConfig.Store` were removed in `v0.18.0`; core `outbox` is `pgx`-free).
+> `github.com/abeta-dev/go-app-kit/outbox/pgstore.NewStore(db, opts...)` is the PostgreSQL adapter for `ddl/001_outbox_events.sql`, `ddl/002_outbox_concurrency_index.sql`, optional `ddl/003_outbox_dedupe_key.sql`, and `ddl/004_outbox_published_prune_index.sql` for `PrunePublished` (legacy `outbox.NewPGStore` / `outbox.DBOperator` / `outbox.Store` / `RelayConfig.Store` were removed in `v0.18.0`; core `outbox` is `pgx`-free).
 >
 > Core `outbox` also exposes driver-agnostic ports (`RelayStore`, `Enqueuer`, optional `Rescheduler`), an in-memory `NewMemoryStore()`, `DeferUntil`/`AsDeferUntil` retry-preserving deferral, and `Event.DedupeKey` pending coalescing so MongoDB, SQLite, or custom backends plug in cleanly.
 
@@ -90,8 +90,8 @@ CREATE INDEX IF NOT EXISTS idx_outbox_aggregate
 If migrating an existing table, apply [`outbox/ddl/002_outbox_concurrency_index.sql`](ddl/002_outbox_concurrency_index.sql):
 
 ```sql
-ALTER TABLE outbox_events 
-    ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE outbox_events
+    ADD COLUMN IF NOT EXISTS next_retry_at TIMESTAMPTZ;
 
 ALTER TABLE outbox_events 
     ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
@@ -102,6 +102,12 @@ ALTER TABLE outbox_events
 UPDATE outbox_events 
     SET next_retry_at = scheduled_at 
     WHERE next_retry_at IS NULL;
+
+ALTER TABLE outbox_events
+    ALTER COLUMN next_retry_at SET DEFAULT NOW();
+
+ALTER TABLE outbox_events
+    ALTER COLUMN next_retry_at SET NOT NULL;
 
 DROP INDEX IF EXISTS idx_outbox_poll;
 
@@ -235,7 +241,7 @@ func main() {
 
 ## Retention
 
-Published rows are kept until you delete them. With `outbox/pgstore`, run `PrunePublished` from a scheduled job:
+Published rows are kept until you delete them. With `outbox/pgstore`, apply [`outbox/ddl/004_outbox_published_prune_index.sql`](ddl/004_outbox_published_prune_index.sql) (partial index `idx_outbox_published_prune ON outbox_events (published_at) WHERE status = 'PUBLISHED'`, idempotent; use `CREATE INDEX CONCURRENTLY` on a large live table), then run `PrunePublished` from a scheduled job. A non-positive retention returns `ErrInvalidRetention`.
 
 ```go
 for {

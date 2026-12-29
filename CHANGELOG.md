@@ -8,15 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
-- consent: `HMACIP` now returns `""` for a key shorter than `MinHMACIPKeyBytes` (32 bytes) instead of hashing with a key short enough to brute-force alongside the IPv4 space.
+- consent: `HMACIP` now returns `""` for a key shorter than `MinHMACIPKeyBytes` (32 bytes) instead of hashing with a key short enough to brute-force alongside the IPv4 space, and for an all-zero key (an uninitialised buffer is a publicly known key), checked in constant time like `audit.HashKey.Validate`.
 - consent: New `IsPurposeAllowedUnderNotice` denies consent that was granted under an older notice version. `IsPurposeAllowed` is unchanged and its godoc now says it ignores notice versions.
 
 ### Fixed
 - outbox: `ddl/002_outbox_concurrency_index.sql` adds `next_retry_at` as nullable, backfills it from `scheduled_at`, then sets the default and `NOT NULL`. Before, the column was added with `DEFAULT NOW()`, so the backfill matched nothing and every scheduled row became due at once. Databases that already ran 002 are unaffected.
-- outbox/pgstore: New `PrunePublished(ctx, retention, limit)` deletes published rows older than the retention in batches (`ErrInvalidRetention` for a non-positive retention).
+- outbox/pgstore: New `PrunePublished(ctx, retention, limit)` deletes published rows older than the retention in batches (`ErrInvalidRetention` for a non-positive retention). Its query is built once in `NewStore` like the others. New idempotent `ddl/004_outbox_published_prune_index.sql` adds the partial index `idx_outbox_published_prune ON outbox_events (published_at) WHERE status = 'PUBLISHED'` so each batch reads the index instead of scanning every published row.
 
 ### Documentation
-- privacy: The README no longer calls the export a DPDP portability feature; it maps the export and erasure to DPDP Act 2023 sections 11 and 12.
+- privacy: The README, package doc, `README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `llms.txt`, `docs/{FLOWS,VERSIONING,index.html,llms.txt}`, `skills/go-app-kit{,-privacy}/SKILL.md` and `.github/` manifests no longer call the export a DPDP portability feature; they describe it as GDPR Article 20 portability and a DPDP Act 2023 section 11 access summary, with erasure under section 12.
+- docs: `docs/CODEGRAPH.md` recounted from the AST (`consent` `29`, `outbox/pgstore` `18`, `1019` total) with corrected `consent` and `outbox/pgstore` coordinates; `MinHMACIPKeyBytes`, `IsPurposeAllowedUnderNotice`, `PrunePublished` and `ErrInvalidRetention` added to `AGENTS.md`, `llms.txt`, `docs/{index.html,llms.txt}` and the outbox and consent skills; the `outbox/README.md` copy of `002` now matches the nullable-first backfill.
 
 
 ## [0.28.0] - 2026-12-28
